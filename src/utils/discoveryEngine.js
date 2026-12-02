@@ -20,11 +20,11 @@ export const GLOBAL_SOUND_RADARS = [
     gradient: 'linear-gradient(135deg, #ff2a6d 0%, #05d9e8 100%)',
     badge: 'SHIBUYA RADAR',
     tracks: [
-      { id: '1T8443900bM', title: 'Plastic Love', artist: 'Mariya Takeuchi', art: 'https://i.ytimg.com/vi/1T8443900bM/hqdefault.jpg', duration: '4:53', genre: 'City Pop', bpm: 105, energy: 65, valence: 80 },
-      { id: 'tLcg2sWdoxI', title: 'Midnight Pretenders', artist: 'Tomoko Aran', art: 'https://i.ytimg.com/vi/tLcg2sWdoxI/hqdefault.jpg', duration: '5:43', genre: 'City Pop', bpm: 98, energy: 60, valence: 75 },
-      { id: '9Gj47G2e1Jc', title: 'Flyday Chinatown', artist: 'Yasuha', art: 'https://i.ytimg.com/vi/9Gj47G2e1Jc/hqdefault.jpg', duration: '3:27', genre: 'City Pop', bpm: 128, energy: 85, valence: 90 },
-      { id: '3bNITQR4Uso', title: 'Shinunoga E-Wa', artist: 'Fujii Kaze', art: 'https://i.ytimg.com/vi/3bNITQR4Uso/hqdefault.jpg', duration: '3:05', genre: 'J-Pop', bpm: 82, energy: 58, valence: 52 },
-      { id: 'h-mUGj41hWA', title: 'Mayonaka no Door / Stay With Me', artist: 'Miki Matsubara', art: 'https://i.ytimg.com/vi/h-mUGj41hWA/hqdefault.jpg', duration: '4:35', genre: 'City Pop', bpm: 108, energy: 72, valence: 82 }
+      { id: '3zh9Wb1KuW8', title: 'Shinunoga E-Wa', artist: 'Fujii Kaze', art: 'https://yt3.googleusercontent.com/R4k8Fj3T1Y-LvlSrMIY6ekpKg5OviQqzaNTq4WoL2QHwBjc6C0CHOMl7R8Kbdyj8atWWkpsYi1HPCbnU=w400-h400-l90-rj', duration: '3:06', genre: 'J-Pop', bpm: 82, energy: 58, valence: 52 },
+      { id: 'ReemTCcmw-Y', title: 'Fushigi Na Peach Pie', artist: 'Mariya Takeuchi', art: 'https://yt3.googleusercontent.com/Gbn1AVTuIuVvwl_f8uL64-RKrGdncplksRnFrgr8JEyroUdhLiTh1YjOTZodLvjaEc1SCwdA-ofUJAEFhg=w400-h400-l90-rj', duration: '4:23', genre: 'City Pop', bpm: 112, energy: 72, valence: 84 },
+      { id: 'HMqhXxH5-RQ', title: 'Matsuri', artist: 'Fujii Kaze', art: 'https://yt3.googleusercontent.com/CWX4YCTA0LaPNQstef6Z84h47u6BhwWy2EwpVJCUDAUegvGYIlOffZxMLFP-xarjDqRlJXtumCRbbwo=w400-h400-l90-rj', duration: '3:46', genre: 'J-Pop', bpm: 105, energy: 74, valence: 82 },
+      { id: 'DFvvfK9WfJM', title: 'PLAYERS', artist: 'YOASOBI', art: 'https://yt3.googleusercontent.com/UOdMwlmLJEdwpLUNxvocShjVuCdctbLch7NdgPZ-4nI42endmZKzU67rVmuHFWH7qubk5T4_INecLdT47w=w400-h400-l90-rj', duration: '3:22', genre: 'J-Pop', bpm: 126, energy: 86, valence: 88 },
+      { id: 'SeZc-COmioY', title: 'Kirari', artist: 'Fujii Kaze', art: 'https://yt3.googleusercontent.com/OIyFHswuuSLf9PGTGamPqp-c_yU3JEk25S1sA873VL41cFAYzzis5CeXgahT9u0Hq3EaiDvoRebg2b8=w400-h400-l90-rj', duration: '3:52', genre: 'J-Pop', bpm: 118, energy: 78, valence: 85 }
     ]
   },
   {

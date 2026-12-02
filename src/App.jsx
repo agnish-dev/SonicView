@@ -26,6 +26,7 @@ import {
   applyThemeToDOM 
 } from './utils/settings.js';
 import { 
+  GENRE_SOUNDBANKS,
   generateUniqueFeed, 
   getInstantPersonalizedFeed,
   invalidateFeedCache,
@@ -228,6 +229,63 @@ function WavySlider({ value, max, onChange, isPlaying }) {
         zIndex: 2
       }} />
     </div>
+  );
+}
+
+const collectUniqueCovers = (tracksList = [], extraUrls = [], max = 4) => {
+  const seen = new Set();
+  const out = [];
+  for (const t of tracksList || []) {
+    if (!t) continue;
+    const url = t.art || (t.id && !String(t.id).startsWith('local_') ? `https://i.ytimg.com/vi/${t.id}/hqdefault.jpg` : '');
+    if (!url || url.includes('music_placeholder.svg') || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ src: url, id: t.id || null });
+    if (out.length >= max) return out;
+  }
+  for (const url of extraUrls || []) {
+    if (!url || url.includes('music_placeholder.svg') || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ src: url, id: null });
+    if (out.length >= max) return out;
+  }
+  return out;
+};
+
+function CoverArtBackdrop({ covers }) {
+  if (!covers || covers.length === 0) return null;
+  if (covers.length >= 4) {
+    return (
+      <>
+        <div className="sonicview-cover-collage" aria-hidden="true">
+          {covers.slice(0, 4).map((item, i) => (
+            <img
+              key={`${item.src}-${i}`}
+              src={item.src}
+              alt=""
+              referrerPolicy="no-referrer"
+              onLoad={handleArtworkLoad}
+              onError={(e) => handleArtworkError(e, item.id)}
+            />
+          ))}
+        </div>
+        <div className="sonicview-cover-scrim" aria-hidden="true" />
+      </>
+    );
+  }
+  return (
+    <>
+      <img
+        src={covers[0].src}
+        alt=""
+        className="sonicview-cover-single"
+        referrerPolicy="no-referrer"
+        onLoad={handleArtworkLoad}
+        onError={(e) => handleArtworkError(e, covers[0].id)}
+        aria-hidden="true"
+      />
+      <div className="sonicview-cover-scrim" aria-hidden="true" />
+    </>
   );
 }
 
@@ -832,6 +890,18 @@ function App() {
     const topArtist1 = userTaste.topArtists?.[0]?.name;
     const topArtist2 = userTaste.topArtists?.[1]?.name;
     const topArtist3 = userTaste.topArtists?.[2]?.name;
+    const allUserTracks = [
+      ...(userTaste.topTracks || []),
+      ...(recentHistory || []),
+      ...(similarArtistSongs || []),
+      ...(timeOfDaySongs || []),
+      ...(regionalSongs || [])
+    ];
+    const artistTracksFor = (name) => {
+      if (!name) return [];
+      const low = name.toLowerCase();
+      return allUserTracks.filter(t => (t?.artist || '').toLowerCase().includes(low) || (t?.title || '').toLowerCase().includes(low));
+    };
 
     const supermixSub = topArtist1 && topArtist2 
       ? `Blend of ${topArtist1}, ${topArtist2} & more` 
@@ -853,7 +923,11 @@ function App() {
       subtitle: supermixSub,
       gradient: 'linear-gradient(135deg, #7928CA 0%, #FF0080 50%, #FF4D4D 100%)',
       badgeText: 'SUPERMIX',
-      query: supermixQuery
+      query: supermixQuery,
+      covers: collectUniqueCovers(
+        [...(userTaste.topTracks || []), ...(recentHistory || []), ...(timeOfDaySongs || []), ...(regionalSongs || []), ...(GENRE_SOUNDBANKS.pop_grooves || [])],
+        (userTaste.topArtists || []).map(a => a.art)
+      )
     });
 
     // 2. Artist Mix 1
@@ -864,7 +938,11 @@ function App() {
         subtitle: `${topArtist1}${topArtist2 ? ', ' + topArtist2 : ''} & peers`,
         gradient: 'linear-gradient(135deg, #FF416C 0%, #FF4B2B 100%)',
         badgeText: 'ARTIST MIX',
-        query: `${topArtist1} best songs collection`
+        query: `${topArtist1} best songs collection`,
+        covers: collectUniqueCovers(
+          artistTracksFor(topArtist1),
+          [userTaste.topArtists?.[0]?.art, userTaste.topArtists?.[1]?.art]
+        )
       });
     }
 
@@ -876,7 +954,11 @@ function App() {
         subtitle: `${topArtist2}${topArtist3 ? ', ' + topArtist3 : ''} & classics`,
         gradient: 'linear-gradient(135deg, #8A2387 0%, #E94057 50%, #F27121 100%)',
         badgeText: 'ARTIST MIX',
-        query: `${topArtist2} superhit songs playlist`
+        query: `${topArtist2} superhit songs playlist`,
+        covers: collectUniqueCovers(
+          artistTracksFor(topArtist2),
+          [userTaste.topArtists?.[1]?.art, userTaste.topArtists?.[2]?.art]
+        )
       });
     }
 
@@ -887,7 +969,13 @@ function App() {
       subtitle: topArtist1 ? `Fresh discoveries like ${topArtist1}` : 'Fresh releases & hidden gems',
       gradient: 'linear-gradient(135deg, #0070F3 0%, #00DFD8 100%)',
       badgeText: 'DISCOVER',
-      query: topArtist1 ? `songs like ${topArtist1} acoustic melody` : 'new music hits trending'
+      query: topArtist1 ? `songs like ${topArtist1} acoustic melody` : 'new music hits trending',
+      covers: collectUniqueCovers([
+        ...(similarArtistSongs || []),
+        ...(regionalSongs || []),
+        ...(GENRE_SOUNDBANKS.indie_pop || []),
+        ...(GENRE_SOUNDBANKS.synthwave || [])
+      ])
     });
 
     // 5. Chill / Mood Mix
@@ -897,7 +985,13 @@ function App() {
       subtitle: 'Smooth melodies & calming vibes',
       gradient: 'linear-gradient(135deg, #4338CA 0%, #6366F1 50%, #A855F7 100%)',
       badgeText: 'CHILL',
-      query: topArtist1 ? `${topArtist1} romantic slow songs` : 'chill acoustic lofi songs'
+      query: topArtist1 ? `${topArtist1} romantic slow songs` : 'chill acoustic lofi songs',
+      covers: collectUniqueCovers([
+        ...(GENRE_SOUNDBANKS.lofi_chill || []),
+        ...(GENRE_SOUNDBANKS.acoustic_coffee || []),
+        ...(GENRE_SOUNDBANKS.desi_indie || []),
+        ...(timeOfDaySongs || [])
+      ])
     });
 
     return customMixes;
@@ -2553,6 +2647,7 @@ function App() {
                     className="sonicview-mix-art-box"
                     style={{ background: mix.gradient }}
                   >
+                    <CoverArtBackdrop covers={mix.covers} />
                     <div className="sonicview-mix-badge">
                       <Sparkles size={10} /> {mix.badgeText}
                     </div>
@@ -2586,6 +2681,7 @@ function App() {
                   onClick={() => handlePlayAll(radar.tracks)}
                 >
                   <div className="sonicview-radar-art-box" style={{ background: radar.gradient }}>
+                    <CoverArtBackdrop covers={collectUniqueCovers(radar.tracks)} />
                     <div className="sonicview-radar-badge">{radar.badge}</div>
                     <div className="sonicview-radar-city">{radar.city}</div>
                     <div className="sonicview-radar-play-btn">
@@ -2624,6 +2720,7 @@ function App() {
                     className="sonicview-mix-art-box" 
                     style={{ background: station.gradient }}
                   >
+                    <CoverArtBackdrop covers={collectUniqueCovers(GENRE_SOUNDBANKS[station.genreKey] || [])} />
                     <div className="sonicview-mix-badge">
                       <Sparkles size={10} /> {station.badge}
                     </div>
@@ -3080,9 +3177,6 @@ function App() {
               <div className="sonicview-list-view">
                 <div className="sonicview-section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <h2 className="sonicview-section-title">Results ({searchResults.length})</h2>
-                  <span style={{ fontSize: '0.74rem', color: 'rgba(255, 255, 255, 0.55)', fontWeight: 500 }}>
-                    ✨ Most famous & official first
-                  </span>
                 </div>
                 {searchResults.map((track, idx) => {
                   const isTopHit = idx === 0 || track.isTopHit;
