@@ -58,6 +58,27 @@ export default function Settings({
   };
 
   useEffect(() => {
+    window.__sonicviewChildBack = window.__sonicviewChildBack || {};
+    window.__sonicviewChildBack.settingsAuth = () => {
+      if (showAuthModal) {
+        setShowAuthModal(false);
+        return true;
+      }
+      return false;
+    };
+    window.__sonicviewChildBack.hasSettingsOpen = () => Boolean(showAuthModal);
+    if (showAuthModal) {
+      window.dispatchEvent(new CustomEvent('sonicview_nav_state'));
+    }
+    return () => {
+      if (window.__sonicviewChildBack) {
+        delete window.__sonicviewChildBack.settingsAuth;
+        delete window.__sonicviewChildBack.hasSettingsOpen;
+      }
+    };
+  }, [showAuthModal]);
+
+  useEffect(() => {
     const handleAuthChange = (e) => {
       setCurrentUser(e.detail);
     };

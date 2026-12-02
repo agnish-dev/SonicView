@@ -84,6 +84,35 @@ export default function Library({
   const [googleSearchFilter, setGoogleSearchFilter] = useState('');
   const [currentUser, setCurrentUser] = useState(() => getStoredUser());
 
+  useEffect(() => {
+    window.__sonicviewChildBack = window.__sonicviewChildBack || {};
+    window.__sonicviewChildBack.libraryModal = () => {
+      if (showImportModal) {
+        setShowImportModal(false);
+        return true;
+      }
+      return false;
+    };
+    window.__sonicviewChildBack.libraryPlaylist = () => {
+      if (selectedPlaylist) {
+        setSelectedPlaylist(null);
+        return true;
+      }
+      return false;
+    };
+    window.__sonicviewChildBack.hasLibraryOpen = () => Boolean(showImportModal || selectedPlaylist);
+    if (showImportModal || selectedPlaylist) {
+      window.dispatchEvent(new CustomEvent('sonicview_nav_state'));
+    }
+    return () => {
+      if (window.__sonicviewChildBack) {
+        delete window.__sonicviewChildBack.libraryModal;
+        delete window.__sonicviewChildBack.libraryPlaylist;
+        delete window.__sonicviewChildBack.hasLibraryOpen;
+      }
+    };
+  }, [showImportModal, selectedPlaylist]);
+
   const loadGooglePlaylists = async (token = null) => {
     const t = token || getStoredAccessToken();
     if (!t) return;

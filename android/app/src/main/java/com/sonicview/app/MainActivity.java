@@ -9,9 +9,11 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
@@ -62,6 +64,35 @@ public class MainActivity extends BridgeActivity {
 
         // Bind cleanly without triggering Android's 5-second startForegroundService timeout while idle
         bindPlaybackService();
+
+        // Intercept Android hardware / gesture Back button so tabs, modals, and player step back cleanly
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (bridge != null && bridge.getWebView() != null) {
+                    bridge.getWebView().evaluateJavascript(
+                        "(function(){ return typeof window.handleSonicViewBack === 'function' ? window.handleSonicViewBack(false) : false; })()",
+                        result -> {
+                            if ("true".equals(result)) {
+                                return;
+                            }
+                            SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                            if (service != null && service.isActiveEngine()) {
+                                moveTaskToBack(true);
+                                return;
+                            }
+                            setEnabled(false);
+                            getOnBackPressedDispatcher().onBackPressed();
+                            setEnabled(true);
+                        }
+                    );
+                } else {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(true);
+                }
+            }
+        });
     }
 
     public void bindPlaybackService() {
@@ -287,6 +318,22 @@ public class MainActivity extends BridgeActivity {
         public String getActiveStateJson() {
             SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
             return service != null ? service.getActiveStateJson() : "{}";
+        }
+
+        @JavascriptInterface
+        public void showKeyboard() {
+            runOnUiThread(() -> {
+                try {
+                    if (bridge != null && bridge.getWebView() != null) {
+                        WebView webView = bridge.getWebView();
+                        webView.requestFocus();
+                        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT);
+                        }
+                    }
+                } catch (Exception ignored) {}
+            });
         }
     }
 

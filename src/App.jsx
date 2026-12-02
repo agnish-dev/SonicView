@@ -403,8 +403,69 @@ function App() {
     }
   };
 
-  // SonicView Navigation: 'home' | 'search' | 'library'
+  // SonicView Navigation: 'home' | 'search' | 'library' | 'settings'
   const [activeTab, setActiveTab] = useState('home');
+  const [backExitToast, setBackExitToast] = useState(false);
+  const tabHistoryRef = useRef(['home']);
+  const lastBackPressAtRef = useRef(0);
+  const backToastTimerRef = useRef(null);
+
+  const focusSearchInput = () => {
+    const applyFocus = () => {
+      const el = searchInputRef.current;
+      if (!el) return false;
+      try {
+        if (document.activeElement === el) {
+          el.blur();
+        }
+        el.focus({ preventScroll: false });
+        const len = el.value ? el.value.length : 0;
+        if (typeof el.setSelectionRange === 'function') {
+          el.setSelectionRange(len, len);
+        }
+      } catch {}
+      if (window.AndroidAudio && typeof window.AndroidAudio.showKeyboard === 'function') {
+        try { window.AndroidAudio.showKeyboard(); } catch {}
+      }
+      return true;
+    };
+
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
+    if (!applyFocus()) {
+      requestAnimationFrame(() => {
+        if (!applyFocus()) {
+          setTimeout(applyFocus, 60);
+        }
+      });
+    }
+  };
+
+  const navigateTab = (nextTab) => {
+    const wasSameTab = activeTab === nextTab && !selectedTrack;
+    setSelectedTrack(null);
+    const prevTab = activeTab;
+    if (nextTab === 'home') {
+      tabHistoryRef.current = ['home'];
+    } else {
+      const hist = tabHistoryRef.current;
+      if (hist[hist.length - 1] !== nextTab) {
+        tabHistoryRef.current = [...hist.slice(-14), nextTab];
+      }
+    }
+    if (typeof window !== 'undefined' && !window.AndroidAudio && nextTab !== prevTab) {
+      try {
+        window.history.pushState({ sonicviewTab: nextTab, ts: Date.now() }, '');
+      } catch {}
+    }
+    setActiveTab(nextTab);
+    if (nextTab === 'search') {
+      if (wasSameTab) {
+        focusSearchInput();
+      } else {
+        setTimeout(focusSearchInput, 40);
+      }
+    }
+  };
   const [homeMood, setHomeMood] = useState(null);
   const [recentHistory, setRecentHistory] = useState(() => getRecentHistory());
   const [userTaste, setUserTaste] = useState(() => getUserTasteProfile());
@@ -430,7 +491,7 @@ function App() {
     window.addEventListener('hashchange', handleOAuthRedirectHash);
     const handleAuth = (e) => setCurrentUser(e.detail);
     window.addEventListener('sonicview_auth_change', handleAuth);
-    const handleOpenImport = () => setActiveTab('library');
+    const handleOpenImport = () => navigateTab('library');
     window.addEventListener('sonicview_open_import_playlist', handleOpenImport);
     return () => {
       window.removeEventListener('hashchange', handleOAuthRedirectHash);
@@ -744,7 +805,7 @@ function App() {
             });
             syncPlaylistWithTasteProfile(res.tracks);
             loadPersonalizedFeed();
-            setActiveTab('library');
+            navigateTab('library');
             window.history.replaceState({}, document.title, window.location.pathname);
           }
         }
@@ -893,6 +954,124 @@ function App() {
   const currentTrackIdRef = useRef(null);
   currentTrackIdRef.current = currentPlayingTrack?.id || null;
   const [currentTime, setCurrentTime] = useState(0);
+
+  // Live navigation & modal refs for hardware Back button + Browser popstate
+  const navStateRef = useRef({});
+  navStateRef.current = {
+    activeTab,
+    showFullPlayer,
+    selectedTrack,
+    showEQModal,
+    showSleepModal,
+    showTasteModal,
+    showAuthModal,
+    showSuggestions
+  };
+
+  const isHandlingPopRef = useRef(false);
+  const prevOverlayCountRef = useRef(0);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && !window.AndroidAudio && !window.history.state?.sonicviewTab) {
+      try {
+        window.history.replaceState({ sonicviewTab: 'home', ts: Date.now() }, '');
+      } catch {}
+    }
+
+    const pushOverlayState = () => {
+      if (typeof window === 'undefined' || window.AndroidAudio || isHandlingPopRef.current) return;
+      try {
+        window.history.pushState({ sonicviewOverlay: true, ts: Date.now() }, '');
+      } catch {}
+    };
+
+    window.handleSonicViewBack = (fromBrowserPop = false) => {
+      const s = navStateRef.current;
+
+      // 1. Close top-most modals / overlays first
+      if (s.showEQModal) { setShowEQModal(false); return true; }
+      if (s.showSleepModal) { setShowSleepModal(false); return true; }
+      if (s.showTasteModal) { setShowTasteModal(false); return true; }
+      if (s.showAuthModal) { setShowAuthModal(false); return true; }
+      if (window.__sonicviewChildBack?.settingsAuth?.()) return true;
+      if (window.__sonicviewChildBack?.libraryModal?.()) return true;
+
+      // 2. Close Full Player -> Track DNA Detail -> Library Playlist -> Search Dropdown
+      if (s.showFullPlayer) { setShowFullPlayer(false); return true; }
+      if (s.selectedTrack) { setSelectedTrack(null); return true; }
+      if (window.__sonicviewChildBack?.libraryPlaylist?.()) return true;
+      if (s.showSuggestions) { setShowSuggestions(false); return true; }
+
+      // 3. Navigate back to previously opened tab (or Home)
+      if (tabHistoryRef.current.length > 1) {
+        tabHistoryRef.current = tabHistoryRef.current.slice(0, -1);
+        const prevTab = tabHistoryRef.current[tabHistoryRef.current.length - 1] || 'home';
+        setActiveTab(prevTab);
+        return true;
+      }
+      if (s.activeTab !== 'home') {
+        tabHistoryRef.current = ['home'];
+        setActiveTab('home');
+        return true;
+      }
+
+      // 4. On Home with nothing open: Android double-back guard
+      if (!fromBrowserPop && window.AndroidAudio) {
+        const now = Date.now();
+        if (now - lastBackPressAtRef.current < 1800) {
+          if (backToastTimerRef.current) clearTimeout(backToastTimerRef.current);
+          setBackExitToast(false);
+          return false;
+        }
+        lastBackPressAtRef.current = now;
+        setBackExitToast(true);
+        if (backToastTimerRef.current) clearTimeout(backToastTimerRef.current);
+        backToastTimerRef.current = setTimeout(() => setBackExitToast(false), 1800);
+        return true;
+      }
+      return false;
+    };
+
+    const handlePopState = () => {
+      isHandlingPopRef.current = true;
+      try {
+        window.handleSonicViewBack(true);
+      } finally {
+        setTimeout(() => { isHandlingPopRef.current = false; }, 50);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('sonicview_nav_state', pushOverlayState);
+
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('sonicview_nav_state', pushOverlayState);
+      delete window.handleSonicViewBack;
+    };
+  }, []);
+
+  useEffect(() => {
+    const overlayCount =
+      (showEQModal ? 1 : 0) +
+      (showSleepModal ? 1 : 0) +
+      (showTasteModal ? 1 : 0) +
+      (showAuthModal ? 1 : 0) +
+      (showFullPlayer ? 1 : 0) +
+      (selectedTrack ? 1 : 0);
+
+    if (
+      typeof window !== 'undefined' &&
+      !window.AndroidAudio &&
+      !isHandlingPopRef.current &&
+      overlayCount > prevOverlayCountRef.current
+    ) {
+      try {
+        window.history.pushState({ sonicviewOverlay: true, ts: Date.now() }, '');
+      } catch {}
+    }
+    prevOverlayCountRef.current = overlayCount;
+  }, [showFullPlayer, selectedTrack, showEQModal, showSleepModal, showTasteModal, showAuthModal]);
   const [duration, setDuration] = useState(0);
   const [audioQuality, setAudioQuality] = useState(localStorage.getItem('sonicview_quality') || 'high');
 
@@ -1760,7 +1939,7 @@ function App() {
     setShowSuggestions(false);
     if (searchTimeout.current) clearTimeout(searchTimeout.current);
     if (suggestTimeout.current) clearTimeout(suggestTimeout.current);
-    setActiveTab('search');
+    navigateTab('search');
     executeLiveSearch(query);
   };
 
@@ -1871,7 +2050,7 @@ function App() {
       <header className="sonicview-top-bar">
         <div 
           className="sonicview-brand" 
-          onClick={() => { setActiveTab('home'); setSelectedTrack(null); }}
+          onClick={() => navigateTab('home')}
         >
           <img src="/dna.png" alt="SonicView Logo" className="sonicview-brand-logo" />
           <span className="sonicview-brand-name">SonicView</span>
@@ -1893,10 +2072,7 @@ function App() {
           {/* Quick Search Shortcut */}
           <button 
             className="sonicview-avatar-btn" 
-            onClick={() => {
-              setActiveTab('search');
-              setTimeout(() => searchInputRef.current?.focus(), 100);
-            }}
+            onClick={() => navigateTab('search')}
             title="Search Music"
             style={{ background: 'rgba(255, 255, 255, 0.08)', border: '1px solid rgba(255, 255, 255, 0.12)' }}
           >
@@ -1942,7 +2118,7 @@ function App() {
           {/* Settings Shortcut Button */}
           <button 
             className={`sonicview-avatar-btn ${activeTab === 'settings' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('settings'); setSelectedTrack(null); }}
+            onClick={() => navigateTab('settings')}
             title="App Settings"
             style={{ 
               background: activeTab === 'settings' ? 'var(--accent-color)' : 'rgba(255, 255, 255, 0.08)',
@@ -1999,10 +2175,7 @@ function App() {
             {/* Quick Search Bar Pill (Tapping switches to Search Tab) */}
             <div 
               className="sonicview-search-bar-wrap" 
-              onClick={() => {
-                setActiveTab('search');
-                setTimeout(() => searchInputRef.current?.focus(), 100);
-              }}
+              onClick={() => navigateTab('search')}
               style={{ cursor: 'pointer' }}
             >
               <Search size={19} color="rgba(255, 255, 255, 0.45)" />
@@ -2979,7 +3152,7 @@ function App() {
         {activeTab === 'library' && !selectedTrack && (
           <Library 
             onPlayTrack={handlePlayTrack} 
-            onGoHome={() => setActiveTab('home')} 
+            onGoHome={() => navigateTab('home')} 
             onPlayAll={handlePlayAll}
             apiBase={API_BASE}
             onTasteUpdated={() => loadPersonalizedFeed()}
@@ -3979,13 +4152,36 @@ function App() {
         </div>
       )}
 
+      {backExitToast && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '84px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: 'rgba(18, 18, 24, 0.94)',
+            color: '#fff',
+            padding: '8px 16px',
+            borderRadius: '999px',
+            fontSize: '0.82rem',
+            fontWeight: 600,
+            border: '1px solid rgba(255, 255, 255, 0.14)',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
+            zIndex: 9999,
+            pointerEvents: 'none'
+          }}
+        >
+          Press back again to exit
+        </div>
+      )}
+
       {/* ========================================================
           SONICVIEW FLOATING BOTTOM NAVIGATION BAR
           ======================================================== */}
       <nav className="sonicview-bottom-nav">
         <button 
           className={`sonicview-nav-item ${activeTab === 'home' && !selectedTrack ? 'active' : ''}`}
-          onClick={() => { setActiveTab('home'); setSelectedTrack(null); }}
+          onClick={() => navigateTab('home')}
         >
           <Home size={22} className="sonicview-nav-icon" />
           <span>Home</span>
@@ -3993,7 +4189,7 @@ function App() {
 
         <button 
           className={`sonicview-nav-item ${activeTab === 'search' && !selectedTrack ? 'active' : ''}`}
-          onClick={() => { setActiveTab('search'); setSelectedTrack(null); }}
+          onClick={() => navigateTab('search')}
         >
           <Search size={22} className="sonicview-nav-icon" />
           <span>Search</span>
@@ -4001,7 +4197,7 @@ function App() {
 
         <button 
           className={`sonicview-nav-item ${activeTab === 'library' && !selectedTrack ? 'active' : ''}`}
-          onClick={() => { setActiveTab('library'); setSelectedTrack(null); }}
+          onClick={() => navigateTab('library')}
         >
           <LibraryIcon size={22} className="sonicview-nav-icon" />
           <span>Library</span>
@@ -4009,7 +4205,7 @@ function App() {
 
         <button 
           className={`sonicview-nav-item ${activeTab === 'settings' && !selectedTrack ? 'active' : ''}`}
-          onClick={() => { setActiveTab('settings'); setSelectedTrack(null); }}
+          onClick={() => navigateTab('settings')}
         >
           <SettingsIcon size={22} className="sonicview-nav-icon" />
           <span>Settings</span>
