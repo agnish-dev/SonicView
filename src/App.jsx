@@ -2151,16 +2151,6 @@ function App() {
             {/* Contextual Greeting Header */}
             <div className="sonicview-header">
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                  <span className="sonicview-shelf-eyebrow">
-                    {homeMood ? `${homeMood.toUpperCase()} VIBE` : (userTaste.hasHistory ? 'PERSONALIZED FOR YOU' : 'UNIQUE CURATION')}
-                  </span>
-                  {listenerDNA && (
-                    <span className="sonicview-taste-badge" style={{ background: 'rgba(168, 85, 247, 0.15)', color: 'var(--accent-color)' }}>
-                      <Sparkles size={11} /> {listenerDNA.persona}
-                    </span>
-                  )}
-                </div>
                 <h1 className="sonicview-greeting-title">
                   {homeMood ? `${homeMood} Music` : greetingText}
                 </h1>
