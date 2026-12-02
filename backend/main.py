@@ -257,6 +257,7 @@ def format_track(item):
     
     views_str = item.get("views") or ""
     v_count = parse_views(views_str)
+    year_str = str(item.get("year") or "").strip()
 
     return {
         "id": item.get("videoId"),
@@ -266,6 +267,7 @@ def format_track(item):
         "art": art,
         "genre": "",
         "preview_url": "",
+        "year": year_str,
         "views": views_str,
         "view_count": v_count,
         "rawSubtitle": f"{artist} • {views_str} views" if views_str else artist

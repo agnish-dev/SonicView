@@ -63,7 +63,7 @@ import {
   saveUserPlaylist,
   syncPlaylistWithTasteProfile
 } from './utils/db.js';
-import { searchYouTubeMusic, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient } from './utils/ytClient.js';
+import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient } from './utils/ytClient.js';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 
 const getApiBase = () => {
@@ -1915,7 +1915,17 @@ function App() {
       const results = await searchYouTubeMusic(trimmed, { signal: controller.signal });
       // Strictly apply results only if not aborted & this is still the latest query
       if (!controller.signal.aborted && latestSearchQueryRef.current === trimmed) {
-        setSearchResults(results || []);
+        const list = results || [];
+        setSearchResults(list);
+        if (list.some(t => !t.year)) {
+          enrichSearchYearsClient(list, trimmed, { signal: controller.signal })
+            .then(enriched => {
+              if (!controller.signal.aborted && latestSearchQueryRef.current === trimmed && Array.isArray(enriched)) {
+                setSearchResults(enriched);
+              }
+            })
+            .catch(() => {});
+        }
       }
     } catch (err) {
       if (err?.name !== 'AbortError') {
@@ -3123,10 +3133,10 @@ function App() {
                         </div>
                         <div className="sonicview-list-artist">
                           <span>{track.artist}</span>
-                          {track.views && (
+                          {track.year && (
                             <>
                               <span>•</span>
-                              <span style={{ color: 'rgba(255, 255, 255, 0.65)' }}>{track.views} views</span>
+                              <span style={{ color: 'rgba(255, 255, 255, 0.65)' }}>{track.year}</span>
                             </>
                           )}
                           {track.duration && (

@@ -104,6 +104,7 @@ const FAMOUS_ARTISTS = [
 // Bounded 15-minute in-memory search & suggest cache (instant backspacing & zero repeat work)
 const _searchCache = new Map();
 const _suggestCache = new Map();
+const _releaseYearCache = new Map();
 
 export function cleanTokens(text) {
   if (!text) return [];
@@ -303,6 +304,9 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0) {
 
       const durationRun = subtitleRuns[subtitleRuns.length - 1];
       const duration = (durationRun && /^\d+:\d+$/.test(durationRun.text?.trim())) ? durationRun.text.trim() : '3:30';
+      const yearRun = subtitleRuns.find(r => /^(19\d{2}|20\d{2})$/.test((r.text || '').trim()))
+        || (col2Text.match(/\b(19\d{2}|20\d{2})\b/) ? { text: col2Text.match(/\b(19\d{2}|20\d{2})\b/)[1] } : null);
+      const year = yearRun ? yearRun.text.trim() : '';
 
       const titleLower = title.toLowerCase();
       const artistLower = artist.toLowerCase();
@@ -319,6 +323,7 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0) {
         art,
         duration: (duration && duration !== '0:00') ? duration : '3:30',
         genre: 'Pop',
+        year,
         views: viewsStr,
         rawSubtitle: combinedMeta,
         _ytIdx: rawIdx++
@@ -344,6 +349,135 @@ function createCombinedSignal(callerSignal, timeoutMs = 6000) {
     }
   }
   return { signal: controller.signal, cleanup: () => clearTimeout(timer) };
+}
+
+function cleanYearMatchText(text) {
+  return (text || '')
+    .toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]/g, ' ')
+    .replace(/\b(feat|ft|featuring)\b.*/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findBestITunesYear(track, itunesItems) {
+  if (!track || !Array.isArray(itunesItems) || itunesItems.length === 0) return '';
+  const tFull = cleanTokens(track.title);
+  const tCore = cleanTokens(cleanYearMatchText(track.title));
+  const aTokens = cleanTokens(track.artist).filter(w => w.length >= 2 && w !== 'unknown' && w !== 'artist');
+  if (tCore.length === 0 && tFull.length === 0) return '';
+
+  let bestYear = '';
+  let bestScore = -1;
+
+  for (const item of itunesItems) {
+    const yr = (item.releaseDate || '').slice(0, 4);
+    if (!/^(19\d{2}|20\d{2})$/.test(yr)) continue;
+
+    const cFull = cleanTokens(item.trackName || '');
+    const cCore = cleanTokens(cleanYearMatchText(item.trackName || ''));
+    const cArt = cleanTokens(item.artistName || '');
+    if (cCore.length === 0 && cFull.length === 0) continue;
+
+    const refT = tCore.length > 0 ? tCore : tFull;
+    const candT = cCore.length > 0 ? cCore : cFull;
+    const hits = refT.filter(w => candT.includes(w)).length;
+    const ov = hits / refT.length;
+    const revOv = hits / candT.length;
+    if (ov < 0.65) continue;
+
+    const fullHits = tFull.filter(w => cFull.includes(w)).length;
+    const fullOv = tFull.length > 0 ? fullHits / tFull.length : ov;
+
+    const artHits = aTokens.filter(w => cArt.includes(w) || (item.artistName || '').toLowerCase().includes(w)).length;
+    if (aTokens.length > 0 && artHits === 0 && (ov < 0.9 || revOv < 0.85)) continue;
+
+    // Penalize mismatched variants (e.g. matching "Acoustic" track to non-acoustic release)
+    const tLower = (track.title || '').toLowerCase();
+    const cLower = (item.trackName || '').toLowerCase();
+    const variantWords = ['acoustic', 'remix', 'lofi', 'live', 'instrumental', 'unplugged'];
+    let variantPenalty = 0;
+    for (const vw of variantWords) {
+      if (tLower.includes(vw) !== cLower.includes(vw)) variantPenalty += 45;
+    }
+
+    const score = ov * 100 + revOv * 30 + fullOv * 40 + artHits * 35 - variantPenalty;
+    if (score > bestScore && score >= 85) {
+      bestScore = score;
+      bestYear = yr;
+    }
+  }
+  return bestYear;
+}
+
+/**
+ * Enriches search results with official release years via iTunes Search API (CORS-safe, cached)
+ */
+export async function enrichSearchYearsClient(tracks, query, options = {}) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return tracks;
+  const callerSignal = options?.signal;
+
+  const fetchITunes = async (term) => {
+    if (!term) return [];
+    const { signal, cleanup } = createCombinedSignal(callerSignal, 2200);
+    try {
+      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=25`;
+      const res = await fetch(url, { signal });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data?.results) ? data.results : [];
+    } catch {
+      return [];
+    } finally {
+      cleanup();
+    }
+  };
+
+  // Apply already-cached years immediately
+  let out = tracks.map(t => {
+    if (t.year) return t;
+    const cached = _releaseYearCache.get(t.id) || _releaseYearCache.get(`${(t.title || '').toLowerCase()}|${(t.artist || '').toLowerCase()}`);
+    return cached ? { ...t, year: cached } : t;
+  });
+
+  if (out.every(t => t.year)) return out;
+
+  const batchItems = await fetchITunes(query);
+  if (callerSignal?.aborted) return tracks;
+
+  out = out.map(t => {
+    if (t.year) return t;
+    const yr = findBestITunesYear(t, batchItems);
+    if (yr) {
+      _releaseYearCache.set(t.id, yr);
+      _releaseYearCache.set(`${(t.title || '').toLowerCase()}|${(t.artist || '').toLowerCase()}`, yr);
+      return { ...t, year: yr };
+    }
+    return t;
+  });
+
+  // For top unmatched tracks (e.g., different artist feature), run lightweight targeted lookups
+  const missingIndices = [];
+  for (let i = 0; i < out.length && missingIndices.length < 5; i++) {
+    if (!out[i].year && out[i].title) missingIndices.push(i);
+  }
+  if (missingIndices.length > 0 && !callerSignal?.aborted) {
+    await Promise.all(missingIndices.map(async (idx) => {
+      const tr = out[idx];
+      const cleanT = cleanYearMatchText(tr.title) || tr.title;
+      const art = (tr.artist && !tr.artist.toLowerCase().includes('unknown')) ? tr.artist : '';
+      const items = await fetchITunes(`${cleanT} ${art}`.trim());
+      const yr = findBestITunesYear(tr, items);
+      if (yr) {
+        _releaseYearCache.set(tr.id, yr);
+        _releaseYearCache.set(`${(tr.title || '').toLowerCase()}|${(tr.artist || '').toLowerCase()}`, yr);
+        out[idx] = { ...tr, year: yr };
+      }
+    }));
+  }
+
+  return out;
 }
 
 /**
