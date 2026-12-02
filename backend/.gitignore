@@ -1,0 +1,11 @@
+venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+cookies.txt
+temp_*
+middle.m4a
+test.wav
+test*.py
+extract_cookies.py

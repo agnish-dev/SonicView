@@ -1,0 +1,4030 @@
+import { useState, useRef, useEffect } from 'react';
+import { 
+  Music, ArrowLeft, Play, Activity, RefreshCw, Pause, SkipBack, SkipForward, 
+  Shuffle, X, Repeat, Heart, Mic2, ListMusic, Volume2, VolumeX, Network, ArrowRight, 
+  Zap, Triangle, Waves, Square, ActivitySquare, Hexagon, Search, Download, 
+  CheckCircle, Trash2, Home, Library as LibraryIcon, ChevronDown, Sparkles, 
+  Flame, Moon, Headphones, Disc3, Radio, Compass, User, TrendingUp, BarChart2, History,
+  Sliders, Settings as SettingsIcon, ShieldCheck, Lock, LogOut, CheckCircle2,
+  Infinity
+} from 'lucide-react';
+import Library from './Library.jsx';
+import Settings from './Settings.jsx';
+import GoogleAuthModal from './components/GoogleAuthModal.jsx';
+import DNACanvas from './components/DNACanvas.jsx';
+import { fetchLyricsClient } from './utils/lyrics.js';
+import { 
+  getStoredUser, 
+  signOutGoogle, 
+  initGoogleIdentityServices,
+  handleOAuthRedirectHash,
+  launchGoogleOAuthTab
+} from './utils/auth.js';
+import { 
+  getAppSettings, 
+  saveAppSettings, 
+  applyThemeToDOM 
+} from './utils/settings.js';
+import { 
+  generateUniqueFeed, 
+  getInstantPersonalizedFeed,
+  invalidateFeedCache,
+  getTimeOfDayContext 
+} from './utils/personalization.js';
+import { 
+  GLOBAL_SOUND_RADARS, 
+  EDITORIAL_DISCOVERY_STATIONS, 
+  getDiscoveryStationQueue, 
+  getNextContinuousDiscoveryTrack,
+  getSonicViewRecommendations 
+} from './utils/discoveryEngine.js';
+import { 
+  initWebAudioEQ, 
+  applyEQToNodes, 
+  getStoredEQConfig, 
+  saveEQConfig, 
+  EQ_FREQUENCIES, 
+  EQ_PRESETS 
+} from './utils/equalizer.js';
+import { 
+  saveTrackToDB, 
+  getTrackFromDB, 
+  getAllSavedTracks, 
+  deleteTrackFromDB, 
+  getRecentHistory, 
+  addRecentHistory, 
+  getUserTasteProfile, 
+  recordListeningEvent, 
+  clearListeningHistory,
+  getFavorites,
+  isFavorite,
+  toggleFavorite,
+  recordPlaybackFeedback,
+  saveUserPlaylist,
+  syncPlaylistWithTasteProfile
+} from './utils/db.js';
+import { searchYouTubeMusic, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient } from './utils/ytClient.js';
+import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
+
+const getApiBase = () => {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname || '';
+    const port = window.location.port || '';
+    // If running in Vite dev server (port 5173), use relative path to leverage Vite proxy
+    if (port === '5173') {
+      return '';
+    }
+    // On native mobile/Capacitor, localhost is the device, NOT the server!
+    const isNative = /Android|iPhone|iPad/i.test(navigator.userAgent) || window.Capacitor?.isNativePlatform?.();
+    if ((host === 'localhost' || host === '127.0.0.1') && isNative) {
+      return import.meta.env.VITE_API_BASE || '';
+    }
+    if (host && (host.startsWith('192.168.') || host.startsWith('10.') || host.startsWith('172.'))) {
+      return `http://${host}:8000`;
+    }
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return 'http://127.0.0.1:8000';
+    }
+  }
+  return import.meta.env.VITE_API_BASE || '';
+};
+
+const API_BASE = getApiBase();
+
+const customFetch = (url, options = {}) => {
+  return fetch(url, {
+    ...options,
+    headers: {
+      ...options.headers,
+      "ngrok-skip-browser-warning": "69420"
+    }
+  });
+};
+
+const isReachableBackend = (base) => {
+  if (typeof window === 'undefined') return false;
+  const isNative = Boolean(window.AndroidAudio || window.Capacitor?.isNativePlatform?.());
+  if (isNative && (!base || base.includes('localhost') || base.includes('127.0.0.1'))) {
+    return false;
+  }
+  return Boolean(base || window.location.port === '5173');
+};
+
+// On-device next-track stream pre-warming for native ExoPlayer (0 server load)
+const prefetchTrackStream = (trackId, quality = 'high') => {
+  if (!trackId || typeof trackId !== 'string' || trackId.startsWith('jiosaavn:') || trackId.startsWith('local_')) return;
+  if (typeof window === 'undefined' || !window.AndroidAudio) return;
+  resolveDirectAudioUrlClient(trackId, quality).catch(() => {});
+};
+
+const FALLBACK_ALBUM_ART = '/music_placeholder.svg';
+
+const handleArtworkLoad = (e) => {
+  // YouTube returns a 120x90 grey placeholder when an image is unavailable or missing
+  if (e.currentTarget.naturalWidth === 120 && e.currentTarget.naturalHeight === 90) {
+    e.currentTarget.src = '/music_placeholder.svg';
+  }
+};
+
+const handleArtworkError = (e, trackId) => {
+  const current = e.currentTarget.src || '';
+  if (current.includes('music_placeholder.svg') || current.includes('/dna.png')) {
+    return;
+  }
+  if (trackId && typeof trackId === 'string' && !trackId.startsWith('local_')) {
+    if (current.includes('hqdefault.jpg')) {
+      e.currentTarget.src = `https://i.ytimg.com/vi/${trackId}/mqdefault.jpg`;
+      return;
+    }
+  }
+  e.currentTarget.src = '/music_placeholder.svg';
+};
+
+function TrackPlayButton({ track, onPlay }) {
+  return (
+    <button 
+      onClick={(e) => { e.stopPropagation(); onPlay(track); }}
+      className="sonicview-chip"
+      style={{
+        padding: '0.35rem 0.85rem',
+        fontSize: '0.8rem',
+        background: 'rgba(255, 255, 255, 0.08)'
+      }}
+    >
+      <Play size={13} fill="currentColor" /> Play
+    </button>
+  );
+}
+
+function WavySlider({ value, max, onChange, isPlaying }) {
+  const containerRef = useRef(null);
+  const percentage = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
+
+  const handlePointer = (e) => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
+    const newPercent = x / rect.width;
+    onChange(newPercent * max);
+  };
+
+  const handlePointerDown = (e) => {
+    handlePointer(e);
+    const onMove = (eMove) => handlePointer(eMove);
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  return (
+    <div 
+      ref={containerRef}
+      onPointerDown={handlePointerDown}
+      style={{
+        flex: 1,
+        height: '24px',
+        position: 'relative',
+        cursor: 'pointer',
+        display: 'flex',
+        alignItems: 'center',
+        touchAction: 'none'
+      }}
+    >
+      <div style={{
+        position: 'absolute',
+        left: 0, right: 0,
+        height: '4px',
+        background: 'rgba(255, 255, 255, 0.15)',
+        borderRadius: '2px'
+      }} />
+      
+      <div 
+        style={{
+          position: 'absolute',
+          left: 0,
+          width: `${percentage}%`,
+          height: '4px',
+          background: 'var(--accent-color, #a855f7)',
+          boxShadow: '0 0 10px var(--accent-color, #a855f7)',
+          borderRadius: '2px',
+          pointerEvents: 'none'
+        }} 
+      />
+
+      <div style={{
+        position: 'absolute',
+        left: `${percentage}%`,
+        top: '50%',
+        width: '14px',
+        height: '14px',
+        backgroundColor: '#ffffff',
+        borderRadius: '50%',
+        transform: 'translate(-50%, -50%)',
+        boxShadow: '0 2px 8px rgba(0,0,0,0.6)',
+        pointerEvents: 'none',
+        zIndex: 2
+      }} />
+    </div>
+  );
+}
+
+function SoundBars() {
+  return (
+    <div className="sound-bars">
+      <div className="sound-bar"></div>
+      <div className="sound-bar"></div>
+      <div className="sound-bar"></div>
+      <div className="sound-bar"></div>
+    </div>
+  );
+}
+
+const formatTime = (time) => {
+  if (!time || isNaN(time)) return '0:00';
+  const mins = Math.floor(time / 60);
+  const secs = Math.floor(time % 60);
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+};
+
+function SyncedLyrics({ lyricsData, currentTime, isPlaying }) {
+  const containerRef = useRef(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
+
+  useEffect(() => {
+    if (!lyricsData || !lyricsData.hasTimestamps) return;
+    const lines = lyricsData.lyrics;
+    
+    let newIndex = -1;
+    const currentMs = currentTime * 1000;
+    
+    for (let i = 0; i < lines.length; i++) {
+      const lineTime = parseInt(lines[i].startTime, 10);
+      if (currentMs >= lineTime) {
+        newIndex = i;
+      } else {
+        break;
+      }
+    }
+    
+    if (newIndex !== activeIndex) {
+      setActiveIndex(newIndex);
+    }
+  }, [currentTime, lyricsData, activeIndex]);
+
+  useEffect(() => {
+    if (activeIndex !== -1 && containerRef.current) {
+      const activeEl = containerRef.current.querySelector('.lyric-line.active');
+      if (activeEl) {
+        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+  }, [activeIndex]);
+
+  if (!lyricsData) return <div className="lyrics-text">Lyrics are not available for this track.</div>;
+
+  if (!lyricsData.hasTimestamps) {
+    return <div className="lyrics-text">{lyricsData.lyrics}</div>;
+  }
+
+  return (
+    <div className="synced-lyrics-container" ref={containerRef}>
+      {lyricsData.lyrics.map((line, idx) => (
+        <div 
+          key={idx} 
+          className={`lyric-line ${idx === activeIndex ? 'active' : ''} ${idx < activeIndex ? 'passed' : ''}`}
+        >
+          {line.line || '♪'}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const INDIAN_LANGUAGES = ['Hindi', '90s', 'Punjabi', 'Tamil', 'Telugu', 'Bengali', 'Malayalam', 'Kannada', 'Marathi', 'Gujarati', 'Bhojpuri', 'Odia', 'Urdu', 'Haryanvi'];
+const GLOBAL_LANGUAGES = ['English', 'Spanish', 'Korean', 'Japanese', 'French', 'Arabic', 'German', 'Turkish'];
+
+const SONICVIEW_MOODS = [
+  { label: 'Trending', icon: Flame },
+  { label: 'Energize', icon: Zap },
+  { label: 'Relax', icon: Moon },
+  { label: 'Workout', icon: Flame },
+  { label: 'Focus', icon: Headphones },
+  { label: 'Commute', icon: Compass },
+  { label: 'Party', icon: Sparkles },
+  { label: 'Romance', icon: Heart },
+  { label: 'Chill', icon: Disc3 }
+];
+
+const SONICVIEW_MIXES = [
+  {
+    id: 'supermix',
+    title: 'My Supermix',
+    subtitle: 'Endless blend of favorites',
+    gradient: 'linear-gradient(135deg, #7928CA 0%, #FF0080 50%, #FF4D4D 100%)',
+    badgeText: 'MIX',
+    query: 'top hit songs 2026'
+  },
+  {
+    id: 'discover',
+    title: 'Discover Mix',
+    subtitle: 'Fresh releases & hidden gems',
+    gradient: 'linear-gradient(135deg, #0070F3 0%, #00DFD8 100%)',
+    badgeText: 'NEW',
+    query: 'new music hits trending'
+  },
+  {
+    id: 'chill',
+    title: 'Chill Mix',
+    subtitle: 'Lofi & soothing acoustics',
+    gradient: 'linear-gradient(135deg, #4338CA 0%, #6366F1 50%, #A855F7 100%)',
+    badgeText: 'CALM',
+    query: 'chill acoustic lofi songs'
+  },
+  {
+    id: 'energy',
+    title: 'Energy Boost',
+    subtitle: 'High-octane pump up tracks',
+    gradient: 'linear-gradient(135deg, #EA580C 0%, #F59E0B 50%, #EF4444 100%)',
+    badgeText: 'BEATS',
+    query: 'high energy workout EDM hits'
+  },
+  {
+    id: 'focus',
+    title: 'Focus Flow',
+    subtitle: 'Deep ambient concentration',
+    gradient: 'linear-gradient(135deg, #059669 0%, #10B981 50%, #34D399 100%)',
+    badgeText: 'FLOW',
+    query: 'focus ambient instrumental study'
+  },
+  {
+    id: 'romance',
+    title: 'Romance Mix',
+    subtitle: 'Soulful acoustic ballads',
+    gradient: 'linear-gradient(135deg, #DB2777 0%, #F43F5E 50%, #FDA4AF 100%)',
+    badgeText: 'LOVE',
+    query: 'romantic acoustic love songs'
+  }
+];
+
+const SONICVIEW_ARTISTS = [
+  { name: 'Arijit Singh', avatar: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&auto=format&fit=crop&q=80' },
+  { name: 'The Weeknd', avatar: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Taylor Swift', avatar: 'https://images.unsplash.com/photo-1520523839898-5071282543e1?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Diljit Dosanjh', avatar: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Billie Eilish', avatar: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Bruno Mars', avatar: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Shreya Ghoshal', avatar: 'https://images.unsplash.com/photo-1516450360452-9312f5e86fc7?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Post Malone', avatar: 'https://images.unsplash.com/photo-1487180144351-b8472da7d491?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Dua Lipa', avatar: 'https://images.unsplash.com/photo-1465847899084-d164df4dedc6?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Anuv Jain', avatar: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=300&auto=format&fit=crop&q=80' },
+  { name: 'Ed Sheeran', avatar: 'https://images.unsplash.com/photo-1511735111819-9a3f7709049c?w=300&auto=format&fit=crop&q=80' }
+];
+
+
+function App() {
+  const [deferredPrompt, setDeferredPrompt] = useState(null);
+
+  useEffect(() => {
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    });
+  }, []);
+
+  const handleInstallClick = () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      deferredPrompt.userChoice.then(() => {
+        setDeferredPrompt(null);
+      });
+    }
+  };
+
+  // SonicView Navigation: 'home' | 'search' | 'library'
+  const [activeTab, setActiveTab] = useState('home');
+  const [homeMood, setHomeMood] = useState(null);
+  const [recentHistory, setRecentHistory] = useState(() => getRecentHistory());
+  const [userTaste, setUserTaste] = useState(() => getUserTasteProfile());
+  const [favorites, setFavorites] = useState(() => getFavorites());
+
+  // Instant Algorithmic Personalized Soundbank (0ms hydration)
+  const [initialFeed] = useState(() => getInstantPersonalizedFeed());
+  const [listenerDNA, setListenerDNA] = useState(() => initialFeed.listenerDNA);
+  const [timeContext, setTimeContext] = useState(() => initialFeed.timeContext);
+  const [timeOfDaySongs, setTimeOfDaySongs] = useState(() => initialFeed.timeOfDayPicks || []);
+  const [similarArtistSongs, setSimilarArtistSongs] = useState(() => initialFeed.similarArtistPicks || []);
+  const [greetingText, setGreetingText] = useState(() => initialFeed.greeting);
+  const [greetingSubText, setGreetingSubText] = useState(() => initialFeed.greetingSub);
+  const [showTasteModal, setShowTasteModal] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [currentUser, setCurrentUser] = useState(() => getStoredUser());
+  const [isDiscoveryMode, setIsDiscoveryMode] = useState(false);
+  const [isDiscoveryLoading, setIsDiscoveryLoading] = useState(false);
+  const [isAutoplayEnabled, setIsAutoplayEnabled] = useState(true);
+
+  useEffect(() => {
+    handleOAuthRedirectHash();
+    window.addEventListener('hashchange', handleOAuthRedirectHash);
+    const handleAuth = (e) => setCurrentUser(e.detail);
+    window.addEventListener('sonicview_auth_change', handleAuth);
+    const handleOpenImport = () => setActiveTab('library');
+    window.addEventListener('sonicview_open_import_playlist', handleOpenImport);
+    return () => {
+      window.removeEventListener('hashchange', handleOAuthRedirectHash);
+      window.removeEventListener('sonicview_auth_change', handleAuth);
+      window.removeEventListener('sonicview_open_import_playlist', handleOpenImport);
+    };
+  }, []);
+
+  // App Settings (Theme, Audio Engine, Regional Content, Lyrics, Storage)
+  const [appSettings, setAppSettings] = useState(() => {
+    const s = getAppSettings();
+    if (typeof window !== 'undefined') {
+      applyThemeToDOM(s);
+    }
+    return s;
+  });
+
+  const handleUpdateSetting = (key, val) => {
+    const updated = { ...appSettings, [key]: val };
+    setAppSettings(updated);
+    saveAppSettings(updated);
+    applyThemeToDOM(updated);
+
+    if (key === 'region') {
+      handleLanguageChange(val);
+    }
+    if (key === 'audioQuality') {
+      setAudioQuality(val === 'low' ? 'standard' : val === 'lossless' ? 'high' : 'good');
+    }
+    if (key === 'crossfade') {
+      handleCrossfadeChange(val);
+    }
+  };
+  const [isShuffle, setIsShuffle] = useState(() => localStorage.getItem('sonicview_shuffle') === 'true');
+  const [repeatMode, setRepeatMode] = useState(() => localStorage.getItem('sonicview_repeat') || 'off'); // 'off' | 'all' | 'one'
+  const [volume, setVolume] = useState(1);
+  const [isMuted, setIsMuted] = useState(false);
+  const [activeQueue, setActiveQueue] = useState([]);
+  const [sleepTimer, setSleepTimer] = useState(null); // { minutes, endOfTrack, targetTime }
+  const [sleepRemaining, setSleepRemaining] = useState(null);
+  const [showSleepModal, setShowSleepModal] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+
+  useEffect(() => {
+    if (!sleepTimer || sleepTimer.endOfTrack) {
+      setSleepRemaining(null);
+      return;
+    }
+
+    const interval = setInterval(() => {
+      const remainingSec = Math.max(0, Math.round((sleepTimer.targetTime - Date.now()) / 1000));
+      if (remainingSec <= 0) {
+        clearInterval(interval);
+        setSleepTimer(null);
+        setSleepRemaining(null);
+        if (window.AndroidAudio && typeof window.AndroidAudio.pause === 'function') {
+          window.AndroidAudio.pause();
+        }
+        if (audioRef.current) audioRef.current.pause();
+        if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
+          ytPlayerRef.current.pauseVideo();
+        }
+        setIsPlaying(false);
+      } else {
+        setSleepRemaining(remainingSec);
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [sleepTimer]);
+
+  const handleSetSleepTimer = (mins) => {
+    if (mins === 0) {
+      setSleepTimer(null);
+      setShowSleepModal(false);
+      return;
+    }
+    if (mins === 'end') {
+      setSleepTimer({ endOfTrack: true });
+      setShowSleepModal(false);
+      return;
+    }
+    const targetTime = Date.now() + mins * 60 * 1000;
+    setSleepTimer({ minutes: mins, endOfTrack: false, targetTime });
+    setShowSleepModal(false);
+  };
+
+  const cyclePlaybackSpeed = () => {
+    const speeds = [1, 1.25, 1.5, 0.75];
+    const nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.length;
+    const nextSpeed = speeds[nextIdx];
+    setPlaybackSpeed(nextSpeed);
+    if (audioRef.current) {
+      audioRef.current.playbackRate = nextSpeed;
+    }
+    if (ytPlayerRef.current && typeof ytPlayerRef.current.setPlaybackRate === 'function') {
+      try { ytPlayerRef.current.setPlaybackRate(nextSpeed); } catch (e) {}
+    }
+  };
+
+  const isTrackFav = (id) => favorites.some(f => f.id === id);
+
+  const handleToggleFavorite = (track, e) => {
+    if (e) e.stopPropagation();
+    if (!track || !track.id) return;
+    toggleFavorite(track);
+    setFavorites(getFavorites());
+    invalidateFeedCache();
+  };
+
+  // ========================================================
+  // 10-BAND GRAPHIC EQUALIZER & DSP AUDIO FX
+  // ========================================================
+  const [showEQModal, setShowEQModal] = useState(false);
+  const [eqConfig, setEqConfig] = useState(() => getStoredEQConfig());
+
+  const handleEQToggle = () => {
+    const updated = { ...eqConfig, enabled: !eqConfig.enabled };
+    setEqConfig(updated);
+    saveEQConfig(updated);
+    applyEQToNodes(updated);
+  };
+
+  const handlePresetSelect = (presetName) => {
+    const preset = EQ_PRESETS[presetName];
+    if (!preset) return;
+    const updated = {
+      ...eqConfig,
+      preset: presetName,
+      gains: [...preset.gains],
+      bassBoost: preset.bassBoost,
+      virtualizer: preset.virtualizer
+    };
+    setEqConfig(updated);
+    saveEQConfig(updated);
+    applyEQToNodes(updated);
+  };
+
+  const handleBandGainChange = (bandIdx, val) => {
+    const gains = [...eqConfig.gains];
+    gains[bandIdx] = Number(val);
+    const updated = {
+      ...eqConfig,
+      preset: 'Custom',
+      gains
+    };
+    setEqConfig(updated);
+    saveEQConfig(updated);
+    applyEQToNodes(updated);
+  };
+
+  const handleBassBoostChange = (val) => {
+    const updated = { ...eqConfig, bassBoost: Number(val) };
+    setEqConfig(updated);
+    saveEQConfig(updated);
+    applyEQToNodes(updated);
+  };
+
+  const handleVirtualizerChange = (val) => {
+    const updated = { ...eqConfig, virtualizer: Number(val) };
+    setEqConfig(updated);
+    saveEQConfig(updated);
+    applyEQToNodes(updated);
+  };
+
+  const handleCrossfadeChange = (sec) => {
+    const updated = { ...eqConfig, crossfade: Number(sec) };
+    setEqConfig(updated);
+    saveEQConfig(updated);
+  };
+
+  const handleQualityChange = (q) => {
+    const updated = { ...eqConfig, quality: q };
+    setEqConfig(updated);
+    saveEQConfig(updated);
+  };
+
+  const toggleShuffle = () => {
+    setIsShuffle(prev => {
+      const next = !prev;
+      localStorage.setItem('sonicview_shuffle', String(next));
+      return next;
+    });
+  };
+
+  const toggleRepeat = () => {
+    setRepeatMode(prev => {
+      const next = prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off';
+      localStorage.setItem('sonicview_repeat', next);
+      return next;
+    });
+  };
+
+  const handleVolumeChange = (newVol) => {
+    setVolume(newVol);
+    setIsMuted(newVol === 0);
+    if (audioRef.current) {
+      audioRef.current.volume = newVol;
+    }
+    if (ytPlayerRef.current && typeof ytPlayerRef.current.setVolume === 'function') {
+      try { ytPlayerRef.current.setVolume(Math.round(newVol * 100)); } catch (e) {}
+    }
+  };
+
+  const toggleMute = () => {
+    if (isMuted) {
+      setIsMuted(false);
+      const target = volume || 1;
+      if (audioRef.current) audioRef.current.volume = target;
+      if (ytPlayerRef.current && typeof ytPlayerRef.current.unMute === 'function') {
+        try { ytPlayerRef.current.unMute(); } catch (e) {}
+      }
+    } else {
+      setIsMuted(true);
+      if (audioRef.current) audioRef.current.volume = 0;
+      if (ytPlayerRef.current && typeof ytPlayerRef.current.mute === 'function') {
+        try { ytPlayerRef.current.mute(); } catch (e) {}
+      }
+    }
+  };
+
+  const [query, setQuery] = useState('');
+  const [isSearching, setIsSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState([]);
+  const [suggestions, setSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const searchTimeout = useRef(null);
+  const suggestTimeout = useRef(null);
+  const searchAbortRef = useRef(null);
+  const suggestAbortRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const latestSearchQueryRef = useRef('');
+
+  const getHighResArt = (url) => {
+    if (!url) return '/dna.png';
+    if (url.includes('googleusercontent.com') && url.includes('=')) {
+      return url.split('=')[0] + '=w1080-h1080-l90-rj';
+    }
+    return url;
+  };
+
+  const getGreeting = () => {
+    const hour = new Date().getHours();
+    if (hour < 12) return 'Good morning';
+    if (hour < 18) return 'Good afternoon';
+    return 'Good evening';
+  };
+  
+  const [selectedTrack, setSelectedTrack] = useState(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisResult, setAnalysisResult] = useState(null);
+  const [recommendations, setRecommendations] = useState([]);
+  const [languageRecommendations, setLanguageRecommendations] = useState([]);
+  
+  const [currentPlayingTrack, setCurrentPlayingTrack] = useState(null);
+  const [error, setError] = useState('');
+  const [isRefreshingGlobal, setIsRefreshingGlobal] = useState(false);
+  const [isRefreshingGenre, setIsRefreshingGenre] = useState(false);
+  const [isFetchingMoreGlobal, setIsFetchingMoreGlobal] = useState(false);
+  const [isFetchingMoreGenre, setIsFetchingMoreGenre] = useState(false);
+
+  // Regional Trending State
+  const [activeRegion, setActiveRegion] = useState('Global');
+  const [activeLanguage, setActiveLanguage] = useState(null);
+  const [regionalSongs, setRegionalSongs] = useState(() => initialFeed.quickPicks || []);
+  const [isRegionalLoading, setIsRegionalLoading] = useState(false);
+
+  // Load Unique Personalized Feed based on this user's listening history & acoustic DNA
+  const loadPersonalizedFeed = async (taste) => {
+    try {
+      const feedData = await generateUniqueFeed(appSettings.region || 'English');
+      setUserTaste(feedData.profile);
+      setListenerDNA(feedData.listenerDNA);
+      setTimeContext(feedData.timeContext);
+      setGreetingText(feedData.greeting);
+      setGreetingSubText(feedData.greetingSub);
+      
+      if (feedData.quickPicks && feedData.quickPicks.length > 0) {
+        setRegionalSongs(feedData.quickPicks);
+        feedData.quickPicks.slice(0, 3).forEach(s => prefetchTrackStream(s.id));
+      }
+      if (feedData.similarArtistPicks && feedData.similarArtistPicks.length > 0) {
+        setSimilarArtistSongs(feedData.similarArtistPicks);
+      }
+      if (feedData.timeOfDayPicks && feedData.timeOfDayPicks.length > 0) {
+        setTimeOfDaySongs(feedData.timeOfDayPicks);
+      }
+    } catch (err) {
+      console.error('Personalized feed load error:', err);
+    }
+  };
+
+  useEffect(() => {
+    loadPersonalizedFeed();
+
+    // Check for ?playlist= or ?import= in URL to automatically import on visit
+    const handleUrlPlaylist = async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const plParam = params.get('playlist') || params.get('import') || params.get('list');
+        if (plParam) {
+          const res = await fetchPlaylistClient(plParam, API_BASE);
+          if (res && res.tracks && res.tracks.length > 0) {
+            saveUserPlaylist({
+              id: `yt_${res.id || Date.now()}`,
+              title: res.title || 'YouTube Playlist',
+              description: res.description || '',
+              art: res.art || (res.tracks[0]?.art || ''),
+              author: res.author || 'YouTube Music',
+              tracks: res.tracks
+            });
+            syncPlaylistWithTasteProfile(res.tracks);
+            loadPersonalizedFeed();
+            setActiveTab('library');
+            window.history.replaceState({}, document.title, window.location.pathname);
+          }
+        }
+      } catch (err) {
+        console.warn('Auto URL playlist import error:', err);
+      }
+    };
+    handleUrlPlaylist();
+  }, []);
+
+  // Dynamic artist bubbles: user's listened artists at front, followed by curated artists
+  const dynamicArtists = [
+    ...(userTaste.topArtists || []).map(a => ({
+      name: a.name,
+      avatar: a.art || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&auto=format&fit=crop&q=80',
+      isFavorite: true,
+      count: a.count
+    })),
+    ...SONICVIEW_ARTISTS.filter(a => !(userTaste.topArtists || []).some(ta => ta.name.toLowerCase() === a.name.toLowerCase()))
+  ];
+
+  // Dynamic personalized mixes: adapt My Supermix and Discover Mix to user's top artists
+  const getDynamicMixes = () => {
+    const topArtist1 = userTaste.topArtists?.[0]?.name;
+    const topArtist2 = userTaste.topArtists?.[1]?.name;
+    const topArtist3 = userTaste.topArtists?.[2]?.name;
+
+    const supermixSub = topArtist1 && topArtist2 
+      ? `Blend of ${topArtist1}, ${topArtist2} & more` 
+      : topArtist1 
+      ? `Endless blend based on ${topArtist1}` 
+      : 'Endless blend of your favorites';
+    const supermixQuery = topArtist1 && topArtist2 
+      ? `${topArtist1} ${topArtist2} super hits mix` 
+      : topArtist1 
+      ? `${topArtist1} best songs mix` 
+      : 'top hit songs 2026';
+
+    const customMixes = [];
+
+    // 1. My Supermix (Always #1 in SonicView)
+    customMixes.push({
+      id: 'supermix',
+      title: 'My Supermix',
+      subtitle: supermixSub,
+      gradient: 'linear-gradient(135deg, #7928CA 0%, #FF0080 50%, #FF4D4D 100%)',
+      badgeText: 'SUPERMIX',
+      query: supermixQuery
+    });
+
+    // 2. Artist Mix 1
+    if (topArtist1) {
+      customMixes.push({
+        id: 'artist_mix_1',
+        title: `${topArtist1} Mix`,
+        subtitle: `${topArtist1}${topArtist2 ? ', ' + topArtist2 : ''} & peers`,
+        gradient: 'linear-gradient(135deg, #FF416C 0%, #FF4B2B 100%)',
+        badgeText: 'ARTIST MIX',
+        query: `${topArtist1} best songs collection`
+      });
+    }
+
+    // 3. Artist Mix 2
+    if (topArtist2) {
+      customMixes.push({
+        id: 'artist_mix_2',
+        title: `${topArtist2} Mix`,
+        subtitle: `${topArtist2}${topArtist3 ? ', ' + topArtist3 : ''} & classics`,
+        gradient: 'linear-gradient(135deg, #8A2387 0%, #E94057 50%, #F27121 100%)',
+        badgeText: 'ARTIST MIX',
+        query: `${topArtist2} superhit songs playlist`
+      });
+    }
+
+    // 4. Discover Mix
+    customMixes.push({
+      id: 'discover',
+      title: 'Discover Mix',
+      subtitle: topArtist1 ? `Fresh discoveries like ${topArtist1}` : 'Fresh releases & hidden gems',
+      gradient: 'linear-gradient(135deg, #0070F3 0%, #00DFD8 100%)',
+      badgeText: 'DISCOVER',
+      query: topArtist1 ? `songs like ${topArtist1} acoustic melody` : 'new music hits trending'
+    });
+
+    // 5. Chill / Mood Mix
+    customMixes.push({
+      id: 'chill',
+      title: 'Chill Mix',
+      subtitle: 'Smooth melodies & calming vibes',
+      gradient: 'linear-gradient(135deg, #4338CA 0%, #6366F1 50%, #A855F7 100%)',
+      badgeText: 'CHILL',
+      query: topArtist1 ? `${topArtist1} romantic slow songs` : 'chill acoustic lofi songs'
+    });
+
+    return customMixes;
+  };
+
+  const fetchRegionalSongs = async (language) => {
+    setIsRegionalLoading(true);
+    try {
+      const clientSongs = await fetchRegionalTopSongsClient(language);
+      if (clientSongs && clientSongs.length > 0) {
+        setRegionalSongs(clientSongs);
+        return;
+      }
+
+      const base = getApiBase();
+      if (!isReachableBackend(base)) return;
+
+      const res = await customFetch(`${base}/api/regional-top?language=${encodeURIComponent(language)}`);
+      if (res.ok) {
+        const data = await res.json();
+        setRegionalSongs(data);
+      }
+    } catch (err) {
+      console.error('Failed to fetch regional songs', err);
+    } finally {
+      setIsRegionalLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeLanguage) {
+      fetchRegionalSongs(activeLanguage);
+    }
+  }, [activeLanguage, activeRegion]);
+
+  const [showFullPlayer, setShowFullPlayer] = useState(false);
+  const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'dna'
+  const [currentLyrics, setCurrentLyrics] = useState(null);
+  const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+
+  // Audio State
+  const audioRef = useRef(null);
+  const canvasVideoRef = useRef(null);
+  const ytPlayerRef = useRef(null);
+  const ytPollIntervalRef = useRef(null);
+  const trackDwellSecondsRef = useRef(0);
+  const [streamUrl, setStreamUrl] = useState(null);
+  const [canvasVideoUrl, setCanvasVideoUrl] = useState(null);
+  const [isLoadingStream, setIsLoadingStream] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [nativeDebugStatus, setNativeDebugStatus] = useState('');
+  const manualToggleLockUntilRef = useRef(0);
+  const skipNextNativePlayRef = useRef(null);
+  const currentTrackIdRef = useRef(null);
+  currentTrackIdRef.current = currentPlayingTrack?.id || null;
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [audioQuality, setAudioQuality] = useState(localStorage.getItem('sonicview_quality') || 'high');
+
+  // Load official YouTube IFrame API for client-side playback fallback
+  useEffect(() => {
+    if (!window.YT) {
+      const tag = document.createElement('script');
+      tag.src = "https://www.youtube.com/iframe_api";
+      const firstScriptTag = document.getElementsByTagName('script')[0];
+      if (firstScriptTag && firstScriptTag.parentNode) {
+        firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+      } else {
+        document.head.appendChild(tag);
+      }
+    }
+  }, []);
+
+  const initOrUpdateYouTubePlayer = (videoId) => {
+    if (!videoId) return;
+
+    if (audioRef.current) {
+      try { audioRef.current.pause(); } catch (e) {}
+    }
+
+    const startPlayer = () => {
+      if (!window.YT || !window.YT.Player) {
+        setTimeout(startPlayer, 200);
+        return;
+      }
+
+      try {
+        if (ytPlayerRef.current && typeof ytPlayerRef.current.loadVideoById === 'function') {
+          ytPlayerRef.current.loadVideoById(videoId);
+          ytPlayerRef.current.playVideo();
+          setIsPlaying(true);
+        } else {
+          ytPlayerRef.current = new window.YT.Player('yt-player-container', {
+            height: '1',
+            width: '1',
+            videoId: videoId,
+            playerVars: {
+              autoplay: 1,
+              controls: 0,
+              playsinline: 1,
+              disablekb: 1,
+              fs: 0
+            },
+            events: {
+              onReady: (e) => {
+                try {
+                  e.target.playVideo();
+                  setIsPlaying(true);
+                  const d = e.target.getDuration();
+                  if (d) setDuration(d);
+                } catch (err) {}
+              },
+              onStateChange: (e) => {
+                if (e.data === window.YT.PlayerState.PLAYING) {
+                  setIsPlaying(true);
+                } else if (e.data === window.YT.PlayerState.PAUSED) {
+                  setIsPlaying(false);
+                } else if (e.data === window.YT.PlayerState.ENDED) {
+                  setIsPlaying(false);
+                  handleNextTrack();
+                }
+              }
+            }
+          });
+        }
+      } catch (err) {
+        console.error("YouTube Player error:", err);
+      }
+    };
+
+    startPlayer();
+  };
+
+  // Poll time from YouTube player when in zero-server client mode
+  useEffect(() => {
+    if (ytPollIntervalRef.current) clearInterval(ytPollIntervalRef.current);
+    
+    if (!streamUrl && currentPlayingTrack) {
+      ytPollIntervalRef.current = setInterval(() => {
+        if (ytPlayerRef.current && typeof ytPlayerRef.current.getCurrentTime === 'function') {
+          try {
+            const t = ytPlayerRef.current.getCurrentTime();
+            if (t !== undefined) {
+              setCurrentTime(t);
+              trackDwellSecondsRef.current = t;
+            }
+            const d = ytPlayerRef.current.getDuration();
+            if (d && !isNaN(d) && d > 0) setDuration(d);
+          } catch (e) {}
+        }
+      }, 500);
+    }
+
+    return () => {
+      if (ytPollIntervalRef.current) clearInterval(ytPollIntervalRef.current);
+    };
+  }, [streamUrl, currentPlayingTrack]);
+
+  useEffect(() => {
+    localStorage.setItem('sonicview_quality', audioQuality);
+  }, [audioQuality]);
+
+  const handleClosePlayer = (e) => {
+    if (e) e.stopPropagation();
+    if (window.AndroidAudio && typeof window.AndroidAudio.stop === 'function') {
+      try { window.AndroidAudio.stop(); } catch (err) {}
+    }
+    setCurrentPlayingTrack(null);
+    setStreamUrl(null);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    if (audioRef.current) {
+      try { audioRef.current.pause(); } catch (e) {}
+    }
+    if (ytPlayerRef.current && typeof ytPlayerRef.current.stopVideo === 'function') {
+      try { ytPlayerRef.current.stopVideo(); } catch (e) {}
+    }
+  };
+
+  // Centralized playback feedback trigger (Implicit dwell-time & skip penalty)
+  const triggerPlaybackFeedback = (track, wasCompleted = false, wasSkipped = false) => {
+    if (!track || !track.id) return;
+    const dwell = trackDwellSecondsRef.current || 0;
+    const totalDur = duration || 210;
+    const updated = recordPlaybackFeedback({
+      track,
+      dwellSeconds: dwell,
+      totalDuration: totalDur,
+      wasCompleted,
+      wasSkipped
+    });
+    if (updated) setUserTaste(updated);
+    trackDwellSecondsRef.current = 0;
+  };
+
+  // Centralized track player with immediate mobile user-gesture activation & auto-preload
+  const syncQueueToNativeAndroid = (list, activeTrackId) => {
+    if (!window.AndroidAudio || typeof window.AndroidAudio.setQueue !== 'function') return;
+    if (!Array.isArray(list) || list.length === 0) return;
+    try {
+      const cleanList = list
+        .filter(t => t && t.id && !t.isOffline && !t.id.startsWith('local_') && !t.id.startsWith('jiosaavn:'))
+        .slice(0, 60)
+        .map(t => ({
+          id: t.id,
+          title: t.title || 'SonicView',
+          artist: t.artist || '',
+          art: t.art || '',
+          quality: audioQuality
+        }));
+      if (cleanList.length === 0) return;
+      const startIdx = activeTrackId ? cleanList.findIndex(t => t.id === activeTrackId) : -1;
+      window.AndroidAudio.setQueue(JSON.stringify(cleanList), startIdx);
+    } catch {}
+  };
+
+  const handlePlayTrack = (track, queue = null) => {
+    if (!track) return;
+    if (currentPlayingTrack && currentPlayingTrack.id !== track.id) {
+      triggerPlaybackFeedback(currentPlayingTrack, false, true);
+    }
+    const updatedTaste = recordListeningEvent(track);
+    setUserTaste(updatedTaste);
+    setRecentHistory(getRecentHistory());
+
+    const initialQueue = (queue && Array.isArray(queue) && queue.length > 0) ? queue : [track];
+    setActiveQueue(initialQueue);
+    syncQueueToNativeAndroid(initialQueue, track.id);
+
+    // Fetch & Rank recommendations using the full SonicView Engine
+    getSonicViewRecommendations({
+      seedTrack: track,
+      activeQueue: initialQueue,
+      limit: 30
+    }).then(sonicviewRecs => {
+      if (sonicviewRecs && sonicviewRecs.length > 0) {
+        setRecommendations(sonicviewRecs);
+        setActiveQueue(prev => {
+          let nextQueue;
+          if (!prev || prev.length <= 1 || (prev.length === 1 && prev[0]?.id === track.id)) {
+            nextQueue = [track, ...sonicviewRecs];
+          } else {
+            const existingIds = new Set(prev.map(t => t.id));
+            const novelTracks = sonicviewRecs.filter(t => !existingIds.has(t.id));
+            nextQueue = [...prev, ...novelTracks];
+          }
+          syncQueueToNativeAndroid(nextQueue, track.id);
+          return nextQueue;
+        });
+      }
+    }).catch(() => {});
+
+    // If this is the user's first play or a new top artist, refresh their personalized feed!
+    if (!userTaste?.hasHistory || (updatedTaste?.topArtists?.[0]?.name !== userTaste?.topArtists?.[0]?.name)) {
+      loadPersonalizedFeed(updatedTaste);
+    }
+
+    // 1. Only initialize WebAudio EQ in browser / HTML5 mode (Android native ExoPlayer uses native DSP EQ)
+    if (audioRef.current && !window.AndroidAudio) {
+      try {
+        audioRef.current.volume = isMuted ? 0 : volume;
+        initWebAudioEQ(audioRef.current);
+      } catch (e) {}
+    }
+    setCurrentPlayingTrack(track);
+    setIsPlaying(true);
+    // Instant UI responsiveness: only show stream loading on Android when resolving remote stream
+    if (window.AndroidAudio && !track.isOffline) {
+      setIsLoadingStream(true);
+    } else {
+      setIsLoadingStream(false);
+    }
+
+    // 2. Pre-fetch / queue next track in background for 0-second skip & screen-off continuation
+    setTimeout(() => {
+      let list = (queue && queue.length > 0) ? queue : (activeQueue.length > 0 ? activeQueue : recommendations);
+      if (!list || list.length === 0) list = regionalSongs;
+      let idx = list ? list.findIndex(t => t.id === track.id) : -1;
+      if (list && idx !== -1 && idx < list.length - 1) {
+        const nextT = list[idx + 1];
+        prefetchTrackStream(nextT.id, audioQuality);
+        if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function' && nextT?.id) {
+          try {
+            window.AndroidAudio.setNextTrack(nextT.id, audioQuality, nextT.title || '', nextT.artist || '', nextT.art || '');
+          } catch {}
+        }
+      }
+    }, 800);
+  };
+
+  const handleClearHistory = () => {
+    clearListeningHistory();
+    const fresh = getUserTasteProfile();
+    setUserTaste(fresh);
+    setRecentHistory([]);
+    setSimilarArtistSongs([]);
+    setShowTasteModal(false);
+    loadPersonalizedFeed(fresh);
+  };
+
+  const handlePlayAll = (trackList) => {
+    if (!trackList || trackList.length === 0) return;
+    setActiveQueue(trackList);
+    setRecommendations(trackList.slice(1));
+    handlePlayTrack(trackList[0], trackList);
+  };
+
+  const handleStartDiscoveryStation = async (seedTrack = null) => {
+    setIsDiscoveryLoading(true);
+    try {
+      const queue = await getDiscoveryStationQueue(seedTrack || currentPlayingTrack);
+      if (queue && queue.length > 0) {
+        setIsDiscoveryMode(true);
+        handlePlayAll(queue);
+      }
+    } catch (e) {
+      console.error('Error starting Discovery Station:', e);
+    } finally {
+      setIsDiscoveryLoading(false);
+    }
+  };
+
+  const handleMoodClick = async (mood) => {
+    if (homeMood === mood) {
+      setHomeMood(null);
+      fetchRegionalSongs(activeRegion === 'Indian' ? 'Hindi' : 'English');
+      return;
+    }
+    setHomeMood(mood);
+    setIsRegionalLoading(true);
+    try {
+      const songs = await searchYouTubeMusic(`${mood} music hits`);
+      if (songs && songs.length > 0) {
+        setRegionalSongs(songs);
+        songs.slice(0, 3).forEach(s => prefetchTrackStream(s.id));
+      }
+    } catch (e) {
+      console.error("Failed to load mood songs", e);
+    } finally {
+      setIsRegionalLoading(false);
+    }
+  };
+
+  const handleMixClick = async (mix) => {
+    setIsRegionalLoading(true);
+    try {
+      // If it's My Supermix or an Artist Mix and user has matching library/playlist tracks, prioritize them!
+      if (userTaste?.topTracks && userTaste.topTracks.length > 0) {
+        if (mix.id === 'supermix') {
+          const libraryPicks = [...userTaste.topTracks].sort(() => Math.random() - 0.5).slice(0, 25);
+          if (libraryPicks.length > 0) {
+            handlePlayTrack(libraryPicks[0]);
+            setRecommendations(libraryPicks.slice(1));
+            setIsRegionalLoading(false);
+            return;
+          }
+        } else if (mix.id?.startsWith('artist_mix')) {
+          const artistName = mix.title.replace(' Mix', '').toLowerCase();
+          const matchTracks = userTaste.topTracks.filter(t => (t.artist || '').toLowerCase().includes(artistName));
+          if (matchTracks.length > 0) {
+            handlePlayTrack(matchTracks[0]);
+            setRecommendations(matchTracks.slice(1));
+            setIsRegionalLoading(false);
+            return;
+          }
+        }
+      }
+
+      const songs = await searchYouTubeMusic(mix.query);
+      if (songs && songs.length > 0) {
+        handlePlayTrack(songs[0]);
+        setRecommendations(songs.slice(1));
+      }
+    } catch (e) {
+      console.error("Failed to load mix", e);
+    } finally {
+      setIsRegionalLoading(false);
+    }
+  };
+
+  const handleArtistRadio = async (artistName) => {
+    setIsRegionalLoading(true);
+    try {
+      const songs = await searchYouTubeMusic(`${artistName} songs`);
+      if (songs && songs.length > 0) {
+        handlePlayTrack(songs[0]);
+        setRecommendations(songs.slice(1));
+      }
+    } catch (e) {
+      console.error("Failed to load artist songs", e);
+    } finally {
+      setIsRegionalLoading(false);
+    }
+  };
+
+  // Shared JS fallback resolver -> ExoPlayer (only drops to WebView IFrame if every direct source fails)
+  const resolveJsAudioFallbackAndPlay = async (track, isStillActive = () => true) => {
+    if (!track || !track.id) return;
+    setIsLoadingStream(true);
+    let directStreamFound = false;
+
+    try {
+      const directUrl = await resolveDirectAudioUrlClient(track.id, audioQuality);
+      if (isStillActive() && directUrl) {
+        directStreamFound = true;
+        if (ytPlayerRef.current && typeof ytPlayerRef.current.stopVideo === 'function') {
+          try { ytPlayerRef.current.stopVideo(); } catch (e) {}
+        }
+        setStreamUrl(directUrl);
+        setIsPlaying(true);
+        setIsLoadingStream(false);
+        if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function') {
+          window.AndroidAudio.play(
+            directUrl,
+            track.title,
+            track.artist,
+            track.art || ''
+          );
+        }
+        return;
+      }
+    } catch (err) {
+      console.warn('On-device direct stream resolution error:', err);
+    }
+
+    // Secondary Optional Backend Fallback: Only if explicitly configured to a reachable non-localhost server
+    const base = getApiBase();
+    if (!directStreamFound && isStillActive() && isReachableBackend(base)) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+      try {
+        const streamEndpoint = `${base}/api/stream?video_id=${track.id}&title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist)}&quality=${audioQuality}&_t=${Date.now()}`;
+        const res = await customFetch(streamEndpoint, { signal: controller.signal });
+        if (res.ok) {
+          const contentType = res.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const data = await res.json();
+            if (isStillActive() && (data.stream_url || data.proxy_url)) {
+              directStreamFound = true;
+              const proxyUrl = data.proxy_url
+                ? (data.proxy_url.startsWith('http') ? data.proxy_url : (base || '') + data.proxy_url)
+                : `${base || ''}/api/proxy_stream?url=${encodeURIComponent(data.stream_url)}`;
+              const targetUrl = track.id.startsWith('jiosaavn:') ? (data.stream_url || proxyUrl) : (proxyUrl || data.stream_url);
+
+              setStreamUrl(targetUrl);
+              setIsPlaying(true);
+              setIsLoadingStream(false);
+
+              if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function') {
+                window.AndroidAudio.play(
+                  targetUrl,
+                  track.title,
+                  track.artist,
+                  track.art || ''
+                );
+              }
+              return;
+            }
+          }
+        }
+      } catch (err) {
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+
+    // Final On-Device Fallback: If every direct stream failed, play via in-app YouTube player
+    if (!directStreamFound && isStillActive()) {
+      if (window.AndroidAudio && typeof window.AndroidAudio.stop === 'function') {
+        try { window.AndroidAudio.stop(); } catch (e) {}
+      }
+      setStreamUrl(null);
+      setIsLoadingStream(false);
+      setIsPlaying(true);
+      initOrUpdateYouTubePlayer(track.id);
+    }
+  };
+
+  // Fetch Stream when current track changes
+  useEffect(() => {
+    if (!currentPlayingTrack) return;
+    let active = true;
+
+    if (skipNextNativePlayRef.current && skipNextNativePlayRef.current === currentPlayingTrack.id) {
+      skipNextNativePlayRef.current = null;
+      return () => { active = false; };
+    }
+
+    const fetchFullAudio = async () => {
+      // 1. Check Offline Database First (Play directly through ExoPlayer / Web Audio for offline files)
+      if (currentPlayingTrack.isOffline && currentPlayingTrack.audioUrl) {
+        if (active) {
+          setStreamUrl(currentPlayingTrack.audioUrl);
+          setIsLoadingStream(false);
+          if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function') {
+            window.AndroidAudio.play(
+              currentPlayingTrack.audioUrl,
+              currentPlayingTrack.title,
+              currentPlayingTrack.artist,
+              currentPlayingTrack.art || ''
+            );
+            setIsPlaying(true);
+          } else if (audioRef.current) {
+            audioRef.current.src = currentPlayingTrack.audioUrl;
+            audioRef.current.load();
+            audioRef.current.play().catch(() => {});
+          }
+        }
+        return;
+      }
+
+      // 2. Web Browser Mode: Instant Zero-Lag Direct YouTube Player (0 server load)
+      if (!window.AndroidAudio) {
+        setStreamUrl(null);
+        setIsLoadingStream(false);
+        setIsPlaying(true);
+        initOrUpdateYouTubePlayer(currentPlayingTrack.id);
+        return;
+      }
+
+      // 3. Native Android Mode (window.AndroidAudio):
+      // Primary: Direct Native Java Resolver -> ExoPlayer Media3 Foreground Service (1M+ scalable, screen-off safe)
+      if (
+        typeof window.AndroidAudio.playVideo === 'function' &&
+        !currentPlayingTrack.id.startsWith('jiosaavn:') &&
+        !currentPlayingTrack.id.startsWith('local_')
+      ) {
+        if (ytPlayerRef.current && typeof ytPlayerRef.current.stopVideo === 'function') {
+          try { ytPlayerRef.current.stopVideo(); } catch (e) {}
+        }
+        setStreamUrl(`native://${currentPlayingTrack.id}`);
+        setIsPlaying(true);
+        setIsLoadingStream(true);
+        window.AndroidAudio.playVideo(
+          currentPlayingTrack.id,
+          audioQuality,
+          currentPlayingTrack.title,
+          currentPlayingTrack.artist,
+          currentPlayingTrack.art || ''
+        );
+        return;
+      }
+
+      await resolveJsAudioFallbackAndPlay(currentPlayingTrack, () => active);
+    };
+
+    fetchFullAudio();
+
+    return () => {
+      active = false;
+    };
+  }, [currentPlayingTrack, audioQuality]);
+
+  // Handle Play/Pause uniformly across Native ExoPlayer, HTML5 <audio>, and YouTube IFrame fallback
+  const togglePlay = (e) => {
+    if (e) e.stopPropagation();
+    manualToggleLockUntilRef.current = Date.now() + 900;
+    const nextPlaying = !isPlaying;
+
+    if (window.AndroidAudio && streamUrl && typeof window.AndroidAudio.pause === 'function') {
+      if (isPlaying) {
+        window.AndroidAudio.pause();
+      } else {
+        window.AndroidAudio.resume();
+      }
+      if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
+        try { ytPlayerRef.current.pauseVideo(); } catch (err) {}
+      }
+      setIsPlaying(nextPlaying);
+      return;
+    }
+    if (streamUrl && audioRef.current) {
+      if (isPlaying) {
+        audioRef.current.pause();
+        setIsPlaying(false);
+      } else {
+        audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      }
+    } else if (ytPlayerRef.current) {
+      try {
+        if (isPlaying && typeof ytPlayerRef.current.pauseVideo === 'function') {
+          ytPlayerRef.current.pauseVideo();
+          setIsPlaying(false);
+        } else if (!isPlaying && typeof ytPlayerRef.current.playVideo === 'function') {
+          ytPlayerRef.current.playVideo();
+          setIsPlaying(true);
+        }
+      } catch (err) {}
+    } else {
+      setIsPlaying(nextPlaying);
+    }
+  };
+
+  const handleTimeUpdate = () => {
+    if (!audioRef.current) return;
+    const cur = audioRef.current.currentTime;
+    setCurrentTime(cur);
+    trackDwellSecondsRef.current = cur;
+  };
+
+  const handleLoadedMetadata = () => {
+    if (audioRef.current) setDuration(audioRef.current.duration);
+  };
+
+  const handleSeek = (val) => {
+    setCurrentTime(val);
+    if (window.AndroidAudio && typeof window.AndroidAudio.seekTo === 'function') {
+      window.AndroidAudio.seekTo(Math.floor(val * 1000));
+      return;
+    }
+    if (streamUrl && audioRef.current) {
+      audioRef.current.currentTime = val;
+    } else if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
+      try {
+        ytPlayerRef.current.seekTo(val, true);
+      } catch (e) {}
+    }
+  };
+
+  // Native Android & Browser MediaSession API (Lock screen, background playback, Bluetooth/notification controls)
+  useEffect(() => {
+    if (!currentPlayingTrack) return;
+
+    // 1. Notify Android Native Background Audio Service (updates foreground notification)
+    if (window.AndroidBackgroundAudio && typeof window.AndroidBackgroundAudio.updateTrack === 'function') {
+      try {
+        window.AndroidBackgroundAudio.updateTrack(currentPlayingTrack.title, currentPlayingTrack.artist);
+      } catch (e) {}
+    }
+
+    if (window.AndroidAudio || !('mediaSession' in navigator)) return;
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentPlayingTrack.title,
+        artist: currentPlayingTrack.artist,
+        album: 'SonicView',
+        artwork: [
+          { src: currentPlayingTrack.art || '/dna.png', sizes: '512x512', type: 'image/png' }
+        ]
+      });
+
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+
+      navigator.mediaSession.setActionHandler('play', () => {
+        if (streamUrl && audioRef.current) {
+          audioRef.current.play().catch(() => {});
+        } else if (ytPlayerRef.current && typeof ytPlayerRef.current.playVideo === 'function') {
+          ytPlayerRef.current.playVideo();
+        }
+        setIsPlaying(true);
+      });
+
+      navigator.mediaSession.setActionHandler('pause', () => {
+        if (streamUrl && audioRef.current) {
+          audioRef.current.pause();
+        } else if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
+          ytPlayerRef.current.pauseVideo();
+        }
+        setIsPlaying(false);
+      });
+
+      navigator.mediaSession.setActionHandler('previoustrack', () => handlePrevTrack());
+      navigator.mediaSession.setActionHandler('nexttrack', () => handleNextTrack());
+      navigator.mediaSession.setActionHandler('seekto', (details) => {
+        if (details.seekTime !== undefined) handleSeek(details.seekTime);
+      });
+    } catch (e) {
+      console.warn("MediaSession registration error:", e);
+    }
+  }, [currentPlayingTrack, isPlaying, streamUrl]);
+
+  // Restore currently playing native service track when SonicView re-opens after closing
+  useEffect(() => {
+    if (!window.AndroidAudio || typeof window.AndroidAudio.getActiveStateJson !== 'function') return;
+
+    const restoreNativeState = () => {
+      try {
+        const raw = window.AndroidAudio.getActiveStateJson();
+        if (!raw) return false;
+        const st = JSON.parse(raw);
+        if (st && st.id && st.activeEngine) {
+          setCurrentPlayingTrack(prev => {
+            if (prev && prev.id === st.id) return prev;
+            skipNextNativePlayRef.current = st.id;
+            return {
+              id: st.id,
+              title: st.title || 'SonicView',
+              artist: st.artist || '',
+              art: st.art || ''
+            };
+          });
+          setStreamUrl(`native://${st.id}`);
+          setIsPlaying(Boolean(st.isPlaying));
+          setIsLoadingStream(Boolean(st.isBuffering));
+          if (st.positionMs > 0) setCurrentTime(st.positionMs / 1000);
+          if (st.durationMs > 0) setDuration(st.durationMs / 1000);
+          return true;
+        }
+      } catch {}
+      return false;
+    };
+
+    if (!restoreNativeState()) {
+      const retry = setTimeout(restoreNativeState, 400);
+      return () => clearTimeout(retry);
+    }
+  }, []);
+
+  // Native Android Media Service Synchronizer (Polls time & receives notification action events)
+  useEffect(() => {
+    if (!window.AndroidAudio) return;
+
+    const interval = streamUrl && currentPlayingTrack ? setInterval(() => {
+      try {
+        const posMs = window.AndroidAudio.getCurrentPosition();
+        const durMs = window.AndroidAudio.getDuration();
+        if (durMs > 0) setDuration(durMs / 1000);
+        if (posMs >= 0) {
+          const currentSec = posMs / 1000;
+          setCurrentTime(currentSec);
+          trackDwellSecondsRef.current = currentSec;
+        }
+        const nativePlaying = window.AndroidAudio.isPlaying();
+        const nativeBuffering = window.AndroidAudio.isBuffering && window.AndroidAudio.isBuffering();
+        if (Date.now() > manualToggleLockUntilRef.current && nativePlaying !== isPlaying) {
+          setIsPlaying(nativePlaying);
+        }
+        if (nativeBuffering) {
+          setIsLoadingStream(true);
+        } else if (nativePlaying) {
+          setIsLoadingStream(false);
+        }
+        if (window.AndroidAudio.getDebugStatus) {
+          setNativeDebugStatus(window.AndroidAudio.getDebugStatus() || '');
+        }
+      } catch (e) {}
+    }, 350) : null;
+
+    window.onNativeAudioEvent = (event) => {
+      if (typeof event === 'string' && (event.startsWith('auto_next:') || event.startsWith('track_changed:'))) {
+        const prefixLen = event.startsWith('auto_next:') ? 'auto_next:'.length : 'track_changed:'.length;
+        const nextId = event.slice(prefixLen);
+        let list = activeQueue.length > 0 ? activeQueue : recommendations;
+        if (!list || list.length === 0) list = searchResults.length > 0 ? searchResults : regionalSongs;
+        const found = (list || []).find(t => t.id === nextId);
+        if (found) {
+          skipNextNativePlayRef.current = found.id;
+          setCurrentPlayingTrack(found);
+          setStreamUrl(`native://${found.id}`);
+          setIsPlaying(true);
+          setIsLoadingStream(true);
+          const idx = (list || []).findIndex(t => t.id === found.id);
+          if (idx !== -1 && idx + 1 < list.length && window.AndroidAudio?.setNextTrack) {
+            const nxt = list[idx + 1];
+            try { window.AndroidAudio.setNextTrack(nxt.id, audioQuality, nxt.title || '', nxt.artist || '', nxt.art || ''); } catch {}
+          }
+        }
+      } else if (event === 'next') {
+        handleNextTrack();
+      } else if (event === 'ended') {
+        if (!streamUrl || isLoadingStream) return;
+        if (currentPlayingTrack) {
+          triggerPlaybackFeedback(currentPlayingTrack, true, false);
+        }
+        handleNextTrack();
+      } else if (event === 'prev') {
+        handlePrevTrack();
+      } else if (event === 'play') {
+        setIsPlaying(true);
+        setIsLoadingStream(false);
+      } else if (event === 'pause') {
+        setIsPlaying(false);
+      } else if (event === 'error' && currentPlayingTrack?.id && !currentPlayingTrack.isOffline) {
+        const failedTrack = currentPlayingTrack;
+        resolveJsAudioFallbackAndPlay(
+          failedTrack,
+          () => currentTrackIdRef.current === failedTrack.id
+        );
+      }
+    };
+
+    return () => {
+      if (interval) clearInterval(interval);
+      window.onNativeAudioEvent = null;
+    };
+  }, [isPlaying, currentPlayingTrack, streamUrl, recommendations, searchResults, regionalSongs]);
+
+  // Lyrics fetch (IndexedDB Cache -> LRCLIB -> On-Device YTMusic Lyrics -> Optional Backend)
+  useEffect(() => {
+    if (!currentPlayingTrack) {
+      setCurrentLyrics(null);
+      return;
+    }
+
+    let active = true;
+    const fetchLyrics = async () => {
+      setIsLoadingLyrics(true);
+      setCurrentLyrics(null);
+      try {
+        const clientLyrics = await fetchLyricsClient(currentPlayingTrack, getApiBase(), customFetch);
+        if (active && clientLyrics) {
+          setCurrentLyrics(clientLyrics);
+        }
+      } catch (err) {
+        console.warn("Failed to fetch lyrics:", err);
+      } finally {
+        if (active) setIsLoadingLyrics(false);
+      }
+    };
+
+    fetchLyrics();
+    return () => { active = false; };
+  }, [currentPlayingTrack?.id]);
+
+  // Track select handler
+  const handleTrackSelect = async (track) => {
+    handlePlayTrack(track);
+    setSelectedTrack(track);
+    setIsAnalyzing(true);
+    setAnalysisResult(null);
+
+    try {
+      const dna = await synthesizeMusicDNA(track);
+      setAnalysisResult(dna);
+      
+      // Radio recommendations via SonicView
+      getSonicViewRecommendations({
+        seedTrack: track,
+        limit: 15
+      }).then(recs => {
+        if (recs && recs.length > 0) {
+          setRecommendations(recs);
+        }
+      });
+    } catch (err) {
+      console.error("Analysis synthesis error:", err);
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  // Real-time live search execution engine (aborts stale requests immediately)
+  const executeLiveSearch = async (rawQuery) => {
+    const trimmed = (rawQuery || '').trim();
+    if (searchAbortRef.current) {
+      try { searchAbortRef.current.abort(); } catch {}
+    }
+    if (!trimmed) {
+      setSearchResults([]);
+      setIsSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+    latestSearchQueryRef.current = trimmed;
+    setIsSearching(true);
+    try {
+      const results = await searchYouTubeMusic(trimmed, { signal: controller.signal });
+      // Strictly apply results only if not aborted & this is still the latest query
+      if (!controller.signal.aborted && latestSearchQueryRef.current === trimmed) {
+        setSearchResults(results || []);
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn("Live search error:", err);
+      }
+    } finally {
+      if (!controller.signal.aborted && latestSearchQueryRef.current === trimmed) {
+        setIsSearching(false);
+      }
+    }
+  };
+
+  // Real-time keystroke input handler with instant abort + split suggest/search cadence
+  const handleInputChange = (e) => {
+    const val = e.target.value;
+    setQuery(val);
+    if (searchTimeout.current) clearTimeout(searchTimeout.current);
+    if (suggestTimeout.current) clearTimeout(suggestTimeout.current);
+    if (searchAbortRef.current) { try { searchAbortRef.current.abort(); } catch {} }
+    if (suggestAbortRef.current) { try { suggestAbortRef.current.abort(); } catch {} }
+
+    if (!val.trim()) {
+      setSuggestions([]);
+      setShowSuggestions(false);
+      setSearchResults([]);
+      setIsSearching(false);
+      latestSearchQueryRef.current = '';
+      return;
+    }
+
+    const trimmedVal = val.trim();
+    latestSearchQueryRef.current = trimmedVal;
+
+    // 1. Ultra-fast autocomplete suggestion chips (65ms debounce)
+    suggestTimeout.current = setTimeout(() => {
+      const sugCtrl = new AbortController();
+      suggestAbortRef.current = sugCtrl;
+      fetchSearchSuggestionsClient(trimmedVal, { signal: sugCtrl.signal }).then(directSuggestions => {
+        if (!sugCtrl.signal.aborted && latestSearchQueryRef.current === trimmedVal) {
+          if (directSuggestions && directSuggestions.length > 0) {
+            setSuggestions(directSuggestions);
+            setShowSuggestions(true);
+          }
+        }
+      }).catch(() => {});
+    }, 65);
+
+    // 2. Full catalog search (180ms debounce so fast multi-letter typing jumps straight to final prefix)
+    searchTimeout.current = setTimeout(() => {
+      executeLiveSearch(val);
+    }, 180);
+  };
+
+  const handleSearchSubmit = async (e) => {
+    if (e) e.preventDefault();
+    if (!query.trim()) return;
+    
+    setShowSuggestions(false);
+    if (searchTimeout.current) clearTimeout(searchTimeout.current);
+    if (suggestTimeout.current) clearTimeout(suggestTimeout.current);
+    setActiveTab('search');
+    executeLiveSearch(query);
+  };
+
+  // Track Next & Prev Navigation
+  const handleNextTrack = () => {
+    if (!currentPlayingTrack) return;
+    if (sleepTimer && sleepTimer.endOfTrack) {
+      setSleepTimer(null);
+      if (audioRef.current) audioRef.current.pause();
+      if (window.AndroidAudio && typeof window.AndroidAudio.pause === 'function') {
+        window.AndroidAudio.pause();
+      }
+      if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
+        ytPlayerRef.current.pauseVideo();
+      }
+      setIsPlaying(false);
+      return;
+    }
+    let list = activeQueue.length > 0 ? activeQueue : recommendations;
+    if (!list || list.length === 0) {
+      if (searchResults.length > 0) list = searchResults;
+      else if (regionalSongs.length > 0) list = regionalSongs;
+    }
+    if (!list || list.length === 0) return;
+
+    let idx = list.findIndex(t => t.id === currentPlayingTrack.id);
+
+    if (isDiscoveryMode) {
+      const nextDisc = getNextContinuousDiscoveryTrack(currentPlayingTrack, activeQueue);
+      if (nextDisc) {
+        const updated = [...activeQueue, nextDisc];
+        setActiveQueue(updated);
+        handlePlayTrack(nextDisc, updated);
+        return;
+      }
+    }
+
+    if (isShuffle && list.length > 1) {
+      let randIdx;
+      do {
+        randIdx = Math.floor(Math.random() * list.length);
+      } while (randIdx === idx && list.length > 1);
+      handlePlayTrack(list[randIdx], list);
+      return;
+    }
+
+    if (idx !== -1 && idx < list.length - 1) {
+      handlePlayTrack(list[idx + 1], list);
+    } else if (repeatMode === 'all' && list.length > 0) {
+      handlePlayTrack(list[0], list);
+    } else {
+      // Endless Radio: Fetch SonicView recommendations for current track
+      getSonicViewRecommendations({
+        seedTrack: currentPlayingTrack,
+        activeQueue: list || [],
+        limit: 20
+      }).then(newRecs => {
+        if (newRecs && newRecs.length > 0) {
+          setRecommendations(newRecs);
+          const updated = [...(list || []), ...newRecs];
+          setActiveQueue(updated);
+          syncQueueToNativeAndroid(updated, newRecs[0].id);
+          handlePlayTrack(newRecs[0], updated);
+        } else {
+          const nextDiscTrack = getNextContinuousDiscoveryTrack(currentPlayingTrack, activeQueue);
+          if (nextDiscTrack) {
+            const updated = [...(list || []), nextDiscTrack];
+            setActiveQueue(updated);
+            syncQueueToNativeAndroid(updated, nextDiscTrack.id);
+            handlePlayTrack(nextDiscTrack, updated);
+          }
+        }
+      }).catch(() => {
+        const nextDiscTrack = getNextContinuousDiscoveryTrack(currentPlayingTrack, activeQueue);
+        if (nextDiscTrack) {
+          const updated = [...(list || []), nextDiscTrack];
+          setActiveQueue(updated);
+          handlePlayTrack(nextDiscTrack, updated);
+        }
+      });
+    }
+  };
+
+  const handlePrevTrack = () => {
+    if (!currentPlayingTrack) return;
+    if (currentTime > 3) {
+      handleSeek(0);
+      return;
+    }
+    let list = activeQueue.length > 0 ? activeQueue : recommendations;
+    if (!list || list.length === 0) {
+      if (searchResults.length > 0) list = searchResults;
+      else if (regionalSongs.length > 0) list = regionalSongs;
+    }
+    if (!list || list.length === 0) return;
+
+    let idx = list.findIndex(t => t.id === currentPlayingTrack.id);
+    if (idx > 0) {
+      handlePlayTrack(list[idx - 1], list);
+    } else {
+      handleSeek(0);
+    }
+  };
+
+  return (
+    <div className="sonicview-app">
+      {/* SonicView Sleek Top Bar */}
+      <header className="sonicview-top-bar">
+        <div 
+          className="sonicview-brand" 
+          onClick={() => { setActiveTab('home'); setSelectedTrack(null); }}
+        >
+          <img src="/dna.png" alt="SonicView Logo" className="sonicview-brand-logo" />
+          <span className="sonicview-brand-name">SonicView</span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {/* Quality Selector */}
+          <select 
+            className="sonicview-quality-select"
+            value={audioQuality} 
+            onChange={(e) => setAudioQuality(e.target.value)}
+            title="Audio Quality"
+          >
+            <option value="standard">128k Standard</option>
+            <option value="good">192k High</option>
+            <option value="high">256k Hi-Res</option>
+          </select>
+
+          {/* Quick Search Shortcut */}
+          <button 
+            className="sonicview-avatar-btn" 
+            onClick={() => {
+              setActiveTab('search');
+              setTimeout(() => searchInputRef.current?.focus(), 100);
+            }}
+            title="Search Music"
+            style={{ background: 'rgba(255, 255, 255, 0.08)', border: '1px solid rgba(255, 255, 255, 0.12)' }}
+          >
+            <Search size={15} />
+          </button>
+
+          {/* User Profile Avatar / Music Taste Profile / Google Account */}
+          {currentUser ? (
+            <button 
+              className="sonicview-avatar-btn" 
+              onClick={() => setShowTasteModal(true)}
+              title={`${currentUser.name} (${currentUser.email}) - View Profile`}
+              style={{ 
+                padding: 0, 
+                overflow: 'hidden', 
+                border: '2px solid #4285F4',
+                position: 'relative'
+              }}
+            >
+              <img 
+                src={currentUser.avatar} 
+                alt={currentUser.name} 
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                onError={(e) => { e.currentTarget.style.display = 'none'; }}
+              />
+            </button>
+          ) : (
+            <button 
+              className="sonicview-header-google-btn" 
+              onClick={() => setShowAuthModal(true)}
+              title="Sign in with Google"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15">
+                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+              </svg>
+              <span>Sign in</span>
+            </button>
+          )}
+
+          {/* Settings Shortcut Button */}
+          <button 
+            className={`sonicview-avatar-btn ${activeTab === 'settings' ? 'active' : ''}`}
+            onClick={() => { setActiveTab('settings'); setSelectedTrack(null); }}
+            title="App Settings"
+            style={{ 
+              background: activeTab === 'settings' ? 'var(--accent-color)' : 'rgba(255, 255, 255, 0.08)',
+              border: '1px solid rgba(255, 255, 255, 0.12)' 
+            }}
+          >
+            <SettingsIcon size={15} />
+          </button>
+
+          {/* Install PWA Button if available */}
+          {deferredPrompt && (
+            <button 
+              onClick={handleInstallClick}
+              className="sonicview-chip"
+              style={{ background: 'var(--accent-color)', color: '#fff', padding: '5px 12px' }}
+            >
+              + Install
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Main Tab Screens */}
+      <main>
+        {/* ========================================================
+            TAB 1: HOME (SONICVIEW SPEED DIAL & ACOUSTIC DISCOVERY)
+            ======================================================== */}
+        {activeTab === 'home' && !selectedTrack && (
+          <div className="sonicview-screen-container">
+            {/* Contextual Greeting Header */}
+            <div className="sonicview-header">
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                  <span className="sonicview-shelf-eyebrow">
+                    {homeMood ? `${homeMood.toUpperCase()} VIBE` : (userTaste.hasHistory ? 'PERSONALIZED FOR YOU' : 'UNIQUE CURATION')}
+                  </span>
+                  {listenerDNA && (
+                    <span className="sonicview-taste-badge" style={{ background: 'rgba(168, 85, 247, 0.15)', color: 'var(--accent-color)' }}>
+                      <Sparkles size={11} /> {listenerDNA.persona}
+                    </span>
+                  )}
+                </div>
+                <h1 className="sonicview-greeting-title">
+                  {homeMood ? `${homeMood} Music` : greetingText}
+                </h1>
+                <p className="sonicview-greeting-sub">
+                  {homeMood 
+                    ? `Handpicked ${homeMood.toLowerCase()} tracks & dynamic mixes` 
+                    : greetingSubText}
+                </p>
+              </div>
+            </div>
+
+            {/* Quick Search Bar Pill (Tapping switches to Search Tab) */}
+            <div 
+              className="sonicview-search-bar-wrap" 
+              onClick={() => {
+                setActiveTab('search');
+                setTimeout(() => searchInputRef.current?.focus(), 100);
+              }}
+              style={{ cursor: 'pointer' }}
+            >
+              <Search size={19} color="rgba(255, 255, 255, 0.45)" />
+              <span style={{ color: 'rgba(255, 255, 255, 0.45)', fontSize: '0.95rem' }}>
+                Search songs, albums, artists, or genres...
+              </span>
+            </div>
+
+            {/* SonicView Mood & Activity Filter Capsules */}
+            <div className="sonicview-chips-row">
+              {SONICVIEW_MOODS.map(({ label, icon: IconComponent }) => {
+                const isActive = homeMood === label;
+                return (
+                  <button
+                    key={label}
+                    className={`sonicview-chip ${isActive ? 'active' : ''}`}
+                    onClick={() => handleMoodClick(label)}
+                    style={isActive ? {
+                      background: 'var(--accent-color)',
+                      color: '#ffffff',
+                      borderColor: 'var(--accent-color)',
+                      boxShadow: '0 4px 14px var(--accent-glow)'
+                    } : {}}
+                  >
+                    <IconComponent size={14} />
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* ----------------------------------------------------
+                SONICVIEW DISCOVERY STATION (ACOUSTIC DNA ENGINE)
+                ---------------------------------------------------- */}
+            <div className="sonicview-discovery-hero">
+              <div className="sonicview-discovery-hero-content">
+                <div className="sonicview-discovery-badge">
+                  <Sparkles size={12} /> ACOUSTIC DNA DISCOVERY
+                </div>
+                <h2 className="sonicview-discovery-title">SonicView Discovery Station</h2>
+                <p className="sonicview-discovery-desc">
+                  An endless stream of fresh music calibrated mathematically to your acoustic profile. Strict novelty filter — you will never hear a repeated song.
+                </p>
+                <div className="sonicview-discovery-actions">
+                  <button 
+                    className={`sonicview-discovery-play-btn ${isDiscoveryMode ? 'active' : ''}`}
+                    onClick={() => handleStartDiscoveryStation()}
+                    disabled={isDiscoveryLoading}
+                  >
+                    {isDiscoveryLoading ? (
+                      <div className="spinner" style={{ width: 14, height: 14, border: '2px solid rgba(0,0,0,0.3)', borderTop: '2px solid #000' }} />
+                    ) : (
+                      <Play size={15} fill="currentColor" />
+                    )}
+                    {isDiscoveryMode ? 'Discovery Radio Active' : 'Start Discovery Radio'}
+                  </button>
+                  {isDiscoveryMode && (
+                    <button 
+                      className="dna-discovery-pill active"
+                      onClick={() => setIsDiscoveryMode(false)}
+                      title="Disable Continuous Discovery Mode"
+                    >
+                      <X size={12} /> Exit Discovery
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="sonicview-discovery-radar-graphic">
+                <div className="radar-circle radar-c1" />
+                <div className="radar-circle radar-c2" />
+                <div className="radar-circle radar-c3" />
+                <Compass size={34} className="radar-icon-pulse" />
+              </div>
+            </div>
+
+            {/* ----------------------------------------------------
+                SHELF 1: SONICVIEW SPEED DIAL & QUICK PICKS (4-ROW COLUMN GRID)
+                ---------------------------------------------------- */}
+            <div className="sonicview-shelf-header">
+              <div className="sonicview-shelf-title-wrap">
+                <span className="sonicview-shelf-eyebrow">
+                  {userTaste.hasHistory ? 'BASED ON YOUR LISTENING HISTORY' : 'START RADIO FROM A SONG'}
+                </span>
+                <h2 className="sonicview-shelf-title">
+                  <Disc3 size={20} color="var(--accent-color)" /> Quick picks
+                </h2>
+              </div>
+              <button 
+                className="sonicview-shelf-action-btn"
+                onClick={() => handlePlayAll(regionalSongs.length > 0 ? regionalSongs : initialFeed.quickPicks)}
+              >
+                <Play size={12} fill="currentColor" /> Play all
+              </button>
+            </div>
+
+            {isRegionalLoading && regionalSongs.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '2.5rem 0', color: 'rgba(255, 255, 255, 0.5)' }}>
+                <div className="spinner" style={{ margin: '0 auto 1rem' }}></div>
+                <p>Loading your personalized picks...</p>
+              </div>
+            ) : (
+              <div className="sonicview-quick-picks-grid">
+                {(regionalSongs.length > 0 ? regionalSongs.slice(0, 16) : initialFeed.quickPicks).map((track) => {
+                  const isCurrent = currentPlayingTrack?.id === track.id;
+                  return (
+                    <div 
+                      key={`qp-${track.id}`}
+                      className={`sonicview-quick-pick-item ${isCurrent ? 'active' : ''}`}
+                      onClick={() => handlePlayTrack(track)}
+                    >
+                      <div className="sonicview-quick-pick-art-wrap">
+                        <img 
+                          src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                          alt={track.title} 
+                          className="sonicview-quick-pick-art" 
+                          referrerPolicy="no-referrer"
+                          onLoad={handleArtworkLoad}
+                          onError={(e) => handleArtworkError(e, track.id)}
+                        />
+                        <div className="sonicview-quick-pick-play-overlay">
+                          <Play size={16} fill="white" />
+                        </div>
+                      </div>
+
+                      <div className="sonicview-quick-pick-info">
+                        <div className="sonicview-quick-pick-title">{track.title}</div>
+                        <div className="sonicview-quick-pick-artist">
+                          <span>{track.artist}</span>
+                          {track.duration && (
+                            <>
+                              <span> • </span>
+                              <span>{track.duration && track.duration !== '0:00' ? track.duration : '3:30'}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="sonicview-quick-pick-actions">
+                        <button 
+                          onClick={(e) => handleToggleFavorite(track, e)} 
+                          className="sonicview-quick-pick-btn" 
+                          style={{ color: isTrackFav(track.id) ? '#ff4081' : 'rgba(255,255,255,0.4)' }}
+                          title={isTrackFav(track.id) ? "In Favorites" : "Add to Favorites"}
+                        >
+                          <Heart size={14} fill={isTrackFav(track.id) ? '#ff4081' : 'none'} />
+                        </button>
+                        {isCurrent && isPlaying ? (
+                          <SoundBars />
+                        ) : (
+                          <button 
+                            className="sonicview-quick-pick-btn" 
+                            title="Play"
+                            onClick={(e) => { e.stopPropagation(); handlePlayTrack(track); }}
+                          >
+                            <Play size={14} fill="currentColor" />
+                          </button>
+                        )}
+                        <button 
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleTrackSelect(track);
+                          }}
+                          className="sonicview-quick-pick-btn"
+                          title="Music DNA"
+                        >
+                          <Activity size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* ----------------------------------------------------
+                SHELF 2: LISTEN AGAIN (USER'S REAL RECENTLY PLAYED)
+                ---------------------------------------------------- */}
+            <div className="sonicview-shelf-header">
+              <div className="sonicview-shelf-title-wrap">
+                <span className="sonicview-shelf-eyebrow">KEEP LISTENING</span>
+                <h2 className="sonicview-shelf-title">
+                  <Repeat size={19} color="var(--accent-color)" /> Listen again
+                </h2>
+              </div>
+            </div>
+
+            <div className="sonicview-carousel">
+              {(recentHistory.length > 0 ? recentHistory : (regionalSongs.length > 4 ? regionalSongs.slice(4, 14) : initialFeed.timeOfDayPicks)).map((track) => (
+                <div 
+                  key={`listen-again-${track.id}`}
+                  className="sonicview-card"
+                  onClick={() => handlePlayTrack(track)}
+                >
+                  <div className="sonicview-card-art-box">
+                    <img 
+                      src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                      alt={track.title} 
+                      className="sonicview-card-art" 
+                      referrerPolicy="no-referrer"
+                      onLoad={handleArtworkLoad}
+                      onError={(e) => handleArtworkError(e, track.id)}
+                    />
+                    <div className="sonicview-card-overlay">
+                      <div className="sonicview-card-play-btn">
+                        <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="sonicview-card-title">{track.title}</div>
+                  <div className="sonicview-card-artist">{track.artist}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* ----------------------------------------------------
+                DYNAMIC TIME-OF-DAY SHELF (MORNING / AFTERNOON / SUNSET / MIDNIGHT)
+                ---------------------------------------------------- */}
+            {timeOfDaySongs.length > 0 && (
+              <>
+                <div className="sonicview-shelf-header">
+                  <div className="sonicview-shelf-title-wrap">
+                    <span className="sonicview-shelf-eyebrow">CURATED FOR THIS HOUR</span>
+                    <h2 className="sonicview-shelf-title">
+                      <Sparkles size={19} color="var(--accent-color)" /> {timeContext.title}
+                    </h2>
+                  </div>
+                  <button 
+                    className="sonicview-shelf-action-btn"
+                    onClick={() => handlePlayAll(timeOfDaySongs)}
+                  >
+                    <Play size={12} fill="currentColor" /> Play all
+                  </button>
+                </div>
+
+                <div className="sonicview-carousel">
+                  {timeOfDaySongs.map((track) => (
+                    <div 
+                      key={`tod-${track.id}`}
+                      className="sonicview-card"
+                      onClick={() => handlePlayTrack(track)}
+                    >
+                      <div className="sonicview-card-art-box">
+                        <img 
+                          src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                          alt={track.title} 
+                          className="sonicview-card-art" 
+                          referrerPolicy="no-referrer"
+                          onLoad={handleArtworkLoad}
+                          onError={(e) => handleArtworkError(e, track.id)}
+                        />
+                        <div className="sonicview-card-overlay">
+                          <div className="sonicview-card-play-btn">
+                            <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />
+                          </div>
+                        </div>
+                      </div>
+                      <div className="sonicview-card-title">{track.title}</div>
+                      <div className="sonicview-card-artist">{track.artist}</div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {/* ----------------------------------------------------
+                DYNAMIC PERSONALIZED SHELF: SIMILAR TO [USER'S #1 ARTIST]
+                ---------------------------------------------------- */}
+            {userTaste?.topArtists && userTaste.topArtists.length > 0 && userTaste.topArtists[0]?.name && similarArtistSongs.length > 0 && (
+              <>
+                <div className="sonicview-shelf-header">
+                  <div className="sonicview-shelf-title-wrap">
+                    <span className="sonicview-shelf-eyebrow">SIMILAR TO YOUR FAVORITE ARTIST</span>
+                    <h2 className="sonicview-shelf-title">
+                      <Radio size={19} color="var(--accent-color)" /> Similar to {userTaste.topArtists[0].name}
+                    </h2>
+                  </div>
+                  <button 
+                    className="sonicview-shelf-action-btn"
+                    onClick={() => handlePlayAll(similarArtistSongs)}
+                  >
+                    <Play size={12} fill="currentColor" /> Play all
+                  </button>
+                </div>
+
+                <div className="sonicview-carousel">
+                  {similarArtistSongs.map((track) => (
+                    <div 
+                      key={`similar-${track.id}`}
+                      className="sonicview-card"
+                      onClick={() => handlePlayTrack(track)}
+                    >
+                      <div className="sonicview-card-art-box">
+                        <img 
+                          src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                          alt={track.title} 
+                          className="sonicview-card-art" 
+                          referrerPolicy="no-referrer"
+                          onLoad={handleArtworkLoad}
+                          onError={(e) => handleArtworkError(e, track.id)}
+                        />
+                        <div className="sonicview-card-overlay">
+                          <div className="sonicview-card-play-btn">
+                            <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />
+                          </div>
+                        </div>
+                      </div>
+                      <div className="sonicview-card-title">{track.title}</div>
+                      <div className="sonicview-card-artist">{track.artist}</div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {/* ----------------------------------------------------
+                SHELF 3: MIXED FOR YOU (PERSONALIZED SONICVIEW MIX BENTO)
+                ---------------------------------------------------- */}
+            <div className="sonicview-shelf-header">
+              <div className="sonicview-shelf-title-wrap">
+                <span className="sonicview-shelf-eyebrow">PERSONALIZED FOR YOU</span>
+                <h2 className="sonicview-shelf-title">
+                  <Sparkles size={19} color="var(--accent-color)" /> Mixed for you
+                </h2>
+              </div>
+            </div>
+
+            <div className="sonicview-carousel">
+              {getDynamicMixes().map((mix) => (
+                <div 
+                  key={mix.id}
+                  className="sonicview-mix-card"
+                  onClick={() => handleMixClick(mix)}
+                >
+                  <div 
+                    className="sonicview-mix-art-box"
+                    style={{ background: mix.gradient }}
+                  >
+                    <div className="sonicview-mix-badge">
+                      <Sparkles size={10} /> {mix.badgeText}
+                    </div>
+                    <div className="sonicview-mix-play-btn">
+                      <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />
+                    </div>
+                  </div>
+                  <div className="sonicview-mix-title">{mix.title}</div>
+                  <div className="sonicview-mix-sub">{mix.subtitle}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* ----------------------------------------------------
+                SHELF: GLOBAL SOUND RADARS (CITY SONIC LANDSCAPES)
+                ---------------------------------------------------- */}
+            <div className="sonicview-shelf-header">
+              <div className="sonicview-shelf-title-wrap">
+                <span className="sonicview-shelf-eyebrow">GLOBAL SONIC HUBS</span>
+                <h2 className="sonicview-shelf-title">
+                  <Compass size={19} color="var(--accent-color)" /> Global Sound Radars
+                </h2>
+              </div>
+            </div>
+
+            <div className="sonicview-carousel">
+              {GLOBAL_SOUND_RADARS.map((radar) => (
+                <div 
+                  key={radar.id}
+                  className="sonicview-radar-card"
+                  onClick={() => handlePlayAll(radar.tracks)}
+                >
+                  <div className="sonicview-radar-art-box" style={{ background: radar.gradient }}>
+                    <div className="sonicview-radar-badge">{radar.badge}</div>
+                    <div className="sonicview-radar-city">{radar.city}</div>
+                    <div className="sonicview-radar-play-btn">
+                      <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />
+                    </div>
+                  </div>
+                  <div className="sonicview-radar-title">{radar.title}</div>
+                  <div className="sonicview-radar-sub">{radar.subtitle}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* ----------------------------------------------------
+                SHELF: TASTE DISCOVERY STATIONS (EDITORIAL ACOUSTIC CURATION)
+                ---------------------------------------------------- */}
+            <div className="sonicview-shelf-header">
+              <div className="sonicview-shelf-title-wrap">
+                <span className="sonicview-shelf-eyebrow">EDITORIAL ACOUSTIC CURATION</span>
+                <h2 className="sonicview-shelf-title">
+                  <Sparkles size={19} color="var(--accent-color)" /> Taste Discovery Stations
+                </h2>
+              </div>
+            </div>
+
+            <div className="sonicview-carousel">
+              {EDITORIAL_DISCOVERY_STATIONS.map((station) => (
+                <div 
+                  key={station.id}
+                  className="sonicview-mix-card"
+                  onClick={() => {
+                    const tracks = GENRE_SOUNDBANKS[station.genreKey] || [];
+                    if (tracks.length > 0) handlePlayAll(tracks);
+                  }}
+                >
+                  <div 
+                    className="sonicview-mix-art-box" 
+                    style={{ background: station.gradient }}
+                  >
+                    <div className="sonicview-mix-badge">
+                      <Sparkles size={10} /> {station.badge}
+                    </div>
+                    <div className="sonicview-mix-play-btn">
+                      <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />
+                    </div>
+                  </div>
+                  <div className="sonicview-mix-title">{station.title}</div>
+                  <div className="sonicview-mix-sub">{station.description}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* ----------------------------------------------------
+                SHELF 4: ARTIST RADIOS (USER'S TOP ARTISTS + DISCOVER)
+                ---------------------------------------------------- */}
+            <div className="sonicview-shelf-header">
+              <div className="sonicview-shelf-title-wrap">
+                <span className="sonicview-shelf-eyebrow">
+                  {userTaste.hasHistory ? 'YOUR FAVORITE ARTISTS' : 'DISCOVER NEW SOUNDS'}
+                </span>
+                <h2 className="sonicview-shelf-title">
+                  <Radio size={19} color="var(--accent-color)" /> Artist Radios
+                </h2>
+              </div>
+            </div>
+
+            <div className="sonicview-carousel">
+              {dynamicArtists.map((artist) => (
+                <div 
+                  key={artist.name}
+                  className="sonicview-artist-card"
+                  onClick={() => handleArtistRadio(artist.name)}
+                >
+                  <div className="sonicview-artist-avatar-box">
+                    <img 
+                      src={artist.avatar} 
+                      alt={artist.name} 
+                      className="sonicview-artist-avatar" 
+                      loading="lazy"
+                      onError={(e) => {
+                        e.currentTarget.src = 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&auto=format&fit=crop&q=80';
+                      }}
+                    />
+                    <div className="sonicview-artist-badge">
+                      <Radio size={13} />
+                    </div>
+                  </div>
+                  <div className="sonicview-artist-name">{artist.name}</div>
+                  <div className="sonicview-artist-sub">
+                    {artist.isFavorite ? `${artist.count} ${artist.count === 1 ? 'play' : 'plays'}` : 'Radio'}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* ----------------------------------------------------
+                SHELF 5: FORGOTTEN FAVORITES (FROM HISTORY OR TIMELESS)
+                ---------------------------------------------------- */}
+            <div className="sonicview-shelf-header">
+              <div className="sonicview-shelf-title-wrap">
+                <span className="sonicview-shelf-eyebrow">REDISCOVER</span>
+                <h2 className="sonicview-shelf-title">
+                  <Flame size={19} color="var(--accent-color)" /> Forgotten favorites
+                </h2>
+              </div>
+            </div>
+
+            <div className="sonicview-carousel">
+              {(recentHistory.length >= 4 
+                ? recentHistory.slice(3, 14) 
+                : (timeOfDaySongs.length > 0 ? timeOfDaySongs : initialFeed.timeOfDayPicks)).map((track) => (
+                <div 
+                  key={`forgotten-${track.id}`}
+                  className="sonicview-card"
+                  onClick={() => handlePlayTrack(track)}
+                >
+                  <div className="sonicview-card-art-box">
+                    <img 
+                      src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                      alt={track.title} 
+                      className="sonicview-card-art" 
+                      referrerPolicy="no-referrer"
+                      onLoad={handleArtworkLoad}
+                      onError={(e) => handleArtworkError(e, track.id)}
+                    />
+                    <div className="sonicview-card-overlay">
+                      <div className="sonicview-card-play-btn">
+                        <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="sonicview-card-title">{track.title}</div>
+                  <div className="sonicview-card-artist">{track.artist}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* ----------------------------------------------------
+                SHELF 6: TRENDING SONGS FOR YOU (CHARTS & LOCAL EXPLORE)
+                ---------------------------------------------------- */}
+            <div className="sonicview-shelf-header">
+              <div className="sonicview-shelf-title-wrap">
+                <span className="sonicview-shelf-eyebrow">CHARTS</span>
+                <h2 className="sonicview-shelf-title">
+                  <TrendingUp size={19} color="var(--accent-color)" /> {activeRegion === 'Indian' ? 'Indian Top Charts' : 'Global Top Charts'}
+                </h2>
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button 
+                  className={`sonicview-chip ${activeRegion === 'Global' ? 'active' : ''}`}
+                  onClick={() => { setActiveRegion('Global'); setActiveLanguage(null); }}
+                  style={{ padding: '4px 12px', fontSize: '0.78rem' }}
+                >
+                  Global
+                </button>
+                <button 
+                  className={`sonicview-chip ${activeRegion === 'Indian' ? 'active' : ''}`}
+                  onClick={() => { setActiveRegion('Indian'); setActiveLanguage(null); }}
+                  style={{ padding: '4px 12px', fontSize: '0.78rem' }}
+                >
+                  Indian
+                </button>
+              </div>
+            </div>
+
+            {/* Language filter pills */}
+            <div className="sonicview-chips-row">
+              {(activeRegion === 'Indian' ? INDIAN_LANGUAGES : GLOBAL_LANGUAGES).map(lang => (
+                <button
+                  key={lang}
+                  className={`sonicview-chip ${activeLanguage === lang ? 'active' : ''}`}
+                  onClick={() => setActiveLanguage(lang)}
+                  style={{ padding: '5px 14px', fontSize: '0.8rem' }}
+                >
+                  {lang}
+                </button>
+              ))}
+            </div>
+
+            {/* Song List */}
+            {isRegionalLoading ? (
+              <div style={{ textAlign: 'center', padding: '3rem 0', color: 'rgba(255, 255, 255, 0.5)' }}>
+                <div className="spinner" style={{ margin: '0 auto 1rem' }}></div>
+                <p>Loading charts...</p>
+              </div>
+            ) : (
+              <div className="sonicview-list-view">
+                {regionalSongs.map((track, idx) => (
+                  <div 
+                    key={`chart-${track.id}-${idx}`}
+                    onClick={() => handlePlayTrack(track)}
+                    className={`sonicview-list-item ${currentPlayingTrack?.id === track.id ? 'active' : ''}`}
+                  >
+                    <div className="sonicview-list-art-box">
+                      <img 
+                        src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                        alt={track.title} 
+                        className="sonicview-list-art" 
+                        referrerPolicy="no-referrer"
+                        onLoad={handleArtworkLoad}
+                        onError={(e) => handleArtworkError(e, track.id)}
+                      />
+                      <span className="sonicview-chart-rank">#{idx + 1}</span>
+                      <div className="sonicview-list-play-overlay">
+                        <Play size={16} fill="white" />
+                      </div>
+                    </div>
+                    <div className="sonicview-list-info">
+                      <div className="sonicview-list-title">{track.title}</div>
+                      <div className="sonicview-list-artist">
+                        <span>{track.artist}</span>
+                        {track.duration && (
+                          <>
+                            <span>•</span>
+                            <span>{track.duration && track.duration !== '0:00' ? track.duration : '3:30'}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {currentPlayingTrack?.id === track.id && <SoundBars />}
+                    <button 
+                      onClick={(e) => handleToggleFavorite(track, e)}
+                      style={{ background: 'none', border: 'none', color: isTrackFav(track.id) ? '#ff4081' : 'rgba(255,255,255,0.3)', cursor: 'pointer', padding: '6px' }}
+                      title={isTrackFav(track.id) ? "In Favorites" : "Add to Favorites"}
+                    >
+                      <Heart size={16} fill={isTrackFav(track.id) ? '#ff4081' : 'none'} />
+                    </button>
+                    <button 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTrackSelect(track);
+                      }}
+                      className="sonicview-chip"
+                      style={{ padding: '4px 10px', fontSize: '0.75rem', gap: '4px' }}
+                      title="Analyze Music DNA"
+                    >
+                      <Activity size={12} /> DNA
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* ----------------------------------------------------
+                TASTE PROFILE & LISTENING HISTORY MODAL
+                ---------------------------------------------------- */}
+            {showTasteModal && (
+              <div className="sonicview-modal-backdrop" onClick={() => setShowTasteModal(false)}>
+                <div className="sonicview-modal" onClick={(e) => e.stopPropagation()}>
+                  <div className="sonicview-modal-header">
+                    <div>
+                      <div className="sonicview-taste-badge" style={{ marginBottom: '6px' }}>
+                        <Sparkles size={11} /> SonicView Acoustic Identity
+                      </div>
+                      <h2 style={{ fontSize: '1.4rem', fontWeight: 800, color: '#fff', margin: 0 }}>
+                        Your Taste Profile
+                      </h2>
+                      <p style={{ fontSize: '0.82rem', color: 'rgba(255, 255, 255, 0.55)', margin: '4px 0 0' }}>
+                        Your feed is 100% uniquely tailored to your listening habits on this device.
+                      </p>
+                    </div>
+                    <button 
+                      onClick={() => setShowTasteModal(false)}
+                      style={{ background: 'transparent', border: 'none', color: 'rgba(255, 255, 255, 0.6)', cursor: 'pointer', padding: '4px' }}
+                    >
+                      <X size={20} />
+                    </button>
+                  </div>
+
+                  {/* Google Account Profile & Security Status */}
+                  <div style={{ marginBottom: '1.25rem' }}>
+                    {currentUser ? (
+                      <div className="sonicview-account-card">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                          <img 
+                            src={currentUser.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'} 
+                            alt={currentUser.name}
+                            style={{ width: '44px', height: '44px', borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--accent-color)' }}
+                            onError={(e) => { e.currentTarget.src = '/dna.png'; }}
+                          />
+                          <div>
+                            <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#fff', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              {currentUser.name}
+                              <CheckCircle2 size={13} color="#10b981" />
+                            </div>
+                            <div style={{ fontSize: '0.75rem', color: 'rgba(255, 255, 255, 0.55)' }}>
+                              {currentUser.email}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
+                              <span className="sonicview-security-pill" style={{ fontSize: '0.68rem', padding: '1px 7px' }}>
+                                <Lock size={10} /> Google Verified OIDC
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <button 
+                          onClick={() => {
+                            signOutGoogle();
+                            setCurrentUser(null);
+                          }}
+                          className="sonicview-chip"
+                          style={{ color: '#ff6b6b', borderColor: 'rgba(255,107,107,0.3)', background: 'rgba(255,107,107,0.08)', padding: '5px 12px', fontSize: '0.75rem' }}
+                          title="Sign Out"
+                        >
+                          <LogOut size={12} /> Sign Out
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ background: 'rgba(255, 255, 255, 0.03)', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: '16px', padding: '14px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                          <div>
+                            <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#fff' }}>Sync Your Music DNA</div>
+                            <div style={{ fontSize: '0.75rem', color: 'rgba(255, 255, 255, 0.55)' }}>Sign in to save your taste across devices</div>
+                          </div>
+                          <span className="sonicview-security-pill" style={{ fontSize: '0.68rem' }}>
+                            <ShieldCheck size={11} /> High Security
+                          </span>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <button 
+                            className="sonicview-google-btn"
+                            onClick={() => {
+                              setShowTasteModal(false);
+                              setShowAuthModal(true);
+                            }}
+                            style={{ padding: '8px 18px', fontSize: '0.82rem' }}
+                          >
+                            <svg viewBox="0 0 24 24" width="16" height="16">
+                              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+                            </svg>
+                            <span>Sign in with Google</span>
+                          </button>
+                        </div>
+
+                        <div style={{ fontSize: '0.7rem', color: 'rgba(255, 255, 255, 0.45)', marginTop: '8px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <Lock size={10} color="#10b981" /> Zero passwords stored. 100% read-only identity scope.
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Listening Stats Summary */}
+                  <div className="sonicview-stats-grid">
+                    <div className="sonicview-stat-box">
+                      <div className="sonicview-stat-num">{userTaste.totalPlays || 0}</div>
+                      <div className="sonicview-stat-lbl">Plays</div>
+                    </div>
+                    <div className="sonicview-stat-box">
+                      <div className="sonicview-stat-num">{userTaste.topArtists?.length || 0}</div>
+                      <div className="sonicview-stat-lbl">Artists</div>
+                    </div>
+                    <div className="sonicview-stat-box">
+                      <div className="sonicview-stat-num">{recentHistory.length}</div>
+                      <div className="sonicview-stat-lbl">Recents</div>
+                    </div>
+                  </div>
+
+                  {/* Top Artists Breakdown */}
+                  {userTaste.topArtists && userTaste.topArtists.length > 0 ? (
+                    <div style={{ marginBottom: '1.5rem' }}>
+                      <h4 style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'rgba(255, 255, 255, 0.5)', marginBottom: '8px' }}>
+                        Top Artists
+                      </h4>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {userTaste.topArtists.slice(0, 5).map((a, idx) => (
+                          <div key={a.name} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '12px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                              <span style={{ fontWeight: 800, fontSize: '0.85rem', color: idx === 0 ? 'var(--accent-color)' : 'rgba(255, 255, 255, 0.5)' }}>#{idx + 1}</span>
+                              <span style={{ fontWeight: 600, fontSize: '0.9rem', color: '#fff' }}>{a.name}</span>
+                            </div>
+                            <span style={{ fontSize: '0.78rem', color: 'rgba(255, 255, 255, 0.5)', background: 'rgba(255, 255, 255, 0.08)', padding: '2px 8px', borderRadius: '999px' }}>
+                              {a.count} {a.count === 1 ? 'play' : 'plays'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ textAlign: 'center', padding: '1.5rem 0', color: 'rgba(255, 255, 255, 0.45)', fontSize: '0.9rem' }}>
+                      Play a few songs to start building your unique music profile!
+                    </div>
+                  )}
+
+                  {/* Action: Clear & Reset Taste */}
+                  <div style={{ display: 'flex', gap: '10px', marginTop: '1.5rem', paddingTop: '1.25rem', borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                    <button 
+                      className="sonicview-primary-btn" 
+                      onClick={() => setShowTasteModal(false)}
+                      style={{ flex: 1, justifyContent: 'center' }}
+                    >
+                      Done
+                    </button>
+                    {userTaste.hasHistory && (
+                      <button 
+                        className="sonicview-chip" 
+                        onClick={handleClearHistory}
+                        style={{ color: '#ff5555', borderColor: 'rgba(255, 85, 85, 0.3)', background: 'rgba(255, 85, 85, 0.1)' }}
+                        title="Clear history and start fresh"
+                      >
+                        <Trash2 size={15} /> Reset Taste
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ========================================================
+            TAB 2: SEARCH / EXPLORE
+            ======================================================== */}
+        {activeTab === 'search' && !selectedTrack && (
+          <div className="sonicview-screen-container">
+            <h1 className="sonicview-greeting-title" style={{ marginBottom: '1.25rem' }}>Search</h1>
+            
+            <form onSubmit={handleSearchSubmit}>
+              <div className="sonicview-search-bar-wrap">
+                <Search size={20} color="rgba(255, 255, 255, 0.5)" />
+                <input 
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="Songs, artists, or lyrics..."
+                  value={query}
+                  onChange={handleInputChange}
+                  className="sonicview-search-input"
+                  autoFocus
+                />
+                {isSearching && (
+                  <div className="spinner" style={{ width: '15px', height: '15px', borderWidth: '2px', marginRight: '6px', flexShrink: 0 }} />
+                )}
+                {query && (
+                  <button 
+                    type="button" 
+                    onClick={() => {
+                      setQuery('');
+                      setSuggestions([]);
+                      setShowSuggestions(false);
+                      setSearchResults([]);
+                      setIsSearching(false);
+                      latestSearchQueryRef.current = '';
+                      if (searchTimeout.current) clearTimeout(searchTimeout.current);
+                      if (suggestTimeout.current) clearTimeout(suggestTimeout.current);
+                      if (searchAbortRef.current) { try { searchAbortRef.current.abort(); } catch {} }
+                      if (suggestAbortRef.current) { try { suggestAbortRef.current.abort(); } catch {} }
+                    }}
+                    style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.6)', cursor: 'pointer' }}
+                  >
+                    <X size={18} />
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {/* Live Autocomplete Suggestion Chips (Spotify / YT Music Style) */}
+            {showSuggestions && suggestions.length > 0 && query.trim() && (
+              <div className="sonicview-chips-row" style={{ marginBottom: '0.85rem', paddingTop: 0 }}>
+                {suggestions.slice(0, 6).map((suggestion, idx) => {
+                  const text = typeof suggestion === 'string' ? suggestion : (suggestion?.title || suggestion?.query || '');
+                  if (!text) return null;
+                  return (
+                    <button
+                      key={`sug-${idx}`}
+                      type="button"
+                      className="sonicview-chip"
+                      style={{ whiteSpace: 'nowrap', flexShrink: 0, fontSize: '0.82rem', padding: '6px 12px' }}
+                      onClick={() => {
+                        setQuery(text);
+                        setShowSuggestions(false);
+                        executeLiveSearch(text);
+                      }}
+                    >
+                      <Search size={12} style={{ opacity: 0.65 }} />
+                      <span>{text}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Search Results */}
+            {isSearching && searchResults.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '3rem 0', color: 'rgba(255, 255, 255, 0.5)' }}>
+                <div className="spinner" style={{ margin: '0 auto 1rem' }}></div>
+                <p>Searching...</p>
+              </div>
+            ) : searchResults.length > 0 ? (
+              <div className="sonicview-list-view">
+                <div className="sonicview-section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <h2 className="sonicview-section-title">Results ({searchResults.length})</h2>
+                  <span style={{ fontSize: '0.74rem', color: 'rgba(255, 255, 255, 0.55)', fontWeight: 500 }}>
+                    ✨ Most famous & official first
+                  </span>
+                </div>
+                {searchResults.map((track, idx) => {
+                  const isTopHit = idx === 0 || track.isTopHit;
+                  return (
+                    <div 
+                      key={track.id}
+                      onClick={() => handlePlayTrack(track)}
+                      className={`sonicview-list-item ${currentPlayingTrack?.id === track.id ? 'active' : ''}`}
+                      style={isTopHit ? {
+                        background: 'linear-gradient(90deg, rgba(255, 64, 129, 0.12) 0%, rgba(124, 77, 255, 0.08) 100%)',
+                        borderLeft: '3px solid var(--accent-color)',
+                        borderRadius: '8px',
+                        marginBottom: '4px'
+                      } : {}}
+                    >
+                      <div className="sonicview-list-art-box">
+                        <img 
+                          src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                          alt={track.title} 
+                          className="sonicview-list-art" 
+                          referrerPolicy="no-referrer"
+                          onLoad={handleArtworkLoad}
+                          onError={(e) => handleArtworkError(e, track.id)}
+                        />
+                        <div className="sonicview-list-play-overlay">
+                          <Play size={16} fill="white" />
+                        </div>
+                      </div>
+                      <div className="sonicview-list-info">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <span className="sonicview-list-title">{track.title}</span>
+                          {isTopHit && (
+                            <span style={{
+                              background: 'linear-gradient(135deg, #ff4081, #7c4dff)',
+                              color: '#fff',
+                              fontSize: '0.62rem',
+                              fontWeight: 800,
+                              letterSpacing: '0.06em',
+                              textTransform: 'uppercase',
+                              padding: '1px 7px',
+                              borderRadius: '4px',
+                              display: 'inline-block',
+                              whiteSpace: 'nowrap'
+                            }}>
+                              TOP HIT
+                            </span>
+                          )}
+                        </div>
+                        <div className="sonicview-list-artist">
+                          <span>{track.artist}</span>
+                          {track.views && (
+                            <>
+                              <span>•</span>
+                              <span style={{ color: 'rgba(255, 255, 255, 0.65)' }}>{track.views} views</span>
+                            </>
+                          )}
+                          {track.duration && (
+                            <>
+                              <span>•</span>
+                              <span>{track.duration && track.duration !== '0:00' ? track.duration : '3:30'}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {currentPlayingTrack?.id === track.id && <SoundBars />}
+                      <button 
+                        onClick={(e) => handleToggleFavorite(track, e)}
+                        style={{ background: 'none', border: 'none', color: isTrackFav(track.id) ? '#ff4081' : 'rgba(255,255,255,0.3)', cursor: 'pointer', padding: '6px' }}
+                        title={isTrackFav(track.id) ? "In Favorites" : "Add to Favorites"}
+                      >
+                        <Heart size={16} fill={isTrackFav(track.id) ? '#ff4081' : 'none'} />
+                      </button>
+                      <button 
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleTrackSelect(track);
+                        }}
+                        className="sonicview-chip"
+                        style={{ padding: '4px 10px', fontSize: '0.75rem', gap: '4px' }}
+                        title="Analyze Music DNA"
+                      >
+                        <Activity size={12} /> DNA
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : !query && (
+              <div className="sonicview-empty-state">
+                <div className="sonicview-empty-icon-box">
+                  <Search size={36} color="var(--accent-color)" />
+                </div>
+                <h2 style={{ color: '#fff', fontSize: '1.25rem', fontWeight: 700, marginBottom: '0.5rem' }}>
+                  Search any song or artist
+                </h2>
+                <p style={{ color: 'rgba(255, 255, 255, 0.55)', fontSize: '0.9rem', maxWidth: '300px' }}>
+                  Stream full catalog songs, view synced lyrics, and uncover the Music DNA behind your music.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ========================================================
+            TAB 3: LIBRARY (SONICVIEW OFFLINE & SAVED)
+            ======================================================== */}
+        {activeTab === 'library' && !selectedTrack && (
+          <Library 
+            onPlayTrack={handlePlayTrack} 
+            onGoHome={() => setActiveTab('home')} 
+            onPlayAll={handlePlayAll}
+            apiBase={API_BASE}
+            onTasteUpdated={() => loadPersonalizedFeed()}
+          />
+        )}
+
+        {/* ========================================================
+            TAB 4: SETTINGS (SONICVIEW PREFERENCES & ENGINE)
+            ======================================================== */}
+        {activeTab === 'settings' && !selectedTrack && (
+          <Settings 
+            settings={appSettings}
+            onUpdateSetting={handleUpdateSetting}
+            onOpenEqualizer={() => setShowEQModal(true)}
+            onClearHistory={handleClearHistory}
+            onRefreshData={() => {
+              setFavorites(getFavorites());
+              setRecentHistory(getRecentHistory());
+              const updatedTaste = getUserTasteProfile();
+              setUserTaste(updatedTaste);
+            }}
+          />
+        )}
+
+        {/* ========================================================
+            MUSIC DNA PROFILE VIEW (IF A TRACK WAS SELECTED)
+            ======================================================== */}
+        {selectedTrack && (
+          <div className="sonicview-screen-container">
+            <button 
+              onClick={() => setSelectedTrack(null)}
+              className="sonicview-chip"
+              style={{ marginBottom: '1.5rem', gap: '8px' }}
+            >
+              <ArrowLeft size={16} /> Back to Music
+            </button>
+
+            <div className="sonicview-header">
+              <div>
+                <h1 className="sonicview-greeting-title">Music DNA Profile</h1>
+                <p className="sonicview-greeting-sub">3D Acoustic double-helix & sonic analysis</p>
+              </div>
+            </div>
+
+            {/* Interactive 3D Soundwave & DNA Helix */}
+            <div style={{ borderRadius: '20px', overflow: 'hidden', background: 'rgba(0,0,0,0.4)', height: '320px', marginBottom: '1.5rem', border: '1px solid rgba(255,255,255,0.06)' }}>
+              <DNACanvas accentColor={appSettings.accentColor} />
+            </div>
+
+            <div className="sonicview-list-item" style={{ padding: '1.25rem', borderRadius: '20px', background: 'rgba(255,255,255,0.05)', marginBottom: '2rem' }}>
+              <img 
+                src={getHighResArt(selectedTrack.art)} 
+                alt={selectedTrack.title} 
+                style={{ width: '88px', height: '88px', borderRadius: '16px', objectFit: 'cover' }} 
+              />
+              <div className="sonicview-list-info" style={{ marginLeft: '8px' }}>
+                <h2 style={{ color: '#fff', fontSize: '1.35rem', fontWeight: 800 }}>{selectedTrack.title}</h2>
+                <p style={{ color: 'rgba(255, 255, 255, 0.6)', fontSize: '0.95rem', marginTop: '4px' }}>{selectedTrack.artist}</p>
+                <div style={{ display: 'flex', gap: '10px', marginTop: '12px' }}>
+                  <button 
+                    onClick={() => handlePlayTrack(selectedTrack)}
+                    className="sonicview-primary-btn"
+                    style={{ padding: '6px 18px', fontSize: '0.85rem' }}
+                  >
+                    <Play size={14} fill="#000" /> Play Track
+                  </button>
+                  <button 
+                    onClick={(e) => handleToggleFavorite(selectedTrack, e)}
+                    className="sonicview-chip"
+                    style={{ padding: '6px 14px', fontSize: '0.85rem', color: isTrackFav(selectedTrack.id) ? '#ff4081' : 'rgba(255,255,255,0.7)' }}
+                  >
+                    <Heart size={14} fill={isTrackFav(selectedTrack.id) ? '#ff4081' : 'none'} /> {isTrackFav(selectedTrack.id) ? 'Liked' : 'Like'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Analysis Metrics */}
+            {isAnalyzing ? (
+              <div style={{ textAlign: 'center', padding: '3rem 0' }}>
+                <div className="spinner" style={{ margin: '0 auto 1rem' }}></div>
+                <p style={{ color: 'var(--accent-color)', fontWeight: 600 }}>Unlocking Sound Architecture...</p>
+              </div>
+            ) : analysisResult ? (
+              <div>
+                <div className="sonicview-chips-row" style={{ flexWrap: 'wrap' }}>
+                  <span className="sonicview-chip active">{analysisResult.mood}</span>
+                  <span className="sonicview-chip">{analysisResult.language || 'Global'}</span>
+                  <span className="sonicview-chip">{analysisResult.era || 'Modern'}</span>
+                  <span className="sonicview-chip">Tempo: {analysisResult.stats?.tempo} BPM</span>
+                </div>
+
+                <p style={{ color: 'rgba(255, 255, 255, 0.7)', lineHeight: 1.6, margin: '1rem 0 2rem' }}>
+                  {analysisResult.description}
+                </p>
+
+                {/* Energy & Emotion Meters */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', background: 'rgba(255,255,255,0.03)', padding: '1.25rem', borderRadius: '16px' }}>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '4px' }}>
+                      <span>Energy</span>
+                      <span>{Math.round(analysisResult.stats.energy * 100)}%</span>
+                    </div>
+                    <div style={{ height: '6px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
+                      <div style={{ width: `${Math.min(100, analysisResult.stats.energy * 100)}%`, height: '100%', background: 'var(--accent-color)' }} />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '4px' }}>
+                      <span>Danceability</span>
+                      <span>{Math.round(analysisResult.stats.danceability * 100)}%</span>
+                    </div>
+                    <div style={{ height: '6px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
+                      <div style={{ width: `${analysisResult.stats.danceability * 100}%`, height: '100%', background: '#ff4081' }} />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '4px' }}>
+                      <span>Valence (Positivity)</span>
+                      <span>{Math.round(analysisResult.stats.valence * 100)}%</span>
+                    </div>
+                    <div style={{ height: '6px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
+                      <div style={{ width: `${analysisResult.stats.valence * 100}%`, height: '100%', background: '#ffeb3b' }} />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Recommendations */}
+                {recommendations.length > 0 && (
+                  <div style={{ marginTop: '2.5rem' }}>
+                    <h3 className="sonicview-section-title" style={{ marginBottom: '1rem' }}>
+                      Sonic Similarities & Up Next
+                    </h3>
+                    <div className="sonicview-list-view">
+                      {recommendations.slice(0, 10).map((recTrack) => (
+                        <div 
+                          key={recTrack.id}
+                          className="sonicview-list-item"
+                          onClick={() => handlePlayTrack(recTrack)}
+                        >
+                          <img src={recTrack.art || '/dna.png'} alt={recTrack.title} className="sonicview-list-art" />
+                          <div className="sonicview-list-info">
+                            <div className="sonicview-list-title">{recTrack.title}</div>
+                            <div className="sonicview-list-artist">{recTrack.artist}</div>
+                          </div>
+                          <TrackPlayButton track={recTrack} onPlay={handlePlayTrack} />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </main>
+
+      {/* ========================================================
+          AUDIO ENGINE (HIDDEN)
+          ======================================================== */}
+      <div style={{ display: 'none' }}>
+        <audio 
+          ref={audioRef} 
+          playsInline
+          preload="auto"
+          onTimeUpdate={handleTimeUpdate} 
+          onLoadedMetadata={handleLoadedMetadata}
+          onCanPlay={() => setIsLoadingStream(false)}
+          onPlaying={() => {
+            setIsLoadingStream(false);
+            setIsPlaying(true);
+          }}
+          onWaiting={() => setIsLoadingStream(true)}
+          onEnded={() => {
+            // Guard: Ignore if stream is not loaded, is dummy sound, or track didn't actually play
+            if (!streamUrl || isLoadingStream || audioRef.current?.src?.startsWith('data:')) {
+              return;
+            }
+            if (audioRef.current && audioRef.current.duration > 0 && audioRef.current.currentTime < audioRef.current.duration - 2) {
+              return;
+            }
+            if (currentPlayingTrack) {
+              triggerPlaybackFeedback(currentPlayingTrack, true, false);
+            }
+            if (sleepTimer && sleepTimer.endOfTrack) {
+              setSleepTimer(null);
+              setIsPlaying(false);
+              return;
+            }
+            if (repeatMode === 'one') {
+              if (audioRef.current) {
+                audioRef.current.currentTime = 0;
+                audioRef.current.play().catch(() => {});
+              }
+            } else {
+              setIsPlaying(false);
+              handleNextTrack();
+            }
+          }}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onError={(e) => {
+            if (!streamUrl || audioRef.current?.src?.startsWith('data:')) return;
+            console.warn("Audio element playback error, falling back to proxy stream:", e);
+            if (streamUrl && !streamUrl.includes('/api/proxy_stream') && !streamUrl.startsWith('blob:')) {
+              const api = getApiBase();
+              const proxied = `${api || ''}/api/proxy_stream?url=${encodeURIComponent(streamUrl)}`;
+              setStreamUrl(proxied);
+              if (audioRef.current) {
+                audioRef.current.src = proxied;
+                audioRef.current.load();
+                audioRef.current.play().catch(() => {});
+              }
+            }
+          }}
+        />
+      </div>
+
+      <div style={{ position: 'fixed', bottom: -9999, left: -9999, width: '1px', height: '1px', opacity: 0, pointerEvents: 'none' }}>
+        <div id="yt-player-container" />
+      </div>
+
+      {/* ========================================================
+          SONICVIEW DOCKED FLOATING MINI PLAYER
+          ======================================================== */}
+      {currentPlayingTrack && !showFullPlayer && (
+        <div className="sonicview-mini-player" onClick={() => setShowFullPlayer(true)}>
+          {/* Progress bar line at bottom */}
+          <div 
+            className="sonicview-mini-progress"
+            style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
+          />
+
+          <img 
+            src={currentPlayingTrack.art || '/dna.png'} 
+            alt={currentPlayingTrack.title} 
+            className={`sonicview-mini-art ${isPlaying && !isLoadingStream ? 'rotating' : 'paused'}`} 
+          />
+
+          <div className="sonicview-mini-info">
+            <span className="sonicview-mini-title">{currentPlayingTrack.title}</span>
+            <span className="sonicview-mini-artist">
+              {isLoadingStream ? '⚡ Loading audio...' : currentPlayingTrack.artist}
+            </span>
+          </div>
+
+          <div className="sonicview-mini-controls" onClick={(e) => e.stopPropagation()}>
+            <button 
+              onClick={(e) => handleToggleFavorite(currentPlayingTrack, e)} 
+              className="sonicview-mini-icon-btn" 
+              title={isTrackFav(currentPlayingTrack.id) ? "Unlike" : "Like"}
+              style={{ color: isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'rgba(255,255,255,0.6)' }}
+            >
+              <Heart size={16} fill={isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'none'} />
+            </button>
+            <button onClick={togglePlay} className="sonicview-mini-play-btn" title={isPlaying ? "Pause" : "Play"}>
+              {isLoadingStream ? (
+                <div style={{ width: 14, height: 14, border: '2px solid rgba(0,0,0,0.25)', borderTop: '2px solid #000', borderRadius: '50%', animation: 'spin 0.6s linear infinite' }} />
+              ) : isPlaying ? (
+                <Pause size={18} fill="#000" />
+              ) : (
+                <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />
+              )}
+            </button>
+            <button onClick={handleNextTrack} className="sonicview-mini-icon-btn" title="Next">
+              <SkipForward size={18} fill="currentColor" />
+            </button>
+            <button onClick={handleClosePlayer} className="sonicview-mini-icon-btn" title="Close">
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          SONICVIEW FULL-SCREEN NOW PLAYING MODAL
+          ======================================================== */}
+      {showFullPlayer && currentPlayingTrack && (
+        <div className="full-player-modal" style={{ backgroundColor: appSettings.pureAmoledPlayer ? '#000000' : '#070709' }}>
+          {/* SonicView Fluid Liquid Glow Background */}
+          <div className="canvas-video-container">
+            <div className="sonic-fluid-canvas">
+              <div className="fluid-blob fluid-blob-1" style={{ backgroundImage: `url(${getHighResArt(currentPlayingTrack.art)})` }}></div>
+              <div className="fluid-blob fluid-blob-2" style={{ backgroundImage: `url(${getHighResArt(currentPlayingTrack.art)})` }}></div>
+              <div className="fluid-blob fluid-blob-3" style={{ backgroundImage: `url(${getHighResArt(currentPlayingTrack.art)})` }}></div>
+            </div>
+          </div>
+          <div className="canvas-overlay"></div>
+
+          {/* Responsive Top Header Bar (Zero overlap on narrow mobile screens) */}
+          <div className="full-player-topbar">
+            <button 
+              className="full-player-close" 
+              onClick={() => setShowFullPlayer(false)} 
+              style={{ position: 'static', margin: 0, flexShrink: 0 }}
+              title="Minimize"
+            >
+              <ChevronDown size={28} />
+            </button>
+
+            <span className="sonicview-badge-mini full-player-hq-badge">
+              HQ AUDIO • 256 KBPS
+            </span>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+              <button 
+                onClick={() => setShowEQModal(true)}
+                className="sonicview-chip"
+                style={{ 
+                  padding: '4px 10px', 
+                  fontSize: '0.75rem', 
+                  color: eqConfig.enabled ? 'var(--accent-color)' : 'rgba(255,255,255,0.7)',
+                  borderColor: eqConfig.enabled ? 'var(--accent-color)' : 'rgba(255,255,255,0.15)',
+                  gap: '4px'
+                }}
+                title="Equalizer & Audio DSP"
+              >
+                <Sliders size={14} />
+                {eqConfig.preset || 'EQ'}
+              </button>
+              <button 
+                onClick={cyclePlaybackSpeed}
+                className="sonicview-chip"
+                style={{ padding: '4px 10px', fontSize: '0.75rem', fontWeight: 700 }}
+                title="Playback speed"
+              >
+                {playbackSpeed}x
+              </button>
+              <button 
+                onClick={() => setShowSleepModal(true)}
+                className="sonicview-chip"
+                style={{ 
+                  padding: '4px 10px', 
+                  fontSize: '0.75rem', 
+                  color: sleepTimer ? 'var(--accent-color)' : 'rgba(255,255,255,0.7)',
+                  borderColor: sleepTimer ? 'var(--accent-color)' : 'rgba(255,255,255,0.15)',
+                  gap: '4px'
+                }}
+                title="Sleep Timer"
+              >
+                <Moon size={14} />
+                {sleepTimer ? (
+                  sleepTimer.endOfTrack ? 'End of song' : `${Math.ceil(sleepRemaining / 60)}m`
+                ) : ''}
+              </button>
+            </div>
+          </div>
+
+          {/* Sleep Timer Modal */}
+          {showSleepModal && (
+            <div className="sonicview-modal-backdrop" onClick={() => setShowSleepModal(false)} style={{ zIndex: 100 }}>
+              <div className="sonicview-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '320px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Moon size={18} color="var(--accent-color)" />
+                    <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#fff' }}>Sleep Timer</h3>
+                  </div>
+                  <button onClick={() => setShowSleepModal(false)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}>
+                    <X size={18} />
+                  </button>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {[
+                    { label: '15 Minutes', val: 15 },
+                    { label: '30 Minutes', val: 30 },
+                    { label: '45 Minutes', val: 45 },
+                    { label: '60 Minutes', val: 60 },
+                    { label: 'End of Track', val: 'end' },
+                    ...(sleepTimer ? [{ label: 'Turn Off Timer', val: 0, danger: true }] : [])
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      onClick={() => handleSetSleepTimer(opt.val)}
+                      className="sonicview-chip"
+                      style={{ 
+                        justifyContent: 'center', 
+                        padding: '10px 16px', 
+                        fontSize: '0.9rem',
+                        color: opt.danger ? '#ff5555' : '#fff',
+                        borderColor: opt.danger ? 'rgba(255,85,85,0.3)' : 'rgba(255,255,255,0.1)'
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Equalizer & Audio Effects Modal */}
+          {showEQModal && (
+            <div className="sonicview-modal-backdrop" onClick={() => setShowEQModal(false)} style={{ zIndex: 110 }}>
+              <div className="sonicview-modal sonicview-eq-modal" onClick={(e) => e.stopPropagation()}>
+                {/* Header */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <Sliders size={20} color="var(--accent-color)" />
+                    <div>
+                      <h3 style={{ margin: 0, fontSize: '1.15rem', color: '#fff', fontWeight: 700 }}>Equalizer & DSP</h3>
+                      <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>10-Band Studio Audio Processing</span>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <button 
+                      onClick={handleEQToggle}
+                      className="sonicview-chip"
+                      style={{ 
+                        fontSize: '0.75rem', 
+                        padding: '4px 10px',
+                        background: eqConfig.enabled ? 'rgba(0, 229, 255, 0.15)' : 'rgba(255,255,255,0.05)',
+                        color: eqConfig.enabled ? '#00e5ff' : 'rgba(255,255,255,0.4)',
+                        borderColor: eqConfig.enabled ? '#00e5ff' : 'rgba(255,255,255,0.15)'
+                      }}
+                    >
+                      {eqConfig.enabled ? 'DSP ON' : 'DSP OFF'}
+                    </button>
+                    <button onClick={() => setShowEQModal(false)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}>
+                      <X size={20} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Presets Row */}
+                <div style={{ marginBottom: '1.25rem' }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'rgba(255,255,255,0.5)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    Acoustic Presets
+                  </span>
+                  <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', padding: '8px 0', scrollbarWidth: 'none' }}>
+                    {Object.keys(EQ_PRESETS).map(presetName => (
+                      <button 
+                        key={presetName}
+                        onClick={() => handlePresetSelect(presetName)}
+                        className={`sonicview-chip ${eqConfig.preset === presetName ? 'active' : ''}`}
+                        style={{ fontSize: '0.75rem', padding: '4px 12px', whiteSpace: 'nowrap' }}
+                      >
+                        {presetName}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 10-Band Sliders Grid */}
+                <div className="sonicview-eq-grid">
+                  {EQ_FREQUENCIES.map((freq, idx) => {
+                    const gain = eqConfig.gains?.[idx] || 0;
+                    const freqLabel = freq >= 1000 ? `${freq / 1000}k` : `${freq}`;
+                    return (
+                      <div key={freq} className="eq-band-col">
+                        <span className="eq-band-db">{gain > 0 ? `+${gain}` : gain}</span>
+                        <input 
+                          type="range"
+                          min="-12"
+                          max="12"
+                          step="1"
+                          value={gain}
+                          onChange={(e) => handleBandGainChange(idx, e.target.value)}
+                          className="eq-vertical-slider"
+                          disabled={!eqConfig.enabled}
+                          title={`${freq}Hz: ${gain}dB`}
+                        />
+                        <span className="eq-band-freq">{freqLabel}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Sound Effects: Bass Boost & 3D Virtualizer */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '1.25rem' }}>
+                  <div className="sonicview-fx-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#fff' }}>🔊 Bass Boost</span>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--accent-color)' }}>{eqConfig.bassBoost || 0}%</span>
+                    </div>
+                    <input 
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="5"
+                      value={eqConfig.bassBoost || 0}
+                      onChange={(e) => handleBassBoostChange(e.target.value)}
+                      disabled={!eqConfig.enabled}
+                      style={{ accentColor: 'var(--accent-color)', width: '100%', cursor: 'pointer' }}
+                    />
+                  </div>
+
+                  <div className="sonicview-fx-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#fff' }}>🌐 3D Spatializer</span>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#00e5ff' }}>{eqConfig.virtualizer || 0}%</span>
+                    </div>
+                    <input 
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="5"
+                      value={eqConfig.virtualizer || 0}
+                      onChange={(e) => handleVirtualizerChange(e.target.value)}
+                      disabled={!eqConfig.enabled}
+                      style={{ accentColor: '#00e5ff', width: '100%', cursor: 'pointer' }}
+                    />
+                  </div>
+                </div>
+
+                {/* Playback Settings: Quality & Crossfade */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div className="sonicview-fx-card">
+                    <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>STREAMING QUALITY</span>
+                    <select 
+                      value={eqConfig.quality || 'high'}
+                      onChange={(e) => handleQualityChange(e.target.value)}
+                      className="sonicview-quality-select"
+                      style={{ width: '100%', padding: '6px 10px' }}
+                    >
+                      <option value="low">Data Saver (96k Opus)</option>
+                      <option value="normal">Standard (160k AAC)</option>
+                      <option value="high">High Fidelity (256k Opus)</option>
+                      <option value="lossless">Studio Master (FLAC / Lossless)</option>
+                    </select>
+                  </div>
+
+                  <div className="sonicview-fx-card">
+                    <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>CROSSFADE GAPLESS</span>
+                    <select 
+                      value={eqConfig.crossfade ?? 4}
+                      onChange={(e) => handleCrossfadeChange(e.target.value)}
+                      className="sonicview-quality-select"
+                      style={{ width: '100%', padding: '6px 10px' }}
+                    >
+                      <option value="0">Off (Instant Cut)</option>
+                      <option value="2">2 Seconds</option>
+                      <option value="4">4 Seconds (Smooth)</option>
+                      <option value="6">6 Seconds</option>
+                      <option value="8">8 Seconds</option>
+                      <option value="12">12 Seconds (DJ Mix)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="full-player-content" style={{ zIndex: 10, position: 'relative' }}>
+            {/* Left: Album Art, Metadata, Controls & Volume */}
+            <div className="full-player-left">
+              <div className={`full-player-art-wrapper ${isPlaying ? 'rotating' : 'paused'}`}>
+                <img src={getHighResArt(currentPlayingTrack.art)} alt={currentPlayingTrack.title} className="full-player-art-image" />
+              </div>
+
+              {/* Title, Artist & Like/Favorite Button */}
+              <div style={{ marginTop: 'min(1.25rem, 2vh)', width: '100%', padding: '0 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <h2 className="full-player-title-large">{currentPlayingTrack.title}</h2>
+                  <p className="full-player-artist-large">{currentPlayingTrack.artist}</p>
+                </div>
+                <button 
+                  onClick={(e) => handleToggleFavorite(currentPlayingTrack, e)}
+                  style={{ 
+                    marginLeft: '12px', 
+                    color: isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'rgba(255,255,255,0.4)', 
+                    background: 'rgba(255,255,255,0.06)', 
+                    borderRadius: '50%', 
+                    width: '42px', 
+                    height: '42px', 
+                    display: 'flex', 
+                    alignItems: 'center', 
+                    justifyContent: 'center', 
+                    border: 'none', 
+                    cursor: 'pointer', 
+                    flexShrink: 0 
+                  }}
+                  title={isTrackFav(currentPlayingTrack.id) ? "In Favorites" : "Add to Favorites"}
+                >
+                  <Heart size={22} fill={isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'none'} />
+                </button>
+              </div>
+
+              {/* Scrubber Progress Bar */}
+              <div className="full-player-controls-container" style={{ width: '100%', padding: '0 1.25rem', marginTop: '0.85rem' }}>
+                <div className="pill-progress" style={{ width: '100%' }}>
+                  <span className="pill-time">{formatTime(currentTime)}</span>
+                  <div className="pill-wave-container" style={{ flex: 1, margin: '0 0.85rem' }}>
+                    <WavySlider 
+                      value={currentTime} 
+                      max={duration || 100} 
+                      onChange={handleSeek} 
+                      isPlaying={isPlaying} 
+                    />
+                  </div>
+                  <span className="pill-time">{formatTime(duration)}</span>
+                </div>
+
+                {/* Transport Buttons with Shuffle & Repeat */}
+                <div className="full-player-buttons" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '1.25rem', marginTop: '1.25rem' }}>
+                  <button 
+                    className="control-btn" 
+                    onClick={toggleShuffle} 
+                    title={isShuffle ? "Shuffle On" : "Shuffle Off"}
+                    style={{ color: isShuffle ? 'var(--accent-color)' : 'rgba(255,255,255,0.4)', position: 'relative' }}
+                  >
+                    <Shuffle size={20} />
+                    {isShuffle && <span style={{ position: 'absolute', bottom: -6, left: '50%', transform: 'translateX(-50%)', width: 4, height: 4, borderRadius: '50%', background: 'var(--accent-color)' }} />}
+                  </button>
+
+                  <button className="control-btn" onClick={handlePrevTrack} title="Previous">
+                    <SkipBack size={24} fill="currentColor" />
+                  </button>
+
+                  <button onClick={togglePlay} className="full-play-btn" title={isPlaying ? "Pause" : "Play"}>
+                    {isPlaying ? <Pause size={28} fill="#000" /> : <Play size={28} fill="#000" style={{ marginLeft: '4px' }} />}
+                  </button>
+
+                  <button className="control-btn" onClick={handleNextTrack} title="Next">
+                    <SkipForward size={24} fill="currentColor" />
+                  </button>
+
+                  <button 
+                    className="control-btn" 
+                    onClick={toggleRepeat} 
+                    title={`Repeat: ${repeatMode}`}
+                    style={{ color: repeatMode !== 'off' ? 'var(--accent-color)' : 'rgba(255,255,255,0.4)', position: 'relative' }}
+                  >
+                    <Repeat size={20} />
+                    {repeatMode === 'one' && (
+                      <span style={{ position: 'absolute', top: -4, right: -6, fontSize: '0.62rem', fontWeight: 800, background: 'var(--accent-color)', color: '#000', borderRadius: '50%', width: 14, height: 14, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>1</span>
+                    )}
+                    {repeatMode === 'all' && (
+                      <span style={{ position: 'absolute', bottom: -6, left: '50%', transform: 'translateX(-50%)', width: 4, height: 4, borderRadius: '50%', background: 'var(--accent-color)' }} />
+                    )}
+                  </button>
+                </div>
+
+                {/* Volume Slider Control */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '100%', maxWidth: '280px', margin: '1.25rem auto 0', padding: '0 0.5rem' }}>
+                  <button onClick={toggleMute} style={{ background: 'none', border: 'none', color: isMuted ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.7)', cursor: 'pointer', padding: 0 }}>
+                    {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                  </button>
+                  <input 
+                    type="range" 
+                    min="0" 
+                    max="1" 
+                    step="0.01" 
+                    value={isMuted ? 0 : volume} 
+                    onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
+                    style={{ flex: 1, accentColor: 'var(--accent-color)', height: '4px', cursor: 'pointer' }}
+                  />
+                </div>
+
+                {/* Action Buttons: Download & DNA */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '8px', alignItems: 'center', marginTop: '1.1rem', width: '100%', padding: '0 0.5rem' }}>
+                  <button 
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      const btn = e.currentTarget;
+                      const oldHtml = btn.innerHTML;
+                      btn.innerHTML = '⏳ Saving...';
+                      try {
+                        let resolvedUrl = (streamUrl && !streamUrl.startsWith('native://')) ? streamUrl : null;
+                        if (!resolvedUrl && currentPlayingTrack?.id) {
+                          resolvedUrl = await resolveDirectAudioUrlClient(currentPlayingTrack.id, audioQuality);
+                        }
+                        let blob = null;
+                        if (resolvedUrl) {
+                          try {
+                            const directRes = await fetch(resolvedUrl);
+                            if (directRes.ok) blob = await directRes.blob();
+                          } catch (e) {}
+                        }
+                        const base = getApiBase();
+                        if (!blob && resolvedUrl && isReachableBackend(base)) {
+                          const targetStream = resolvedUrl.startsWith('http') && !resolvedUrl.includes('/api/proxy')
+                            ? `${base}/api/proxy_stream?url=${encodeURIComponent(resolvedUrl)}`
+                            : resolvedUrl;
+                          const res = await customFetch(targetStream);
+                          if (res.ok) blob = await res.blob();
+                        }
+                        if (!blob) throw new Error('Audio stream unavailable for offline download');
+                        let imgRes = await fetch(currentPlayingTrack.art).catch(() => null);
+                        if ((!imgRes || !imgRes.ok) && isReachableBackend(base)) {
+                          imgRes = await customFetch(`${base}/api/proxy_stream?url=${encodeURIComponent(currentPlayingTrack.art)}`);
+                        }
+                        const imgBlob = imgRes && imgRes.ok ? await imgRes.blob() : null;
+                        await saveTrackToDB(currentPlayingTrack, blob, imgBlob);
+                        btn.innerHTML = '✅ Saved';
+                      } catch (err) {
+                        btn.innerHTML = '❌';
+                        setTimeout(() => { btn.innerHTML = oldHtml; }, 2000);
+                      }
+                    }}
+                    className="sonicview-chip"
+                    style={{ gap: '6px', fontSize: '0.82rem' }}
+                  >
+                    <Download size={14} /> Download Offline
+                  </button>
+
+                  <button 
+                    onClick={() => {
+                      setShowFullPlayer(false);
+                      handleTrackSelect(currentPlayingTrack);
+                    }}
+                    className="sonicview-chip"
+                    style={{ gap: '6px', fontSize: '0.82rem' }}
+                  >
+                    <Activity size={14} /> View DNA Profile
+                  </button>
+
+                  <button 
+                    onClick={() => {
+                      if (!isDiscoveryMode) {
+                        handleStartDiscoveryStation(currentPlayingTrack);
+                      } else {
+                        setIsDiscoveryMode(false);
+                      }
+                    }}
+                    className={`sonicview-chip ${isDiscoveryMode ? 'active' : ''}`}
+                    style={isDiscoveryMode ? { 
+                      background: 'rgba(168, 85, 247, 0.25)', 
+                      color: '#c084fc', 
+                      borderColor: 'rgba(168, 85, 247, 0.5)',
+                      gap: '6px', 
+                      fontSize: '0.82rem' 
+                    } : { gap: '6px', fontSize: '0.82rem' }}
+                    title="Infinite novelty discovery based on this track's acoustic DNA"
+                  >
+                    <Compass size={14} /> {isDiscoveryMode ? 'Discovery Active' : 'Start Discovery'}
+                  </button>
+                </div>
+
+                {window.AndroidAudio && nativeDebugStatus && (
+                  <div style={{
+                    marginTop: '0.65rem',
+                    fontSize: '0.72rem',
+                    color: nativeDebugStatus.includes('fg=true') ? '#4ade80' : '#f87171',
+                    background: 'rgba(255,255,255,0.04)',
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    borderRadius: '10px',
+                    padding: '4px 10px',
+                    textAlign: 'center',
+                    maxWidth: '100%',
+                    wordBreak: 'break-word'
+                  }}>
+                    Engine: {nativeDebugStatus}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Multi-Tab Experience (Lyrics | Up Next Queue | 3D Music DNA) */}
+            <div className="full-player-right">
+              <div className="full-player-tab-bar" style={{ display: 'flex', gap: '8px', marginBottom: '1.25rem', paddingBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                <button 
+                  className={`sonicview-chip ${fullPlayerTab === 'lyrics' ? 'active' : ''}`}
+                  onClick={() => setFullPlayerTab('lyrics')}
+                  style={{ gap: '6px', fontSize: '0.85rem' }}
+                >
+                  <Mic2 size={15} /> Lyrics
+                </button>
+                <button 
+                  className={`sonicview-chip ${fullPlayerTab === 'queue' ? 'active' : ''}`}
+                  onClick={() => setFullPlayerTab('queue')}
+                  style={{ gap: '6px', fontSize: '0.85rem' }}
+                >
+                  <ListMusic size={15} /> Up Next {activeQueue.length > 0 && `(${Math.max(0, activeQueue.length - 1)})`}
+                </button>
+                <button 
+                  className={`sonicview-chip ${fullPlayerTab === 'dna' ? 'active' : ''}`}
+                  onClick={() => setFullPlayerTab('dna')}
+                  style={{ gap: '6px', fontSize: '0.85rem' }}
+                >
+                  <Activity size={15} /> 3D DNA
+                </button>
+              </div>
+
+              {fullPlayerTab === 'lyrics' && (
+                <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                  {isLoadingLyrics ? (
+                    <div className="lyrics-loading-text" style={{ margin: '2rem 0', color: 'rgba(255, 255, 255, 0.55)', fontSize: '1.1rem', fontWeight: '500' }}>
+                      Syncing real-time lyrics<span className="blinking-dots">...</span>
+                    </div>
+                  ) : (
+                    <SyncedLyrics lyricsData={currentLyrics} currentTime={currentTime} isPlaying={isPlaying} />
+                  )}
+                </div>
+              )}
+
+              {fullPlayerTab === 'queue' && (() => {
+                const rawQueue = activeQueue.length > 0 ? activeQueue : (currentPlayingTrack ? [currentPlayingTrack, ...recommendations] : recommendations);
+                const currentIdx = rawQueue.findIndex(t => t.id === currentPlayingTrack?.id);
+                const upcomingTracks = currentIdx !== -1 
+                  ? rawQueue.slice(currentIdx + 1)
+                  : rawQueue.filter(t => t.id !== currentPlayingTrack?.id);
+
+                return (
+                  <div className="full-player-queue-container" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '4px' }}>
+                    {/* NOW PLAYING CARD */}
+                    {currentPlayingTrack && (
+                      <div className="sonic-queue-now-playing-card">
+                        <div className="sonic-queue-now-playing-tag">
+                          <SoundBars />
+                          <span>Now Playing</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                          <img 
+                            src={currentPlayingTrack.art || FALLBACK_ALBUM_ART} 
+                            alt={currentPlayingTrack.title} 
+                            className="sonic-queue-now-playing-art"
+                            onLoad={handleArtworkLoad}
+                            onError={(e) => handleArtworkError(e, currentPlayingTrack.id)}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="sonic-queue-now-playing-title">{currentPlayingTrack.title}</div>
+                            <div className="sonic-queue-now-playing-artist">{currentPlayingTrack.artist}</div>
+                          </div>
+                          <button 
+                            onClick={(e) => handleToggleFavorite(currentPlayingTrack, e)} 
+                            style={{ background: 'none', border: 'none', color: isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'rgba(255,255,255,0.4)', cursor: 'pointer', padding: '6px' }}
+                            title={isTrackFav(currentPlayingTrack.id) ? "In Favorites" : "Add to Favorites"}
+                          >
+                            <Heart size={16} fill={isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'none'} />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* AUTOPLAY HEADER (MATCHING UPCOMING SONGS) */}
+                    <div className="sonic-queue-section-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Infinity size={18} color="var(--accent-color)" />
+                        <div style={{ display: 'flex', flexDirection: 'column' }}>
+                          <span style={{ fontSize: '0.82rem', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#ffffff' }}>
+                            Autoplay
+                          </span>
+                          <span style={{ fontSize: '0.72rem', color: 'rgba(255, 255, 255, 0.5)' }}>
+                            Similar music will continue playing
+                          </span>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <button 
+                          onClick={() => setIsAutoplayEnabled(!isAutoplayEnabled)} 
+                          className={`sonicview-chip ${isAutoplayEnabled ? 'active' : ''}`}
+                          style={{ fontSize: '0.75rem', padding: '3px 10px', gap: '5px' }}
+                          title="Toggle Autoplay Similar Songs"
+                        >
+                          <Infinity size={13} /> {isAutoplayEnabled ? 'On' : 'Off'}
+                        </button>
+                        {upcomingTracks.length > 1 && (
+                          <button 
+                            onClick={toggleShuffle} 
+                            className={`sonicview-chip ${isShuffle ? 'active' : ''}`} 
+                            style={{ fontSize: '0.75rem', padding: '3px 8px' }}
+                            title="Shuffle Queue"
+                          >
+                            <Shuffle size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* UPCOMING MATCHING SONGS LIST */}
+                    {upcomingTracks.length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        {upcomingTracks.map((qTrack, qIdx) => (
+                          <div 
+                            key={`queue-${qTrack.id}-${qIdx}`}
+                            onClick={() => handlePlayTrack(qTrack, rawQueue)}
+                            className="sonic-queue-item"
+                          >
+                            <span className="sonic-queue-index">{qIdx + 1}</span>
+                            <div className="sonic-queue-art-box">
+                              <img 
+                                src={qTrack.art || FALLBACK_ALBUM_ART} 
+                                alt={qTrack.title} 
+                                className="sonic-queue-art" 
+                                onLoad={handleArtworkLoad} 
+                                onError={(e) => handleArtworkError(e, qTrack.id)} 
+                              />
+                              <div className="sonic-queue-play-overlay">
+                                <Play size={14} fill="white" />
+                              </div>
+                            </div>
+                            <div className="sonic-queue-info">
+                              <div className="sonic-queue-title">{qTrack.title}</div>
+                              <div className="sonic-queue-artist">{qTrack.artist}</div>
+                            </div>
+                            <span className="sonic-queue-duration">
+                              {qTrack.duration && qTrack.duration !== '0:00' ? qTrack.duration : '3:30'}
+                            </span>
+                            <button 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleFavorite(qTrack, e);
+                              }} 
+                              style={{ background: 'none', border: 'none', color: isTrackFav(qTrack.id) ? '#ff4081' : 'rgba(255,255,255,0.3)', cursor: 'pointer', padding: '6px' }}
+                              title={isTrackFav(qTrack.id) ? "In Favorites" : "Add to Favorites"}
+                            >
+                              <Heart size={15} fill={isTrackFav(qTrack.id) ? '#ff4081' : 'none'} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={{ textAlign: 'center', padding: '2.5rem 0', color: 'rgba(255, 255, 255, 0.45)', fontSize: '0.85rem' }}>
+                        Finding matching recommendations...
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {fullPlayerTab === 'dna' && (
+                <div className="full-player-dna-tab" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem', paddingRight: '4px' }}>
+                  <div style={{ borderRadius: '16px', overflow: 'hidden', background: 'rgba(0,0,0,0.3)', height: '260px', position: 'relative' }}>
+                    <DNACanvas accentColor={appSettings.accentColor} />
+                  </div>
+
+                  {analysisResult ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div className="sonicview-chips-row" style={{ flexWrap: 'wrap' }}>
+                        <span className="sonicview-chip active">{analysisResult.mood}</span>
+                        <span className="sonicview-chip">{analysisResult.language || 'Global'}</span>
+                        <span className="sonicview-chip">Tempo: {analysisResult.stats?.tempo} BPM</span>
+                      </div>
+
+                      <p style={{ color: 'rgba(255, 255, 255, 0.75)', fontSize: '0.9rem', lineHeight: 1.5 }}>
+                        {analysisResult.description}
+                      </p>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', background: 'rgba(255,255,255,0.03)', padding: '1rem', borderRadius: '14px' }}>
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
+                            <span>Energy</span>
+                            <span>{Math.round((analysisResult.stats?.energy || 0.7) * 100)}%</span>
+                          </div>
+                          <div style={{ height: '5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
+                            <div style={{ width: `${Math.round((analysisResult.stats?.energy || 0.7) * 100)}%`, height: '100%', background: 'var(--accent-color)' }} />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
+                            <span>Danceability</span>
+                            <span>{Math.round((analysisResult.stats?.danceability || 0.65) * 100)}%</span>
+                          </div>
+                          <div style={{ height: '5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
+                            <div style={{ width: `${Math.round((analysisResult.stats?.danceability || 0.65) * 100)}%`, height: '100%', background: '#ff4081' }} />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
+                            <span>Valence (Positivity)</span>
+                            <span>{Math.round((analysisResult.stats?.valence || 0.5) * 100)}%</span>
+                          </div>
+                          <div style={{ height: '5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
+                            <div style={{ width: `${Math.round((analysisResult.stats?.valence || 0.5) * 100)}%`, height: '100%', background: '#ffeb3b' }} />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* SonicView Signature: Stats for Nerds */}
+                      <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: '14px', padding: '1rem', border: '1px solid rgba(255,255,255,0.06)' }}>
+                        <div style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--accent-color)', fontWeight: 700, marginBottom: '8px' }}>
+                          Stats for Nerds
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.8rem', color: 'rgba(255,255,255,0.7)' }}>
+                          <div>Bitrate: <strong style={{ color: '#fff' }}>256 kbps AAC</strong></div>
+                          <div>Engine: <strong style={{ color: '#fff' }}>ExoPlayer Media3</strong></div>
+                          <div>Sample Rate: <strong style={{ color: '#fff' }}>48.0 kHz</strong></div>
+                          <div>Buffer Latency: <strong style={{ color: '#fff' }}>500ms Low-Latency</strong></div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ textAlign: 'center', padding: '1.5rem 0', color: 'rgba(255,255,255,0.5)' }}>
+                      <button 
+                        onClick={() => {
+                          setIsAnalyzing(true);
+                          synthesizeMusicDNA(currentPlayingTrack).then(dna => {
+                            setAnalysisResult(dna);
+                            setIsAnalyzing(false);
+                          });
+                        }}
+                        className="sonicview-primary-btn"
+                        style={{ margin: '0 auto', fontSize: '0.85rem' }}
+                      >
+                        <Activity size={16} /> Analyze Sound Architecture
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          SONICVIEW FLOATING BOTTOM NAVIGATION BAR
+          ======================================================== */}
+      <nav className="sonicview-bottom-nav">
+        <button 
+          className={`sonicview-nav-item ${activeTab === 'home' && !selectedTrack ? 'active' : ''}`}
+          onClick={() => { setActiveTab('home'); setSelectedTrack(null); }}
+        >
+          <Home size={22} className="sonicview-nav-icon" />
+          <span>Home</span>
+        </button>
+
+        <button 
+          className={`sonicview-nav-item ${activeTab === 'search' && !selectedTrack ? 'active' : ''}`}
+          onClick={() => { setActiveTab('search'); setSelectedTrack(null); }}
+        >
+          <Search size={22} className="sonicview-nav-icon" />
+          <span>Search</span>
+        </button>
+
+        <button 
+          className={`sonicview-nav-item ${activeTab === 'library' && !selectedTrack ? 'active' : ''}`}
+          onClick={() => { setActiveTab('library'); setSelectedTrack(null); }}
+        >
+          <LibraryIcon size={22} className="sonicview-nav-icon" />
+          <span>Library</span>
+        </button>
+
+        <button 
+          className={`sonicview-nav-item ${activeTab === 'settings' && !selectedTrack ? 'active' : ''}`}
+          onClick={() => { setActiveTab('settings'); setSelectedTrack(null); }}
+        >
+          <SettingsIcon size={22} className="sonicview-nav-icon" />
+          <span>Settings</span>
+        </button>
+      </nav>
+      {/* Google Authentication & Real Account Modal */}
+      <GoogleAuthModal 
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        onSuccess={(user) => {
+          setCurrentUser(user);
+        }}
+      />
+    </div>
+  );
+}
+
+export default App;

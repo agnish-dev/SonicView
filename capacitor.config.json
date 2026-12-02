@@ -1,0 +1,14 @@
+{
+  "appId": "com.sonicview.app",
+  "appName": "SonicView",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,637 @@
+const DB_NAME = 'SonicViewDB';
+const DB_VERSION = 3;
+const STORE_NAME = 'offline_tracks';
+const LOCAL_STORE = 'local_tracks';
+const LYRICS_STORE = 'lyrics_cache';
+
+export const initDB = () => {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+    request.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(LOCAL_STORE)) {
+        db.createObjectStore(LOCAL_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(LYRICS_STORE)) {
+        db.createObjectStore(LYRICS_STORE, { keyPath: 'id' });
+      }
+    };
+  });
+};
+
+export const getCachedLyricsFromDB = async (cacheKey) => {
+  if (!cacheKey) return null;
+  try {
+    const db = await initDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(LYRICS_STORE, 'readonly');
+      const store = tx.objectStore(LYRICS_STORE);
+      const req = store.get(cacheKey);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+};
+
+export const saveLyricsToDB = async (cacheKey, lyricsData) => {
+  if (!cacheKey || !lyricsData) return false;
+  try {
+    const db = await initDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(LYRICS_STORE, 'readwrite');
+      const store = tx.objectStore(LYRICS_STORE);
+      const req = store.put({
+        id: cacheKey,
+        hasTimestamps: Boolean(lyricsData.hasTimestamps),
+        lyrics: lyricsData.lyrics,
+        source: lyricsData.source || 'cache',
+        cachedAt: Date.now()
+      });
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+};
+
+export const saveTrackToDB = async (track, audioBlob, imageBlob) => {
+  const db = await initDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const item = {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      duration: track.duration,
+      audioBlob,
+      imageBlob,
+      savedAt: Date.now()
+    };
+    const request = store.put(item);
+    request.onsuccess = () => resolve(true);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+export const getTrackFromDB = async (trackId) => {
+  const db = await initDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.get(trackId);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+export const getAllSavedTracks = async () => {
+  const db = await initDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.getAll();
+    request.onsuccess = () => resolve(request.result || []);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+export const deleteTrackFromDB = async (trackId) => {
+  const db = await initDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.delete(trackId);
+    request.onsuccess = () => resolve(true);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+const RECENT_KEY = 'sonicview_recent_tracks';
+const ARTIST_STATS_KEY = 'sonicview_artist_stats';
+const TASTE_PROFILE_KEY = 'sonicview_taste_profile';
+const TRACK_FEEDBACK_KEY = 'sonicview_track_feedback';
+
+export const getTrackFeedback = () => {
+  try {
+    const raw = localStorage.getItem(TRACK_FEEDBACK_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
+export const getRecentHistory = () => {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+};
+
+export const getArtistStats = () => {
+  try {
+    const raw = localStorage.getItem(ARTIST_STATS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
+export const getUserTasteProfile = () => {
+  let taste = null;
+  try {
+    const raw = localStorage.getItem(TASTE_PROFILE_KEY);
+    if (raw) taste = JSON.parse(raw);
+  } catch {}
+
+  const recents = getRecentHistory() || [];
+  let artistStats = getArtistStats() || {};
+  const trackFeedback = getTrackFeedback();
+
+  // If artist stats is empty but recents has tracks, reconstruct stats
+  if (Object.keys(artistStats).length === 0 && recents.length > 0) {
+    artistStats = {};
+    for (const t of recents) {
+      if (!t.artist) continue;
+      const clean = t.artist.split(/[,&/]/)[0].trim();
+      if (!artistStats[clean]) {
+        artistStats[clean] = { 
+          count: 0, 
+          art: t.art, 
+          lastPlayed: t.playedAt || Date.now(),
+          completions: 0,
+          skips: 0,
+          affinity: 0
+        };
+      }
+      artistStats[clean].count += (t.playCount || 1);
+      artistStats[clean].affinity += (t.playCount || 1);
+    }
+    try {
+      localStorage.setItem(ARTIST_STATS_KEY, JSON.stringify(artistStats));
+    } catch {}
+  }
+
+  // Rank artists by combined affinity score (completions * 2.5 + plays - skips * 1.5)
+  const topArtists = Object.entries(artistStats)
+    .map(([name, data]) => ({ 
+      name, 
+      count: data?.count || 1, 
+      art: data?.art, 
+      lastPlayed: data?.lastPlayed,
+      completions: data?.completions || 0,
+      skips: data?.skips || 0,
+      affinity: typeof data?.affinity === 'number' ? data.affinity : (data?.count || 1)
+    }))
+    .sort((a, b) => (b.affinity ?? b.count) - (a.affinity ?? a.count));
+
+  // Also include tracks from user playlists if recents are sparse
+  const playlists = getUserPlaylists();
+  let playlistTracks = [];
+  for (const pl of playlists) {
+    if (Array.isArray(pl.tracks)) {
+      playlistTracks = playlistTracks.concat(pl.tracks);
+    }
+  }
+
+  // Filter out tracks that have been repeatedly skipped with 0 completions
+  const validRecents = recents.filter(t => !trackFeedback[t.id]?.disliked);
+  const combinedTracks = validRecents.length > 0 
+    ? validRecents 
+    : playlistTracks.filter(t => !trackFeedback[t.id]?.disliked);
+
+  const hasTaste = validRecents.length > 0 || topArtists.length > 0 || playlistTracks.length > 0;
+
+  return {
+    topArtists: Array.isArray(taste?.topArtists) && taste.topArtists.length > 0 ? taste.topArtists : topArtists,
+    topTracks: combinedTracks.sort((a, b) => (b.playCount || 1) - (a.playCount || 1)),
+    mostRecentSeed: taste?.mostRecentSeed || combinedTracks[0] || null,
+    hasHistory: hasTaste,
+    totalPlays: validRecents.reduce((sum, t) => sum + (t.playCount || 1), 0) + playlistTracks.length,
+    trackFeedback,
+    playlistTracks
+  };
+};
+
+export const addRecentHistory = (track) => {
+  return recordListeningEvent(track);
+};
+
+export const recordListeningEvent = (track) => {
+  if (!track || !track.id) return getUserTasteProfile();
+  try {
+    const recents = getRecentHistory();
+    const existingIndex = recents.findIndex(t => t.id === track.id);
+    let playCount = 1;
+
+    if (existingIndex !== -1) {
+      playCount = (recents[existingIndex].playCount || 1) + 1;
+      recents.splice(existingIndex, 1);
+    }
+
+    const updatedTrack = {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      art: track.art,
+      duration: track.duration || '3:30',
+      genre: track.genre || 'Music',
+      playCount,
+      playedAt: Date.now()
+    };
+
+    recents.unshift(updatedTrack);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recents.slice(0, 50)));
+
+    // Track artist stats
+    const cleanArtist = (track.artist || 'Unknown Artist').split(/[,&/]/)[0].trim();
+    const artistStats = getArtistStats();
+    if (!artistStats[cleanArtist]) {
+      artistStats[cleanArtist] = { 
+        count: 0, 
+        art: track.art, 
+        lastPlayed: Date.now(),
+        completions: 0,
+        skips: 0,
+        affinity: 0
+      };
+    }
+    artistStats[cleanArtist].count += 1;
+    artistStats[cleanArtist].affinity = (artistStats[cleanArtist].affinity || 0) + 1.0;
+    artistStats[cleanArtist].lastPlayed = Date.now();
+    if (track.art) artistStats[cleanArtist].art = track.art;
+    localStorage.setItem(ARTIST_STATS_KEY, JSON.stringify(artistStats));
+
+    // Compute updated taste profile
+    const topArtists = Object.entries(artistStats)
+      .map(([name, data]) => ({ 
+        name, 
+        count: data.count, 
+        art: data.art, 
+        lastPlayed: data.lastPlayed,
+        affinity: data.affinity ?? data.count 
+      }))
+      .sort((a, b) => (b.affinity ?? b.count) - (a.affinity ?? a.count));
+
+    const tasteProfile = {
+      topArtists,
+      topTracks: [...recents].sort((a, b) => (b.playCount || 1) - (a.playCount || 1)),
+      mostRecentSeed: updatedTrack,
+      hasHistory: true,
+      totalPlays: recents.reduce((sum, t) => sum + (t.playCount || 1), 0)
+    };
+
+    localStorage.setItem(TASTE_PROFILE_KEY, JSON.stringify(tasteProfile));
+    return tasteProfile;
+  } catch {
+    return getUserTasteProfile();
+  }
+};
+
+/**
+ * High-Precision Playback Feedback & Skip Penalty Engine
+ * Differentiates fast skips (<15s), neutral listening, and full completions (>75%)
+ */
+export const recordPlaybackFeedback = ({ track, dwellSeconds = 0, totalDuration = 0, wasSkipped = false, wasCompleted = false }) => {
+  if (!track || !track.id) return getUserTasteProfile();
+  try {
+    const duration = totalDuration > 0 ? totalDuration : 210;
+    const dwell = Math.max(0, dwellSeconds);
+    const ratio = duration > 0 ? (dwell / duration) : 0;
+
+    const isCompleted = wasCompleted || ratio >= 0.70 || dwell >= 150;
+    const isQuickSkip = wasSkipped && dwell < 18;
+
+    // 1. Update Track-Level Feedback Stats
+    const trackFeedback = getTrackFeedback();
+    const tStat = trackFeedback[track.id] || { completions: 0, skips: 0, neutral: 0, score: 0 };
+
+    if (isCompleted) {
+      tStat.completions = (tStat.completions || 0) + 1;
+      tStat.score = (tStat.score || 0) + 2.5;
+    } else if (isQuickSkip) {
+      tStat.skips = (tStat.skips || 0) + 1;
+      tStat.score = (tStat.score || 0) - 1.5;
+    } else {
+      tStat.neutral = (tStat.neutral || 0) + 1;
+      tStat.score = (tStat.score || 0) + 0.5;
+    }
+    tStat.lastDwell = Math.round(dwell);
+    tStat.lastUpdated = Date.now();
+    tStat.disliked = tStat.skips >= 3 && tStat.completions === 0;
+    trackFeedback[track.id] = tStat;
+    localStorage.setItem(TRACK_FEEDBACK_KEY, JSON.stringify(trackFeedback));
+
+    // 2. Update Artist-Level Affinity (Skip Penalty vs Completion Boost)
+    const cleanArtist = (track.artist || 'Unknown Artist').split(/[,&/]/)[0].trim();
+    const artistStats = getArtistStats();
+    const aStat = artistStats[cleanArtist] || { count: 1, art: track.art, lastPlayed: Date.now(), completions: 0, skips: 0, affinity: 0 };
+
+    if (isCompleted) {
+      aStat.completions = (aStat.completions || 0) + 1;
+      aStat.affinity = (aStat.affinity || 0) + 2.5;
+    } else if (isQuickSkip) {
+      aStat.skips = (aStat.skips || 0) + 1;
+      aStat.affinity = (aStat.affinity || 0) - 1.5;
+    }
+
+    aStat.lastPlayed = Date.now();
+    if (track.art) aStat.art = track.art;
+    artistStats[cleanArtist] = aStat;
+    localStorage.setItem(ARTIST_STATS_KEY, JSON.stringify(artistStats));
+
+    return getUserTasteProfile();
+  } catch (err) {
+    console.error('Error in recordPlaybackFeedback:', err);
+    return getUserTasteProfile();
+  }
+};
+
+export const clearListeningHistory = () => {
+  try {
+    localStorage.removeItem(RECENT_KEY);
+    localStorage.removeItem(ARTIST_STATS_KEY);
+    localStorage.removeItem(TASTE_PROFILE_KEY);
+  } catch {
+    // ignore
+  }
+};
+
+const FAVORITES_KEY = 'sonicview_favorites';
+
+export const getFavorites = () => {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+};
+
+export const isFavorite = (trackId) => {
+  if (!trackId) return false;
+  const favs = getFavorites();
+  return favs.some(t => t.id === trackId);
+};
+
+export const addFavorite = (track) => {
+  if (!track || !track.id) return getFavorites();
+  try {
+    const favs = getFavorites();
+    if (!favs.some(t => t.id === track.id)) {
+      const item = {
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        art: track.art,
+        duration: track.duration || '3:30',
+        addedAt: Date.now()
+      };
+      favs.unshift(item);
+      localStorage.setItem(FAVORITES_KEY, JSON.stringify(favs));
+    }
+    return favs;
+  } catch {
+    return getFavorites();
+  }
+};
+
+export const removeFavorite = (trackId) => {
+  if (!trackId) return getFavorites();
+  try {
+    let favs = getFavorites();
+    favs = favs.filter(t => t.id !== trackId);
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favs));
+    return favs;
+  } catch {
+    return getFavorites();
+  }
+};
+
+export const toggleFavorite = (track) => {
+  if (!track || !track.id) return false;
+  if (isFavorite(track.id)) {
+    removeFavorite(track.id);
+    return false;
+  } else {
+    addFavorite(track);
+    return true;
+  }
+};
+
+// ========================================================
+// LOCAL DEVICE AUDIO FILES (MP3, FLAC, WAV, M4A)
+// ========================================================
+
+export const saveLocalFileTrack = async (file) => {
+  if (!file) return null;
+  const db = await initDB();
+
+  // Parse filename e.g. "Artist - Title.mp3" or "Title.mp3"
+  const rawName = file.name.replace(/\.[^/.]+$/, '');
+  let title = rawName;
+  let artist = 'Local Storage';
+  if (rawName.includes(' - ')) {
+    const parts = rawName.split(' - ');
+    artist = parts[0].trim();
+    title = parts.slice(1).join(' - ').trim();
+  }
+
+  const id = `local_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const item = {
+    id,
+    title,
+    artist,
+    duration: 'Local',
+    fileBlob: file,
+    isLocal: true,
+    addedAt: Date.now(),
+    size: file.size,
+    type: file.type
+  };
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(LOCAL_STORE, 'readwrite');
+    const store = tx.objectStore(LOCAL_STORE);
+    const req = store.put(item);
+    req.onsuccess = () => resolve(item);
+    req.onerror = () => reject(req.error);
+  });
+};
+
+export const getAllLocalTracks = async () => {
+  try {
+    const db = await initDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(LOCAL_STORE, 'readonly');
+      const store = tx.objectStore(LOCAL_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+};
+
+export const deleteLocalTrack = async (id) => {
+  try {
+    const db = await initDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(LOCAL_STORE, 'readwrite');
+      const store = tx.objectStore(LOCAL_STORE);
+      const req = store.delete(id);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return false;
+  }
+};
+
+const PLAYLISTS_KEY = 'sonicview_user_playlists';
+
+export const getUserPlaylists = () => {
+  try {
+    const raw = localStorage.getItem(PLAYLISTS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+};
+
+export const saveUserPlaylist = (playlist) => {
+  if (!playlist || !playlist.title) return getUserPlaylists();
+  try {
+    const lists = getUserPlaylists();
+    const existingIndex = lists.findIndex(p => p.id === playlist.id);
+    const item = {
+      id: playlist.id || `pl_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      title: playlist.title,
+      description: playlist.description || '',
+      art: playlist.art || (playlist.tracks?.[0]?.art || ''),
+      author: playlist.author || 'User',
+      tracks: playlist.tracks || [],
+      trackCount: (playlist.tracks || []).length,
+      createdAt: playlist.createdAt || Date.now(),
+      updatedAt: Date.now()
+    };
+    if (existingIndex !== -1) {
+      lists[existingIndex] = item;
+    } else {
+      lists.unshift(item);
+    }
+    localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(lists));
+    return lists;
+  } catch (err) {
+    console.error('Failed to save playlist', err);
+    return getUserPlaylists();
+  }
+};
+
+export const deleteUserPlaylist = (playlistId) => {
+  try {
+    let lists = getUserPlaylists();
+    lists = lists.filter(p => p.id !== playlistId);
+    localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(lists));
+    return lists;
+  } catch {
+    return getUserPlaylists();
+  }
+};
+
+export const addMultipleFavorites = (tracks) => {
+  if (!Array.isArray(tracks) || tracks.length === 0) return getFavorites();
+  try {
+    const favs = getFavorites();
+    const existingIds = new Set(favs.map(t => t.id));
+    for (const track of tracks) {
+      if (track && track.id && !existingIds.has(track.id)) {
+        existingIds.add(track.id);
+        favs.unshift({
+          id: track.id,
+          title: track.title,
+          artist: track.artist,
+          art: track.art,
+          duration: track.duration || '3:30',
+          addedAt: Date.now()
+        });
+      }
+    }
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favs));
+    return favs;
+  } catch {
+    return getFavorites();
+  }
+};
+
+export const syncPlaylistWithTasteProfile = (tracks) => {
+  if (!Array.isArray(tracks) || tracks.length === 0) return getUserTasteProfile();
+  try {
+    const artistStats = getArtistStats();
+    for (const t of tracks) {
+      if (!t.artist) continue;
+      const cleanArtist = t.artist.split(/[,&/]/)[0].trim();
+      if (!artistStats[cleanArtist]) {
+        artistStats[cleanArtist] = {
+          count: 0,
+          art: t.art,
+          lastPlayed: Date.now(),
+          completions: 0,
+          skips: 0,
+          affinity: 0
+        };
+      }
+      // Give imported tracks positive artist affinity (+1.5 per song in playlist)
+      artistStats[cleanArtist].count += 1;
+      artistStats[cleanArtist].affinity = (artistStats[cleanArtist].affinity || 0) + 1.5;
+      if (t.art && !artistStats[cleanArtist].art) {
+        artistStats[cleanArtist].art = t.art;
+      }
+    }
+    localStorage.setItem(ARTIST_STATS_KEY, JSON.stringify(artistStats));
+
+    // Recompute taste profile
+    const topArtists = Object.entries(artistStats)
+      .map(([name, data]) => ({
+        name,
+        count: data.count,
+        art: data.art,
+        lastPlayed: data.lastPlayed,
+        affinity: data.affinity ?? data.count
+      }))
+      .sort((a, b) => (b.affinity ?? b.count) - (a.affinity ?? a.count));
+
+    const recents = getRecentHistory();
+    const tasteProfile = {
+      topArtists,
+      topTracks: recents,
+      mostRecentSeed: tracks[0] || null,
+      hasHistory: true,
+      totalPlays: recents.reduce((sum, t) => sum + (t.playCount || 1), 0) + tracks.length
+    };
+    localStorage.setItem(TASTE_PROFILE_KEY, JSON.stringify(tasteProfile));
+    
+    // Invalidate sonicview recommendation cache so it regenerates freshly with new tastes
+    localStorage.removeItem('sonicview_cached_feed_v5');
+    
+    return tasteProfile;
+  } catch (err) {
+    console.error('Failed to sync playlist with taste profile', err);
+    return getUserTasteProfile();
+  }
+};
+
+
+
+

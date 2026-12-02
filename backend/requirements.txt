@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+yt-dlp
+groq
+python-dotenv
+pydantic
+requests
+httpx
+syncedlyrics
+ytmusicapi
+imageio-ffmpeg
+pycryptodome

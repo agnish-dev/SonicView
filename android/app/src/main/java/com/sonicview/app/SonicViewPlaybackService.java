@@ -1,0 +1,1681 @@
+package com.sonicview.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Binder;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.text.Html;
+import android.util.Base64;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.OptIn;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.C;
+import androidx.media3.common.ForwardingPlayer;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
+import androidx.media3.datasource.cache.SimpleCache;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.session.MediaSession;
+import androidx.media3.session.MediaStyleNotificationHelper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.localization.Localization;
+import org.schabi.newpipe.extractor.stream.AudioStream;
+import org.schabi.newpipe.extractor.stream.StreamInfo;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
+
+import okhttp3.OkHttpClient;
+
+@OptIn(markerClass = UnstableApi.class)
+public class SonicViewPlaybackService extends Service {
+    private static final String CHANNEL_ID = "sonicview_playback_channel_v3";
+    private static final int NOTIFICATION_ID = 1001;
+    private static final String CHROME_MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+    private static final String NEWPIPE_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
+    private static final String ANDROID_VR_UA =
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+    private static final String ANDROID_STD_UA =
+        "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
+    private static final String IOS_UA =
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+    private static SonicViewPlaybackService instance;
+    private static SimpleCache downloadCache;
+    private static volatile boolean newPipeInitialized = false;
+
+    public static SonicViewPlaybackService getInstance() {
+        return instance;
+    }
+
+    public static final class QueueTrack {
+        public final String id;
+        public final String quality;
+        public final String title;
+        public final String artist;
+        public final String art;
+
+        public QueueTrack(String id, String quality, String title, String artist, String art) {
+            this.id = id != null ? id : "";
+            this.quality = (quality != null && !quality.isEmpty()) ? quality : "high";
+            this.title = title != null ? title : "SonicView";
+            this.artist = artist != null ? artist : "";
+            this.art = art != null ? art : "";
+        }
+    }
+
+    private static final class ResolvedStream {
+        public final String url;
+        public final String userAgent;
+        public final String source;
+
+        public ResolvedStream(String url, String userAgent, String source) {
+            this.url = url;
+            this.userAgent = (userAgent != null && !userAgent.isEmpty()) ? userAgent : CHROME_MOBILE_UA;
+            this.source = source;
+        }
+    }
+
+    public class LocalBinder extends Binder {
+        public SonicViewPlaybackService getService() {
+            return SonicViewPlaybackService.this;
+        }
+    }
+
+    private final IBinder localBinder = new LocalBinder();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService resolverExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicLong playSeq = new AtomicLong(0);
+
+    private final CopyOnWriteArrayList<QueueTrack> nativeQueue = new CopyOnWriteArrayList<>();
+    private volatile int currentQueueIndex = -1;
+
+    private ExoPlayer player;
+    private MediaSession mediaSession;
+    private OkHttpClient streamHttpClient;
+    private volatile String activeStreamUserAgent = CHROME_MOBILE_UA;
+
+    private volatile String currentTitle = "SonicView";
+    private volatile String currentArtist = "Ready to play";
+    private volatile String currentArtUri = "";
+    private volatile String currentVideoId = "";
+    private volatile String currentQuality = "high";
+
+    private String nextVideoId = "";
+    private String nextQuality = "high";
+    private String nextTitle = "";
+    private String nextArtist = "";
+    private String nextArtUri = "";
+
+    private volatile String cachedVisitorData = "";
+    private volatile long cachedVisitorDataTs = 0;
+    private volatile String lastEngineSource = "idle";
+    private volatile String lastError = "";
+    private volatile String lastPlaybackStateName = "IDLE";
+
+    private volatile long cachedPositionMs = 0;
+    private volatile long cachedDurationMs = 0;
+    private volatile boolean cachedIsPlaying = false;
+    private volatile boolean cachedIsBuffering = false;
+    private volatile boolean userPausedOrStopped = true;
+    private boolean isInForeground = false;
+
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+
+    private android.media.audiofx.Equalizer nativeEqualizer;
+    private android.media.audiofx.BassBoost nativeBassBoost;
+    private android.media.audiofx.Virtualizer nativeVirtualizer;
+
+    private final Runnable stateSyncRunnable = new Runnable() {
+        @Override
+        public void run() {
+            syncPlayerStateOnMainThread();
+            if (cachedIsPlaying || cachedIsBuffering || !userPausedOrStopped) {
+                mainHandler.postDelayed(this, 300);
+            }
+        }
+    };
+
+    private void syncPlayerStateOnMainThread() {
+        if (player == null) {
+            cachedPositionMs = 0;
+            cachedDurationMs = 0;
+            cachedIsPlaying = false;
+            cachedIsBuffering = false;
+            return;
+        }
+        try {
+            long pos = player.getCurrentPosition();
+            long dur = player.getDuration();
+            cachedPositionMs = pos >= 0 ? pos : 0;
+            cachedDurationMs = dur > 0 ? dur : 0;
+            cachedIsPlaying = player.isPlaying();
+            cachedIsBuffering = player.getPlaybackState() == Player.STATE_BUFFERING;
+        } catch (Exception ignored) {}
+    }
+
+    private void startStateSyncLoop() {
+        mainHandler.removeCallbacks(stateSyncRunnable);
+        mainHandler.post(stateSyncRunnable);
+    }
+
+    public void setupAudioEffects(int audioSessionId) {
+        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return;
+        try {
+            if (nativeEqualizer == null) {
+                nativeEqualizer = new android.media.audiofx.Equalizer(0, audioSessionId);
+                nativeEqualizer.setEnabled(true);
+            }
+            if (nativeBassBoost == null) {
+                nativeBassBoost = new android.media.audiofx.BassBoost(0, audioSessionId);
+                nativeBassBoost.setEnabled(true);
+            }
+            if (nativeVirtualizer == null) {
+                nativeVirtualizer = new android.media.audiofx.Virtualizer(0, audioSessionId);
+                nativeVirtualizer.setEnabled(true);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public void applyEqualizerConfig(String configJson) {
+        try {
+            JSONObject obj = new JSONObject(configJson);
+            boolean enabled = obj.optBoolean("enabled", true);
+            if (nativeEqualizer != null) {
+                nativeEqualizer.setEnabled(enabled);
+                JSONArray gains = obj.optJSONArray("gains");
+                if (gains != null) {
+                    short numBands = nativeEqualizer.getNumberOfBands();
+                    short minLevel = nativeEqualizer.getBandLevelRange()[0];
+                    short maxLevel = nativeEqualizer.getBandLevelRange()[1];
+                    for (short i = 0; i < numBands && i < gains.length(); i++) {
+                        int gainDb = gains.optInt(i, 0);
+                        short mB = (short) Math.max(minLevel, Math.min(maxLevel, gainDb * 100));
+                        nativeEqualizer.setBandLevel(i, mB);
+                    }
+                }
+            }
+            if (nativeBassBoost != null) {
+                nativeBassBoost.setEnabled(enabled);
+                int boost = obj.optInt("bassBoost", 0);
+                nativeBassBoost.setStrength((short) (boost * 10));
+            }
+            if (nativeVirtualizer != null) {
+                nativeVirtualizer.setEnabled(enabled);
+                int virt = obj.optInt("virtualizer", 0);
+                nativeVirtualizer.setStrength((short) (virt * 10));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instance = this;
+
+        createNotificationChannel();
+        initWakeAndWifiLocks();
+
+        streamHttpClient = new OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor(chain -> {
+                okhttp3.Request req = chain.request();
+                okhttp3.Request.Builder rb = req.newBuilder();
+                rb.header("User-Agent", activeStreamUserAgent);
+                return chain.proceed(rb.build());
+            })
+            .build();
+
+        OkHttpDataSource.Factory httpDataSourceFactory = new OkHttpDataSource.Factory(streamHttpClient);
+        DefaultDataSource.Factory upstreamFactory = new DefaultDataSource.Factory(this, httpDataSourceFactory);
+        DataSource.Factory mediaDataSourceFactory = upstreamFactory;
+
+        try {
+            synchronized (SonicViewPlaybackService.class) {
+                if (downloadCache == null) {
+                    File cacheDir = new File(getCacheDir(), "sonicview_audio_cache");
+                    LeastRecentlyUsedCacheEvictor evictor = new LeastRecentlyUsedCacheEvictor(250 * 1024 * 1024L);
+                    downloadCache = new SimpleCache(cacheDir, evictor);
+                }
+            }
+            if (downloadCache != null) {
+                mediaDataSourceFactory = new CacheDataSource.Factory()
+                    .setCache(downloadCache)
+                    .setUpstreamDataSourceFactory(upstreamFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+            }
+        } catch (Throwable ignored) {
+            mediaDataSourceFactory = upstreamFactory;
+        }
+
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+            .setBufferDurationsMs(5_000, 60_000, 500, 1_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build();
+
+        AudioAttributes audioAttributes = new AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setUsage(C.USAGE_MEDIA)
+            .build();
+
+        player = new ExoPlayer.Builder(this)
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(mediaDataSourceFactory))
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build();
+
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onIsPlayingChanged(boolean isPlaying) {
+                syncPlayerStateOnMainThread();
+                if (isPlaying) {
+                    userPausedOrStopped = false;
+                    startStateSyncLoop();
+                    updateForegroundNotification(true);
+                    notifyWebview("play");
+                } else {
+                    if (userPausedOrStopped) {
+                        mainHandler.removeCallbacks(stateSyncRunnable);
+                        updateForegroundNotification(false);
+                        notifyWebview("pause");
+                    } else {
+                        if (isInForeground) {
+                            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                            if (nm != null) {
+                                nm.notify(NOTIFICATION_ID, buildPlaybackNotification(true));
+                            }
+                        }
+                    }
+                }
+            }
+
+            @Override
+            public void onPlaybackStateChanged(int playbackState) {
+                syncPlayerStateOnMainThread();
+                if (playbackState == Player.STATE_IDLE) lastPlaybackStateName = "IDLE";
+                else if (playbackState == Player.STATE_BUFFERING) lastPlaybackStateName = "BUFFERING";
+                else if (playbackState == Player.STATE_READY) lastPlaybackStateName = "READY";
+                else if (playbackState == Player.STATE_ENDED) lastPlaybackStateName = "ENDED";
+
+                if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) {
+                    if (!userPausedOrStopped) {
+                        startStateSyncLoop();
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
+                    mainHandler.removeCallbacks(stateSyncRunnable);
+                    if (!userPausedOrStopped && playNextFromNativeQueue(false)) {
+                        return;
+                    }
+                    if (!userPausedOrStopped && nextVideoId != null && !nextVideoId.isEmpty()) {
+                        String vid = nextVideoId;
+                        String qual = nextQuality;
+                        String ttl = nextTitle;
+                        String art = nextArtist;
+                        String img = nextArtUri;
+                        nextVideoId = "";
+                        notifyWebview("auto_next:" + vid);
+                        resolveAndPlayVideo(vid, qual, ttl, art, img);
+                    } else {
+                        notifyWebview("ended");
+                    }
+                }
+            }
+
+            @Override
+            public void onPlaybackSuppressionReasonChanged(int reason) {
+                if (reason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    lastError = "Suppressed(" + reason + ")";
+                }
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                syncPlayerStateOnMainThread();
+                userPausedOrStopped = true;
+                lastError = "ExoPlayer: " + error.getErrorCodeName();
+                mainHandler.removeCallbacks(stateSyncRunnable);
+                updateForegroundNotification(false);
+                notifyWebview("error");
+            }
+        });
+
+        Intent sessionIntent = new Intent(this, MainActivity.class);
+        sessionIntent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        int pFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, sessionIntent, pFlags);
+
+        // Wrap ExoPlayer in a ForwardingPlayer so MediaSession lockscreen/Bluetooth Next & Prev
+        // work natively via our service queue even when MainActivity is destroyed.
+        Player sessionPlayer = new ForwardingPlayer(player) {
+            @Override
+            public Player.Commands getAvailableCommands() {
+                return super.getAvailableCommands().buildUpon()
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .build();
+            }
+
+            @Override
+            public boolean isCommandAvailable(int command) {
+                if (command == Player.COMMAND_SEEK_TO_NEXT
+                    || command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+                    || command == Player.COMMAND_SEEK_TO_PREVIOUS
+                    || command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) {
+                    return true;
+                }
+                return super.isCommandAvailable(command);
+            }
+
+            @Override
+            public boolean hasNextMediaItem() {
+                return hasNextInNativeQueue() || super.hasNextMediaItem();
+            }
+
+            @Override
+            public boolean hasPreviousMediaItem() {
+                return hasPrevInNativeQueue() || getCurrentPosition() > 3000 || super.hasPreviousMediaItem();
+            }
+
+            @Override
+            public void seekToNext() {
+                if (!playNextFromNativeQueue(true)) {
+                    notifyWebview("next");
+                }
+            }
+
+            @Override
+            public void seekToNextMediaItem() {
+                if (!playNextFromNativeQueue(true)) {
+                    notifyWebview("next");
+                }
+            }
+
+            @Override
+            public void seekToPrevious() {
+                if (!playPrevFromNativeQueue()) {
+                    notifyWebview("prev");
+                }
+            }
+
+            @Override
+            public void seekToPreviousMediaItem() {
+                if (!playPrevFromNativeQueue()) {
+                    notifyWebview("prev");
+                }
+            }
+        };
+
+        mediaSession = new MediaSession.Builder(this, sessionPlayer)
+            .setSessionActivity(pendingIntent)
+            .build();
+    }
+
+    @Nullable
+    @Override
+    public IBinder onBind(@Nullable Intent intent) {
+        return localBinder;
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "SonicView Music Player",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                );
+                channel.setDescription("Playback controls and background music streaming");
+                channel.setShowBadge(false);
+                channel.setSound(null, null);
+                channel.enableVibration(false);
+                channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                NotificationManager manager = getSystemService(NotificationManager.class);
+                if (manager != null) {
+                    manager.createNotificationChannel(channel);
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void initWakeAndWifiLocks() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SonicView:PlaybackWakeLock");
+                wakeLock.setReferenceCounted(false);
+            }
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "SonicView:PlaybackWifiLock");
+                wifiLock.setReferenceCounted(false);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void acquireLocks() {
+        try {
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire(180 * 60 * 1000L);
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseLocks() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private Notification buildPlaybackNotification(boolean isPlaying) {
+        Intent sessionIntent = new Intent(this, MainActivity.class);
+        sessionIntent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        int pFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, sessionIntent, pFlags);
+
+        Intent playPauseIntent = new Intent(this, SonicViewPlaybackService.class)
+            .setAction(isPlaying ? "ACTION_PAUSE" : "ACTION_PLAY");
+        PendingIntent playPausePending = PendingIntent.getService(this, 2, playPauseIntent, pFlags);
+
+        Intent nextIntent = new Intent(this, SonicViewPlaybackService.class)
+            .setAction("ACTION_NEXT");
+        PendingIntent nextPending = PendingIntent.getService(this, 3, nextIntent, pFlags);
+
+        Intent prevIntent = new Intent(this, SonicViewPlaybackService.class)
+            .setAction("ACTION_PREV");
+        PendingIntent prevPending = PendingIntent.getService(this, 1, prevIntent, pFlags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(currentTitle != null && !currentTitle.isEmpty() ? currentTitle : "SonicView")
+            .setContentText(currentArtist != null && !currentArtist.isEmpty() ? currentArtist : "Ready to play")
+            .setContentIntent(pendingIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(isPlaying)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .addAction(android.R.drawable.ic_media_previous, "Previous", prevPending)
+            .addAction(isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, isPlaying ? "Pause" : "Play", playPausePending)
+            .addAction(android.R.drawable.ic_media_next, "Next", nextPending);
+
+        try {
+            if (mediaSession != null) {
+                builder.setStyle(
+                    new MediaStyleNotificationHelper.MediaStyle(mediaSession)
+                        .setShowActionsInCompactView(0, 1, 2)
+                );
+            }
+        } catch (Throwable t) {
+            lastError = "MediaStyle: " + t.getClass().getSimpleName();
+        }
+        return builder.build();
+    }
+
+    private void promoteToForeground(boolean isPlaying) {
+        try {
+            createNotificationChannel();
+            Notification notification = buildPlaybackNotification(isPlaying);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            isInForeground = true;
+        } catch (Throwable t) {
+            lastError = "FG: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+    }
+
+    public synchronized void updateForegroundNotification(boolean isPlaying) {
+        try {
+            createNotificationChannel();
+            Notification notification = buildPlaybackNotification(isPlaying);
+
+            if (isPlaying) {
+                acquireLocks();
+                promoteToForeground(true);
+            } else {
+                releaseLocks();
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.notify(NOTIFICATION_ID, notification);
+                }
+                if (isInForeground) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        stopForeground(STOP_FOREGROUND_DETACH);
+                    } else {
+                        stopForeground(false);
+                    }
+                    isInForeground = false;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && intent.getAction() != null) {
+            String action = intent.getAction();
+            switch (action) {
+                case "ACTION_PLAY":
+                    resumeAudio();
+                    break;
+                case "ACTION_PAUSE":
+                    pauseAudio();
+                    break;
+                case "ACTION_NEXT":
+                    if (!playNextFromNativeQueue(true)) {
+                        notifyWebview("next");
+                    }
+                    break;
+                case "ACTION_PREV":
+                    if (!playPrevFromNativeQueue()) {
+                        notifyWebview("prev");
+                    }
+                    break;
+            }
+        } else if (!userPausedOrStopped) {
+            promoteToForeground(true);
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        if (!userPausedOrStopped) {
+            return;
+        }
+        releaseLocks();
+        stopSelf();
+    }
+
+    // ========================================================
+    // NATIVE QUEUE MANAGEMENT (SURVIVES APP CLOSE / REOPEN)
+    // ========================================================
+
+    public synchronized void setQueue(String queueJson, int startIndex) {
+        if (queueJson == null || queueJson.isEmpty()) return;
+        try {
+            JSONArray arr = new JSONArray(queueJson);
+            List<QueueTrack> parsed = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                String id = obj.optString("id", "");
+                if (id.isEmpty() || id.startsWith("local_") || id.startsWith("jiosaavn:")) continue;
+                parsed.add(new QueueTrack(
+                    id,
+                    obj.optString("quality", currentQuality),
+                    obj.optString("title", "SonicView"),
+                    obj.optString("artist", ""),
+                    obj.optString("art", "")
+                ));
+            }
+            nativeQueue.clear();
+            nativeQueue.addAll(parsed);
+            if (startIndex >= 0 && startIndex < nativeQueue.size()) {
+                currentQueueIndex = startIndex;
+            } else {
+                syncQueueIndexToVideoId(currentVideoId);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void syncQueueIndexToVideoId(String videoId) {
+        if (videoId == null || videoId.isEmpty() || nativeQueue.isEmpty()) return;
+        for (int i = 0; i < nativeQueue.size(); i++) {
+            if (videoId.equals(nativeQueue.get(i).id)) {
+                currentQueueIndex = i;
+                return;
+            }
+        }
+    }
+
+    private boolean hasNextInNativeQueue() {
+        if (nativeQueue.isEmpty()) return false;
+        int idx = currentQueueIndex;
+        if (idx < 0) {
+            syncQueueIndexToVideoId(currentVideoId);
+            idx = currentQueueIndex;
+        }
+        return idx >= 0 && idx + 1 < nativeQueue.size();
+    }
+
+    private boolean hasPrevInNativeQueue() {
+        if (nativeQueue.isEmpty()) return false;
+        int idx = currentQueueIndex;
+        if (idx < 0) {
+            syncQueueIndexToVideoId(currentVideoId);
+            idx = currentQueueIndex;
+        }
+        return idx > 0;
+    }
+
+    public boolean playNextFromNativeQueue(boolean manualSkip) {
+        if (nativeQueue.isEmpty()) return false;
+        int idx = currentQueueIndex;
+        if (idx < 0) {
+            syncQueueIndexToVideoId(currentVideoId);
+            idx = currentQueueIndex;
+        }
+        int nextIdx = idx + 1;
+        if (nextIdx >= 0 && nextIdx < nativeQueue.size()) {
+            currentQueueIndex = nextIdx;
+            QueueTrack nextTrack = nativeQueue.get(nextIdx);
+            notifyWebview((manualSkip ? "track_changed:" : "auto_next:") + nextTrack.id);
+            resolveAndPlayVideo(nextTrack.id, nextTrack.quality, nextTrack.title, nextTrack.artist, nextTrack.art);
+            return true;
+        }
+        return false;
+    }
+
+    public boolean playPrevFromNativeQueue() {
+        if (player != null && cachedPositionMs > 3000) {
+            seekToAudio(0);
+            return true;
+        }
+        if (nativeQueue.isEmpty()) return false;
+        int idx = currentQueueIndex;
+        if (idx < 0) {
+            syncQueueIndexToVideoId(currentVideoId);
+            idx = currentQueueIndex;
+        }
+        int prevIdx = idx - 1;
+        if (prevIdx >= 0 && prevIdx < nativeQueue.size()) {
+            currentQueueIndex = prevIdx;
+            QueueTrack prevTrack = nativeQueue.get(prevIdx);
+            notifyWebview("track_changed:" + prevTrack.id);
+            resolveAndPlayVideo(prevTrack.id, prevTrack.quality, prevTrack.title, prevTrack.artist, prevTrack.art);
+            return true;
+        }
+        if (player != null) {
+            seekToAudio(0);
+            return true;
+        }
+        return false;
+    }
+
+    public String getActiveStateJson() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("id", currentVideoId != null ? currentVideoId : "");
+            obj.put("title", currentTitle != null ? currentTitle : "");
+            obj.put("artist", currentArtist != null ? currentArtist : "");
+            obj.put("art", currentArtUri != null ? currentArtUri : "");
+            obj.put("isPlaying", cachedIsPlaying);
+            obj.put("isBuffering", cachedIsBuffering);
+            obj.put("activeEngine", !userPausedOrStopped);
+            obj.put("positionMs", cachedPositionMs);
+            obj.put("durationMs", cachedDurationMs);
+            obj.put("queueIndex", currentQueueIndex);
+            obj.put("engineSource", lastEngineSource != null ? lastEngineSource : "idle");
+            return obj.toString();
+        } catch (Throwable e) {
+            return "{}";
+        }
+    }
+
+    // ========================================================
+    // NATIVE ON-DEVICE MULTI-STAGE AUDIO STREAM RESOLVER
+    // ========================================================
+
+    private void ensureNewPipeInitialized() {
+        if (newPipeInitialized) return;
+        synchronized (SonicViewPlaybackService.class) {
+            if (!newPipeInitialized) {
+                NewPipe.init(NewPipeDownloaderImpl.getInstance(), new Localization("IN", "en"));
+                newPipeInitialized = true;
+            }
+        }
+    }
+
+    private String httpPostJson(String urlStr, String bodyJson, String userAgent, String visitorData) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(6000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("User-Agent", userAgent);
+            if (visitorData != null && !visitorData.isEmpty()) {
+                conn.setRequestProperty("X-Goog-Visitor-Id", visitorData);
+            }
+            byte[] out = bodyJson.getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(out);
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            InputStream is = conn.getInputStream();
+            BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line);
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String getVisitorDataNative() {
+        long now = System.currentTimeMillis();
+        if (cachedVisitorData != null && !cachedVisitorData.isEmpty() && (now - cachedVisitorDataTs < 30 * 60 * 1000L)) {
+            return cachedVisitorData;
+        }
+        try {
+            JSONObject client = new JSONObject()
+                .put("clientName", "ANDROID_VR")
+                .put("clientVersion", "1.65.10")
+                .put("hl", "en")
+                .put("gl", "IN");
+            JSONObject ctx = new JSONObject().put("client", client);
+            JSONObject payload = new JSONObject().put("context", ctx);
+            String resp = httpPostJson(
+                "https://youtubei.googleapis.com/youtubei/v1/visitor_id?prettyPrint=false",
+                payload.toString(),
+                ANDROID_VR_UA,
+                null
+            );
+            if (resp != null) {
+                JSONObject json = new JSONObject(resp);
+                JSONObject rc = json.optJSONObject("responseContext");
+                String vd = rc != null ? rc.optString("visitorData", "") : "";
+                if (vd != null && !vd.isEmpty()) {
+                    cachedVisitorData = vd;
+                    cachedVisitorDataTs = now;
+                    return vd;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return cachedVisitorData != null ? cachedVisitorData : "";
+    }
+
+    private String selectBestAudioFromJson(JSONObject streamingData, String quality) {
+        if (streamingData == null) return null;
+        List<JSONObject> audioFormats = new ArrayList<>();
+        String[] keys = {"adaptiveFormats", "formats"};
+        for (String key : keys) {
+            JSONArray arr = streamingData.optJSONArray(key);
+            if (arr == null) continue;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject f = arr.optJSONObject(i);
+                if (f == null) continue;
+                String u = f.optString("url", "");
+                String mime = f.optString("mimeType", "");
+                if (!u.isEmpty() && mime.startsWith("audio/")) {
+                    audioFormats.add(f);
+                }
+            }
+        }
+        if (audioFormats.isEmpty()) return null;
+
+        Collections.sort(audioFormats, (a, b) -> Integer.compare(b.optInt("bitrate", 0), a.optInt("bitrate", 0)));
+
+        if ("low".equals(quality) || "standard".equals(quality)) {
+            for (JSONObject f : audioFormats) {
+                if (f.optInt("bitrate", 0) <= 105000) return f.optString("url", null);
+            }
+            return audioFormats.get(audioFormats.size() - 1).optString("url", null);
+        }
+        if ("normal".equals(quality) || "good".equals(quality)) {
+            for (JSONObject f : audioFormats) {
+                if (f.optInt("bitrate", 0) <= 170000 && f.optString("mimeType", "").contains("audio/mp4")) {
+                    return f.optString("url", null);
+                }
+            }
+            for (JSONObject f : audioFormats) {
+                if (f.optInt("bitrate", 0) <= 170000) return f.optString("url", null);
+            }
+        }
+        for (JSONObject f : audioFormats) {
+            if (f.optString("mimeType", "").contains("audio/mp4")) {
+                return f.optString("url", null);
+            }
+        }
+        return audioFormats.get(0).optString("url", null);
+    }
+
+    private String httpGetText(String urlStr, String userAgent) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(5500);
+            conn.setRequestProperty("User-Agent", userAgent);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            InputStream is = conn.getInputStream();
+            BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line);
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private boolean probeStreamPlayable(String urlStr, String userAgent, boolean deepProbe) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(3500);
+            conn.setReadTimeout(4500);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", userAgent);
+            conn.setRequestProperty("Range", deepProbe ? "bytes=1048576-1049599" : "bytes=0-2047");
+            int code = conn.getResponseCode();
+            return code == 200 || code == 206;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private List<String> cleanMatchTokens(String raw) {
+        if (raw == null) return Collections.emptyList();
+        String txt = Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString().toLowerCase(Locale.ROOT);
+        txt = txt.replaceAll("\\(.*?\\)|\\[.*?\\]", " ");
+        txt = txt.replaceAll("\\b(feat|ft|featuring)\\b.*", " ");
+        txt = txt.replaceAll("\\b(official|video|audio|lyrical|lyrics|full|song|music|hd|4k|uhd|visualizer)\\b", " ");
+        txt = txt.replaceAll("[^a-z0-9\\s]", " ").trim();
+        if (txt.isEmpty()) return Collections.emptyList();
+        String[] parts = txt.split("\\s+");
+        List<String> out = new ArrayList<>();
+        for (String p : parts) {
+            if (!p.isEmpty()) out.add(p);
+        }
+        return out;
+    }
+
+    private String extractCoreTitle(String raw) {
+        if (raw == null) return "";
+        String decoded = Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString();
+        // Strip everything after pipe / em-dash / double-slash / " - " separators commonly used on YouTube
+        String[] split = decoded.split("\\s*[|\\u2014\\u2013]|\\s+-\\s+|\\s*//\\s*");
+        String core = (split.length > 0 && !split[0].trim().isEmpty()) ? split[0].trim() : decoded.trim();
+        List<String> tokens = cleanMatchTokens(core);
+        if (tokens.isEmpty()) {
+            tokens = cleanMatchTokens(decoded);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < tokens.size(); i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(tokens.get(i));
+        }
+        return sb.toString();
+    }
+
+    private String decryptJioSaavnUrl(String encryptedBase64, String quality) {
+        if (encryptedBase64 == null || encryptedBase64.trim().isEmpty()) return null;
+        try {
+            SecretKeySpec keySpec = new SecretKeySpec("38346591".getBytes(StandardCharsets.UTF_8), "DES");
+            Cipher cipher = Cipher.getInstance("DES/ECB/PKCS5Padding");
+            cipher.init(Cipher.DECRYPT_MODE, keySpec);
+            byte[] decoded = Base64.decode(encryptedBase64.trim(), Base64.DEFAULT);
+            byte[] decrypted = cipher.doFinal(decoded);
+            String url = new String(decrypted, StandardCharsets.UTF_8).trim();
+            if ("low".equals(quality) || "standard".equals(quality)) {
+                return url.replace("_320.mp4", "_96.mp4").replace("_160.mp4", "_96.mp4");
+            }
+            if ("normal".equals(quality) || "good".equals(quality)) {
+                return url.replace("_96.mp4", "_160.mp4").replace("_320.mp4", "_160.mp4");
+            }
+            return url.replace("_96.mp4", "_320.mp4").replace("_160.mp4", "_320.mp4");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private String resolveJioSaavnStreamNative(String title, String artist, String quality) {
+        String coreTitle = extractCoreTitle(title);
+        List<String> qt = cleanMatchTokens(coreTitle);
+        if (qt.isEmpty()) qt = cleanMatchTokens(title);
+        if (qt.isEmpty()) return null;
+
+        List<String> fullTitleTokens = cleanMatchTokens(title);
+        List<String> at = cleanMatchTokens(artist);
+        String rawTitleLower = title != null ? title.toLowerCase(Locale.ROOT) : "";
+        String[] bannedWords = {"remix", "lofi", "slowed", "reverb", "cover", "karaoke", "mashup", "dj", "8d", "instrumental"};
+
+        StringBuilder qTitle = new StringBuilder();
+        for (int i = 0; i < qt.size(); i++) {
+            if (i > 0) qTitle.append(' ');
+            qTitle.append(qt.get(i));
+        }
+
+        String firstArtist = "";
+        for (String a : at) {
+            if (a.length() >= 3
+                && !"unknown".equals(a)
+                && !"artist".equals(a)
+                && !"coke".equals(a)
+                && !"studio".equals(a)
+                && !"topic".equals(a)
+                && !"official".equals(a)) {
+                firstArtist = a;
+                break;
+            }
+        }
+
+        List<String> queries = new ArrayList<>();
+        if (!firstArtist.isEmpty()) {
+            queries.add(qTitle + " " + firstArtist);
+        }
+        queries.add(qTitle.toString());
+
+        for (String q : queries) {
+            try {
+                String apiUrl = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=8&p=1&q="
+                    + URLEncoder.encode(q, "UTF-8");
+                String resp = httpGetText(apiUrl, CHROME_MOBILE_UA);
+                if (resp == null || resp.isEmpty()) continue;
+                JSONObject json = new JSONObject(resp);
+                JSONArray results = json.optJSONArray("results");
+                if (results == null) continue;
+
+                String bestUrl = null;
+                double bestScore = -1;
+                for (int i = 0; i < results.length(); i++) {
+                    JSONObject item = results.optJSONObject(i);
+                    if (item == null) continue;
+                    JSONObject more = item.optJSONObject("more_info");
+                    String enc = more != null ? more.optString("encrypted_media_url", "") : "";
+                    if (enc.isEmpty()) continue;
+
+                    String candRaw = Html.fromHtml(item.optString("title", ""), Html.FROM_HTML_MODE_LEGACY)
+                        .toString().toLowerCase(Locale.ROOT);
+                    boolean skipBanned = false;
+                    for (String b : bannedWords) {
+                        if (candRaw.contains(b) && !rawTitleLower.contains(b)) {
+                            skipBanned = true;
+                            break;
+                        }
+                    }
+                    if (skipBanned) continue;
+
+                    List<String> ct = cleanMatchTokens(candRaw);
+                    if (ct.isEmpty()) continue;
+                    int hits = 0;
+                    for (String w : qt) {
+                        if (ct.contains(w)) hits++;
+                    }
+                    double ov = (double) hits / qt.size();
+                    if (ov < 0.70) continue;
+
+                    int revHits = 0;
+                    for (String w : ct) {
+                        if (qt.contains(w)) revHits++;
+                    }
+                    double ovRev = (double) revHits / ct.size();
+
+                    String sub = Html.fromHtml(item.optString("subtitle", ""), Html.FROM_HTML_MODE_LEGACY)
+                        .toString().toLowerCase(Locale.ROOT);
+                    int artHits = 0;
+                    for (String a : at) {
+                        if (a.length() >= 3 && !"unknown".equals(a) && !"artist".equals(a) && sub.contains(a)) {
+                            artHits++;
+                        }
+                    }
+                    // Also check artist credits embedded in YouTube title (e.g. "Jhol | Coke Studio | Maanu x Annural Khalid")
+                    int titleArtistHits = 0;
+                    for (String tTok : fullTitleTokens) {
+                        if (tTok.length() >= 4 && !qt.contains(tTok) && sub.contains(tTok)) {
+                            titleArtistHits++;
+                        }
+                    }
+
+                    boolean exactTitle = (ov >= 0.90 && ovRev >= 0.85);
+                    if (!firstArtist.isEmpty() && artHits == 0 && titleArtistHits == 0 && !exactTitle) {
+                        continue;
+                    }
+
+                    double sc = ov * 100.0 + ovRev * 35.0 + artHits * 45.0 + titleArtistHits * 35.0;
+                    if (sc > bestScore) {
+                        String dec = decryptJioSaavnUrl(enc, quality);
+                        if (dec != null && !dec.isEmpty()) {
+                            bestScore = sc;
+                            bestUrl = dec;
+                        }
+                    }
+                }
+                if (bestUrl != null) return bestUrl;
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private ResolvedStream resolveNewPipeStreamNative(String videoId, String quality) {
+        try {
+            ensureNewPipeInitialized();
+            String watchUrl = "https://www.youtube.com/watch?v=" + videoId;
+            StreamInfo streamInfo = StreamInfo.getInfo(watchUrl);
+            if (streamInfo == null) return null;
+
+            List<AudioStream> streams = streamInfo.getAudioStreams();
+            if (streams == null || streams.isEmpty()) return null;
+
+            List<AudioStream> usable = new ArrayList<>();
+            for (AudioStream s : streams) {
+                if (s != null && s.getContent() != null && !s.getContent().isEmpty()) {
+                    usable.add(s);
+                }
+            }
+            if (usable.isEmpty()) return null;
+
+            Collections.sort(usable, (a, b) -> Integer.compare(b.getAverageBitrate(), a.getAverageBitrate()));
+
+            AudioStream chosen = null;
+            if ("low".equals(quality) || "standard".equals(quality)) {
+                for (AudioStream s : usable) {
+                    if (s.getAverageBitrate() > 0 && s.getAverageBitrate() <= 105) {
+                        chosen = s;
+                        break;
+                    }
+                }
+                if (chosen == null) chosen = usable.get(usable.size() - 1);
+            } else if ("normal".equals(quality) || "good".equals(quality)) {
+                for (AudioStream s : usable) {
+                    String fmt = s.getFormat() != null ? s.getFormat().getName().toLowerCase(Locale.ROOT) : "";
+                    if (s.getAverageBitrate() <= 170 && (fmt.contains("m4a") || fmt.contains("mp4"))) {
+                        chosen = s;
+                        break;
+                    }
+                }
+                if (chosen == null) {
+                    for (AudioStream s : usable) {
+                        if (s.getAverageBitrate() <= 170) {
+                            chosen = s;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (chosen == null) {
+                for (AudioStream s : usable) {
+                    String fmt = s.getFormat() != null ? s.getFormat().getName().toLowerCase(Locale.ROOT) : "";
+                    if (fmt.contains("m4a") || fmt.contains("mp4")) {
+                        chosen = s;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) {
+                chosen = usable.get(0);
+            }
+
+            String url = chosen.getContent();
+            if (url != null && !url.isEmpty()) {
+                if (probeStreamPlayable(url, NEWPIPE_UA, false)) {
+                    return new ResolvedStream(url, NEWPIPE_UA, "ExoPlayer(NewPipe)");
+                }
+                if (probeStreamPlayable(url, CHROME_MOBILE_UA, false)) {
+                    return new ResolvedStream(url, CHROME_MOBILE_UA, "ExoPlayer(NewPipe)");
+                }
+                if (probeStreamPlayable(url, ANDROID_STD_UA, false)) {
+                    return new ResolvedStream(url, ANDROID_STD_UA, "ExoPlayer(NewPipe)");
+                }
+            }
+        } catch (Throwable t) {
+            lastError = "NewPipe: " + t.getClass().getSimpleName();
+        }
+        return null;
+    }
+
+    private ResolvedStream resolveInnerTubeStreamNative(String videoId, String quality) {
+        String vd = getVisitorDataNative();
+        try {
+            // 1. ANDROID_VR
+            JSONObject vrClient = new JSONObject()
+                .put("clientName", "ANDROID_VR")
+                .put("clientVersion", "1.65.10")
+                .put("deviceMake", "Oculus")
+                .put("deviceModel", "Quest 3")
+                .put("osName", "Android")
+                .put("osVersion", "12L")
+                .put("androidSdkVersion", 32)
+                .put("hl", "en")
+                .put("gl", "IN");
+            if (!vd.isEmpty()) vrClient.put("visitorData", vd);
+
+            JSONObject vrBody = new JSONObject()
+                .put("context", new JSONObject().put("client", vrClient))
+                .put("videoId", videoId);
+
+            String resp = httpPostJson(
+                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+                vrBody.toString(),
+                ANDROID_VR_UA,
+                vd
+            );
+            if (resp != null) {
+                JSONObject json = new JSONObject(resp);
+                JSONObject ps = json.optJSONObject("playabilityStatus");
+                if (ps != null && "OK".equals(ps.optString("status"))) {
+                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality);
+                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, ANDROID_VR_UA, false)) {
+                        return new ResolvedStream(direct, ANDROID_VR_UA, "ExoPlayer(YT-VR)");
+                    }
+                }
+            }
+
+            // 2. ANDROID
+            JSONObject andClient = new JSONObject()
+                .put("clientName", "ANDROID")
+                .put("clientVersion", "20.10.38")
+                .put("androidSdkVersion", 30)
+                .put("hl", "en")
+                .put("gl", "IN");
+            if (!vd.isEmpty()) andClient.put("visitorData", vd);
+
+            JSONObject andBody = new JSONObject()
+                .put("context", new JSONObject().put("client", andClient))
+                .put("videoId", videoId);
+
+            String resp2 = httpPostJson(
+                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+                andBody.toString(),
+                ANDROID_STD_UA,
+                vd
+            );
+            if (resp2 != null) {
+                JSONObject json = new JSONObject(resp2);
+                JSONObject ps = json.optJSONObject("playabilityStatus");
+                if (ps != null && "OK".equals(ps.optString("status"))) {
+                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality);
+                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, ANDROID_STD_UA, false)) {
+                        return new ResolvedStream(direct, ANDROID_STD_UA, "ExoPlayer(YT-AND)");
+                    }
+                }
+            }
+
+            // 3. IOS
+            JSONObject iosClient = new JSONObject()
+                .put("clientName", "IOS")
+                .put("clientVersion", "20.10.4")
+                .put("deviceMake", "Apple")
+                .put("deviceModel", "iPhone16,2")
+                .put("osName", "iPhone")
+                .put("osVersion", "18.3.2.22D82")
+                .put("hl", "en")
+                .put("gl", "IN");
+            if (!vd.isEmpty()) iosClient.put("visitorData", vd);
+
+            JSONObject iosBody = new JSONObject()
+                .put("context", new JSONObject().put("client", iosClient))
+                .put("videoId", videoId);
+
+            String resp3 = httpPostJson(
+                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+                iosBody.toString(),
+                IOS_UA,
+                vd
+            );
+            if (resp3 != null) {
+                JSONObject json = new JSONObject(resp3);
+                JSONObject ps = json.optJSONObject("playabilityStatus");
+                if (ps != null && "OK".equals(ps.optString("status"))) {
+                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality);
+                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, IOS_UA, false)) {
+                        return new ResolvedStream(direct, IOS_UA, "ExoPlayer(YT-IOS)");
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private ResolvedStream resolvePipedInvidiousNative(String videoId) {
+        String[] endpoints = {
+            "https://pipedapi.kavin.rocks/streams/" + videoId,
+            "https://api.piped.privacydev.net/streams/" + videoId,
+            "https://invidious.nerdvpn.de/api/v1/videos/" + videoId,
+            "https://inv.nadeko.net/api/v1/videos/" + videoId
+        };
+        for (String ep : endpoints) {
+            try {
+                String resp = httpGetText(ep, CHROME_MOBILE_UA);
+                if (resp == null || resp.isEmpty()) continue;
+                JSONObject data = new JSONObject(resp);
+                JSONArray audioStreams = data.optJSONArray("audioStreams");
+                if (audioStreams != null && audioStreams.length() > 0) {
+                    String best = null;
+                    int bestBr = -1;
+                    for (int i = 0; i < audioStreams.length(); i++) {
+                        JSONObject s = audioStreams.optJSONObject(i);
+                        if (s == null) continue;
+                        String u = s.optString("url", "");
+                        int br = s.optInt("bitrate", 0);
+                        if (!u.isEmpty() && br > bestBr) {
+                            bestBr = br;
+                            best = u;
+                        }
+                    }
+                    if (best != null && probeStreamPlayable(best, CHROME_MOBILE_UA, false)) {
+                        return new ResolvedStream(best, CHROME_MOBILE_UA, "ExoPlayer(Piped)");
+                    }
+                }
+                JSONArray adaptive = data.optJSONArray("adaptiveFormats");
+                if (adaptive != null && adaptive.length() > 0) {
+                    String best = null;
+                    int bestBr = -1;
+                    for (int i = 0; i < adaptive.length(); i++) {
+                        JSONObject s = adaptive.optJSONObject(i);
+                        if (s == null) continue;
+                        String type = s.optString("type", "");
+                        String u = s.optString("url", "");
+                        int br = 0;
+                        try {
+                            br = Integer.parseInt(s.optString("bitrate", "0"));
+                        } catch (Exception ignored) {}
+                        if (type.startsWith("audio/") && !u.isEmpty() && br > bestBr) {
+                            bestBr = br;
+                            best = u;
+                        }
+                    }
+                    if (best != null && probeStreamPlayable(best, CHROME_MOBILE_UA, false)) {
+                        return new ResolvedStream(best, CHROME_MOBILE_UA, "ExoPlayer(Invidious)");
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private ResolvedStream resolveStreamNative(String videoId, String quality, String title, String artist) {
+        if (videoId == null || videoId.isEmpty() || videoId.startsWith("local_") || videoId.startsWith("jiosaavn:")) {
+            return null;
+        }
+        // 1. Primary Direct Full-Song CDN (JioSaavn AAC 320k, zero PoToken / zero 403 cutoff)
+        String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
+        if (cdnUrl != null && !cdnUrl.isEmpty()) {
+            return new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
+        }
+
+        // 2. SonicView-grade On-Device Extractor (NewPipeExtractor: signature/n-param deciphering)
+        ResolvedStream np = resolveNewPipeStreamNative(videoId, quality);
+        if (np != null) {
+            return np;
+        }
+
+        // 3. Direct YouTube InnerTube (ANDROID_VR / ANDROID / IOS with matching User-Agent)
+        ResolvedStream it = resolveInnerTubeStreamNative(videoId, quality);
+        if (it != null) {
+            return it;
+        }
+
+        // 4. Decentralized Piped / Invidious fallback
+        return resolvePipedInvidiousNative(videoId);
+    }
+
+    public void resolveAndPlayVideo(String videoId, String quality, String title, String artist, String artUri) {
+        final long mySeq = playSeq.incrementAndGet();
+        mainHandler.post(() -> {
+            this.currentVideoId = videoId != null ? videoId : "";
+            this.currentQuality = (quality != null && !quality.isEmpty()) ? quality : "high";
+            this.currentTitle = title != null ? title : "SonicView";
+            this.currentArtist = artist != null ? artist : "";
+            this.currentArtUri = artUri != null ? artUri : "";
+            this.userPausedOrStopped = false;
+            this.cachedIsBuffering = true;
+            this.cachedIsPlaying = false;
+            syncQueueIndexToVideoId(this.currentVideoId);
+            try {
+                Intent serviceIntent = new Intent(this, SonicViewPlaybackService.class);
+                ContextCompat.startForegroundService(this, serviceIntent);
+            } catch (Exception ignored) {}
+            acquireLocks();
+            promoteToForeground(true);
+        });
+
+        resolverExecutor.execute(() -> {
+            ResolvedStream resolved = resolveStreamNative(videoId, quality, title, artist);
+            if (playSeq.get() != mySeq) return;
+            if (resolved != null && resolved.url != null && !resolved.url.isEmpty()) {
+                lastError = "";
+                lastEngineSource = resolved.source;
+                activeStreamUserAgent = resolved.userAgent;
+                mainHandler.post(() -> {
+                    if (playSeq.get() == mySeq) {
+                        playTrackInternal(resolved.url, title, artist, artUri);
+                    }
+                });
+            } else {
+                lastEngineSource = "Fallback(IFrame)";
+                if (lastError == null || lastError.isEmpty()) lastError = "Track not on direct CDN/YT";
+                mainHandler.post(() -> {
+                    if (playSeq.get() == mySeq) {
+                        userPausedOrStopped = true;
+                        cachedIsBuffering = false;
+                        updateForegroundNotification(false);
+                        notifyWebview("error");
+                    }
+                });
+            }
+        });
+    }
+
+    public synchronized void setNextTrackInfo(String videoId, String quality, String title, String artist, String artUri) {
+        this.nextVideoId = videoId != null ? videoId : "";
+        this.nextQuality = quality != null ? quality : "high";
+        this.nextTitle = title != null ? title : "";
+        this.nextArtist = artist != null ? artist : "";
+        this.nextArtUri = artUri != null ? artUri : "";
+    }
+
+    // ========================================================
+    // PUBLIC CONTROLLER API FOR JAVASCRIPT BRIDGE
+    // ========================================================
+
+    public synchronized void playTrack(String url, String title, String artist, String artUri) {
+        activeStreamUserAgent = CHROME_MOBILE_UA;
+        lastEngineSource = "ExoPlayer(JS)";
+        playTrackInternal(url, title, artist, artUri);
+    }
+
+    private synchronized void playTrackInternal(String url, String title, String artist, String artUri) {
+        if (player == null || url == null || url.isEmpty()) return;
+
+        try {
+            playSeq.incrementAndGet(); // Cancel any older pending native resolution
+            this.userPausedOrStopped = false;
+            this.currentTitle = title != null ? title : "SonicView";
+            this.currentArtist = artist != null ? artist : "";
+            this.currentArtUri = artUri != null ? artUri : "";
+
+            MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
+                .setTitle(this.currentTitle)
+                .setArtist(this.currentArtist);
+
+            if (!this.currentArtUri.isEmpty()) {
+                try {
+                    metaBuilder.setArtworkUri(Uri.parse(this.currentArtUri));
+                } catch (Exception ignored) {}
+            }
+
+            MediaItem mediaItem = new MediaItem.Builder()
+                .setUri(Uri.parse(url))
+                .setMediaMetadata(metaBuilder.build())
+                .build();
+
+            try {
+                Intent serviceIntent = new Intent(this, SonicViewPlaybackService.class);
+                ContextCompat.startForegroundService(this, serviceIntent);
+            } catch (Exception e) {
+                try {
+                    startService(new Intent(this, SonicViewPlaybackService.class));
+                } catch (Exception ignored) {}
+            }
+
+            cachedIsPlaying = true;
+            cachedPositionMs = 0;
+            acquireLocks();
+            promoteToForeground(true);
+            player.setMediaItem(mediaItem);
+            player.prepare();
+            player.play();
+            startStateSyncLoop();
+            try {
+                setupAudioEffects(player.getAudioSessionId());
+            } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            t.printStackTrace();
+            userPausedOrStopped = true;
+            updateForegroundNotification(false);
+            notifyWebview("error");
+        }
+    }
+
+    public synchronized void queueNextTrack(String url, String title, String artist, String artUri) {
+        if (player == null || url == null || url.isEmpty()) return;
+        try {
+            MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
+                .setTitle(title != null ? title : "SonicView")
+                .setArtist(artist != null ? artist : "");
+
+            if (artUri != null && !artUri.isEmpty()) {
+                try {
+                    metaBuilder.setArtworkUri(Uri.parse(artUri));
+                } catch (Exception ignored) {}
+            }
+
+            MediaItem nextItem = new MediaItem.Builder()
+                .setUri(Uri.parse(url))
+                .setMediaMetadata(metaBuilder.build())
+                .build();
+
+            player.addMediaItem(nextItem);
+        } catch (Throwable ignored) {}
+    }
+
+    public synchronized void resumeAudio() {
+        if (player != null) {
+            try {
+                userPausedOrStopped = false;
+                cachedIsPlaying = true;
+                acquireLocks();
+                promoteToForeground(true);
+                player.play();
+                syncPlayerStateOnMainThread();
+                startStateSyncLoop();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public synchronized void pauseAudio() {
+        if (player != null) {
+            try {
+                userPausedOrStopped = true;
+                cachedIsPlaying = false;
+                player.pause();
+                syncPlayerStateOnMainThread();
+                mainHandler.removeCallbacks(stateSyncRunnable);
+                updateForegroundNotification(false);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public synchronized void seekToAudio(long msec) {
+        if (player != null) {
+            try {
+                player.seekTo(msec);
+                cachedPositionMs = Math.max(0, msec);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public synchronized void stopAudio() {
+        if (player != null) {
+            try {
+                playSeq.incrementAndGet();
+                userPausedOrStopped = true;
+                nextVideoId = "";
+                currentVideoId = "";
+                nativeQueue.clear();
+                currentQueueIndex = -1;
+                player.stop();
+                player.clearMediaItems();
+                cachedPositionMs = 0;
+                cachedDurationMs = 0;
+                cachedIsPlaying = false;
+                cachedIsBuffering = false;
+                mainHandler.removeCallbacks(stateSyncRunnable);
+                releaseLocks();
+                if (isInForeground) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        stopForeground(STOP_FOREGROUND_REMOVE);
+                    } else {
+                        stopForeground(true);
+                    }
+                    isInForeground = false;
+                }
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(NOTIFICATION_ID);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public long getCachedPositionMs() {
+        return cachedPositionMs;
+    }
+
+    public long getCachedDurationMs() {
+        return cachedDurationMs;
+    }
+
+    public boolean isCachedPlaying() {
+        return cachedIsPlaying;
+    }
+
+    public boolean isCachedBuffering() {
+        return cachedIsBuffering;
+    }
+
+    public boolean isActiveEngine() {
+        return !userPausedOrStopped;
+    }
+
+    public String getDebugStatus() {
+        boolean notifAllowed = true;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                notifAllowed = nm.areNotificationsEnabled();
+            }
+        } catch (Throwable ignored) {}
+        return lastEngineSource
+            + " | q=" + nativeQueue.size()
+            + " | state=" + lastPlaybackStateName
+            + " | fg=" + isInForeground
+            + " | notif=" + notifAllowed
+            + (lastError != null && !lastError.isEmpty() ? " | " + lastError : "");
+    }
+
+    private void notifyWebview(String event) {
+        MainActivity activity = MainActivity.getInstance();
+        if (activity != null) {
+            activity.sendWebviewEvent(event);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        instance = null;
+        mainHandler.removeCallbacks(stateSyncRunnable);
+        resolverExecutor.shutdownNow();
+        releaseLocks();
+        if (nativeEqualizer != null) {
+            try { nativeEqualizer.release(); } catch (Exception ignored) {}
+            nativeEqualizer = null;
+        }
+        if (nativeBassBoost != null) {
+            try { nativeBassBoost.release(); } catch (Exception ignored) {}
+            nativeBassBoost = null;
+        }
+        if (nativeVirtualizer != null) {
+            try { nativeVirtualizer.release(); } catch (Exception ignored) {}
+            nativeVirtualizer = null;
+        }
+        if (mediaSession != null) {
+            try { mediaSession.release(); } catch (Exception ignored) {}
+            mediaSession = null;
+        }
+        if (player != null) {
+            try { player.release(); } catch (Exception ignored) {}
+            player = null;
+        }
+        super.onDestroy();
+    }
+}

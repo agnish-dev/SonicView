@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <defs>
+    <linearGradient id="albumGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4f46e5" />
+      <stop offset="50%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#9333ea" />
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" rx="28" fill="url(#albumGlow)" />
+  <circle cx="100" cy="100" r="58" fill="rgba(255, 255, 255, 0.08)" />
+  <circle cx="100" cy="100" r="32" fill="rgba(255, 255, 255, 0.12)" />
+  <!-- Musical Double Note -->
+  <path d="M82 124 A13 13 0 1 1 69 111 L69 66 Q69 62 73 62 L127 52 Q131 52 131 56 L131 114 A13 13 0 1 1 118 101 L118 73 L82 80 Z" fill="#ffffff" />
+</svg>
