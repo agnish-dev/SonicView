@@ -3114,22 +3114,6 @@ function App() {
                       <div className="sonicview-list-info">
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <span className="sonicview-list-title">{track.title}</span>
-                          {isTopHit && (
-                            <span style={{
-                              background: 'linear-gradient(135deg, #ff4081, #7c4dff)',
-                              color: '#fff',
-                              fontSize: '0.62rem',
-                              fontWeight: 800,
-                              letterSpacing: '0.06em',
-                              textTransform: 'uppercase',
-                              padding: '1px 7px',
-                              borderRadius: '4px',
-                              display: 'inline-block',
-                              whiteSpace: 'nowrap'
-                            }}>
-                              TOP HIT
-                            </span>
-                          )}
                         </div>
                         <div className="sonicview-list-artist">
                           <span>{track.artist}</span>
