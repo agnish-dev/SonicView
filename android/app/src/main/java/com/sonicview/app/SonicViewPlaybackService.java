@@ -61,9 +61,12 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1018,6 +1021,18 @@ public class SonicViewPlaybackService extends Service {
         }
     }
 
+    private Set<String> extractRawWordSet(String raw) {
+        if (raw == null || raw.isEmpty()) return Collections.emptySet();
+        String txt = Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString().toLowerCase(Locale.ROOT);
+        txt = txt.replaceAll("[^a-z0-9]+", " ").trim();
+        if (txt.isEmpty()) return Collections.emptySet();
+        Set<String> words = new HashSet<>();
+        for (String w : txt.split("\\s+")) {
+            if (!w.isEmpty()) words.add(w);
+        }
+        return words;
+    }
+
     private String resolveJioSaavnStreamNative(String title, String artist, String quality) {
         String coreTitle = extractCoreTitle(title);
         List<String> qt = cleanMatchTokens(coreTitle);
@@ -1026,8 +1041,16 @@ public class SonicViewPlaybackService extends Service {
 
         List<String> fullTitleTokens = cleanMatchTokens(title);
         List<String> at = cleanMatchTokens(artist);
-        String rawTitleLower = title != null ? title.toLowerCase(Locale.ROOT) : "";
-        String[] bannedWords = {"remix", "lofi", "slowed", "reverb", "cover", "karaoke", "mashup", "dj", "8d", "instrumental"};
+        Set<String> queryWords = extractRawWordSet(title);
+        String[] variantTags = {
+            "remix", "lofi", "slowed", "reverb", "cover", "karaoke",
+            "mashup", "dj", "8d", "instrumental", "acoustic", "live",
+            "unplugged", "sped", "female", "male"
+        };
+        Set<String> nonArtistTokens = new HashSet<>(Arrays.asList(
+            "unknown", "artist", "various", "coke", "studio", "topic",
+            "official", "music", "records", "record", "entertainment", "vevo"
+        ));
 
         StringBuilder qTitle = new StringBuilder();
         for (int i = 0; i < qt.size(); i++) {
@@ -1035,18 +1058,24 @@ public class SonicViewPlaybackService extends Service {
             qTitle.append(qt.get(i));
         }
 
-        String firstArtist = "";
+        List<String> validArtists = new ArrayList<>();
         for (String a : at) {
-            if (a.length() >= 3
-                && !"unknown".equals(a)
-                && !"artist".equals(a)
-                && !"coke".equals(a)
-                && !"studio".equals(a)
-                && !"topic".equals(a)
-                && !"official".equals(a)) {
-                firstArtist = a;
-                break;
+            if (a.length() >= 3 && !nonArtistTokens.contains(a) && !validArtists.contains(a)) {
+                validArtists.add(a);
             }
+        }
+        String firstArtist = validArtists.isEmpty() ? "" : validArtists.get(0);
+
+        List<String> extraTitleArtistTokens = new ArrayList<>();
+        for (String tTok : fullTitleTokens) {
+            if (tTok.length() >= 4 && !qt.contains(tTok) && !nonArtistTokens.contains(tTok)
+                && !extraTitleArtistTokens.contains(tTok)) {
+                extraTitleArtistTokens.add(tTok);
+            }
+        }
+        // Without any verifiable artist token, never risk substituting a wrong song by title alone.
+        if (validArtists.isEmpty() && extraTitleArtistTokens.isEmpty()) {
+            return null;
         }
 
         List<String> queries = new ArrayList<>();
@@ -1074,50 +1103,50 @@ public class SonicViewPlaybackService extends Service {
                     String enc = more != null ? more.optString("encrypted_media_url", "") : "";
                     if (enc.isEmpty()) continue;
 
-                    String candRaw = Html.fromHtml(item.optString("title", ""), Html.FROM_HTML_MODE_LEGACY)
-                        .toString().toLowerCase(Locale.ROOT);
-                    boolean skipBanned = false;
-                    for (String b : bannedWords) {
-                        if (candRaw.contains(b) && !rawTitleLower.contains(b)) {
-                            skipBanned = true;
+                    String candTitle = item.optString("title", "");
+                    Set<String> candWords = extractRawWordSet(candTitle);
+                    boolean variantMismatch = false;
+                    for (String tag : variantTags) {
+                        if (candWords.contains(tag) != queryWords.contains(tag)) {
+                            variantMismatch = true;
                             break;
                         }
                     }
-                    if (skipBanned) continue;
+                    if (variantMismatch) continue;
 
-                    List<String> ct = cleanMatchTokens(candRaw);
+                    List<String> ct = cleanMatchTokens(candTitle);
                     if (ct.isEmpty()) continue;
                     int hits = 0;
                     for (String w : qt) {
                         if (ct.contains(w)) hits++;
                     }
                     double ov = (double) hits / qt.size();
-                    if (ov < 0.70) continue;
+                    if (ov < 0.80) continue;
 
                     int revHits = 0;
                     for (String w : ct) {
                         if (qt.contains(w)) revHits++;
                     }
                     double ovRev = (double) revHits / ct.size();
+                    if (ovRev < 0.65) continue;
 
-                    String sub = Html.fromHtml(item.optString("subtitle", ""), Html.FROM_HTML_MODE_LEGACY)
-                        .toString().toLowerCase(Locale.ROOT);
+                    Set<String> subWords = extractRawWordSet(item.optString("subtitle", ""));
                     int artHits = 0;
-                    for (String a : at) {
-                        if (a.length() >= 3 && !"unknown".equals(a) && !"artist".equals(a) && sub.contains(a)) {
+                    for (String a : validArtists) {
+                        if (subWords.contains(a)) {
                             artHits++;
                         }
                     }
                     // Also check artist credits embedded in YouTube title (e.g. "Jhol | Coke Studio | Maanu x Annural Khalid")
                     int titleArtistHits = 0;
-                    for (String tTok : fullTitleTokens) {
-                        if (tTok.length() >= 4 && !qt.contains(tTok) && sub.contains(tTok)) {
+                    for (String tTok : extraTitleArtistTokens) {
+                        if (subWords.contains(tTok)) {
                             titleArtistHits++;
                         }
                     }
 
-                    boolean exactTitle = (ov >= 0.90 && ovRev >= 0.85);
-                    if (!firstArtist.isEmpty() && artHits == 0 && titleArtistHits == 0 && !exactTitle) {
+                    // Strict artist verification: never substitute another artist's song with the same title.
+                    if (artHits == 0 && titleArtistHits == 0) {
                         continue;
                     }
 
@@ -1378,26 +1407,31 @@ public class SonicViewPlaybackService extends Service {
         if (videoId == null || videoId.isEmpty() || videoId.startsWith("local_") || videoId.startsWith("jiosaavn:")) {
             return null;
         }
-        // 1. Primary Direct Full-Song CDN (JioSaavn AAC 320k, zero PoToken / zero 403 cutoff)
-        String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
-        if (cdnUrl != null && !cdnUrl.isEmpty()) {
-            return new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
-        }
-
-        // 2. SonicView-grade On-Device Extractor (NewPipeExtractor: signature/n-param deciphering)
+        // 1. SonicView-grade On-Device Extractor (NewPipeExtractor on exact clicked videoId)
         ResolvedStream np = resolveNewPipeStreamNative(videoId, quality);
         if (np != null) {
             return np;
         }
 
-        // 3. Direct YouTube InnerTube (ANDROID_VR / ANDROID / IOS with matching User-Agent)
+        // 2. Direct YouTube InnerTube (ANDROID_VR / ANDROID / IOS on exact videoId)
         ResolvedStream it = resolveInnerTubeStreamNative(videoId, quality);
         if (it != null) {
             return it;
         }
 
-        // 4. Decentralized Piped / Invidious fallback
-        return resolvePipedInvidiousNative(videoId);
+        // 3. Decentralized Piped / Invidious fallback (exact videoId)
+        ResolvedStream piped = resolvePipedInvidiousNative(videoId);
+        if (piped != null) {
+            return piped;
+        }
+
+        // 4. Final CDN Fallback (JioSaavn AAC 320k) - ONLY when exact videoId extractors fail,
+        // and strictly verified by artist + track title/variant matching.
+        String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
+        if (cdnUrl != null && !cdnUrl.isEmpty()) {
+            return new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
+        }
+        return null;
     }
 
     public void resolveAndPlayVideo(String videoId, String quality, String title, String artist, String artUri) {
