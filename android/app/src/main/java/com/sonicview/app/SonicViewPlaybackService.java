@@ -686,6 +686,8 @@ public class SonicViewPlaybackService extends Service {
             }
             nativeQueue.clear();
             nativeQueue.addAll(parsed);
+            currentQueueIndex = -1;
+            this.nextVideoId = "";
             if (startIndex >= 0 && startIndex < nativeQueue.size()) {
                 currentQueueIndex = startIndex;
             } else {
@@ -1409,6 +1411,7 @@ public class SonicViewPlaybackService extends Service {
             this.userPausedOrStopped = false;
             this.cachedIsBuffering = true;
             this.cachedIsPlaying = false;
+            this.nextVideoId = "";
             syncQueueIndexToVideoId(this.currentVideoId);
             try {
                 Intent serviceIntent = new Intent(this, SonicViewPlaybackService.class);

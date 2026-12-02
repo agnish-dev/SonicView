@@ -953,6 +953,14 @@ function App() {
   const skipNextNativePlayRef = useRef(null);
   const currentTrackIdRef = useRef(null);
   currentTrackIdRef.current = currentPlayingTrack?.id || null;
+  const playSessionRef = useRef(0);
+  const prefetchTimeoutRef = useRef(null);
+  const activeQueueRef = useRef([]);
+  activeQueueRef.current = activeQueue;
+  const recommendationsRef = useRef([]);
+  recommendationsRef.current = recommendations;
+  const handleNextTrackRef = useRef(null);
+  const handlePrevTrackRef = useRef(null);
   const [currentTime, setCurrentTime] = useState(0);
 
   // Live navigation & modal refs for hardware Back button + Browser popstate
@@ -1135,7 +1143,9 @@ function App() {
                   setIsPlaying(false);
                 } else if (e.data === window.YT.PlayerState.ENDED) {
                   setIsPlaying(false);
-                  handleNextTrack();
+                  if (typeof handleNextTrackRef.current === 'function') {
+                    handleNextTrackRef.current();
+                  }
                 }
               }
             }
@@ -1235,6 +1245,12 @@ function App() {
 
   const handlePlayTrack = (track, queue = null) => {
     if (!track) return;
+    const myPlaySeq = ++playSessionRef.current;
+    if (prefetchTimeoutRef.current) {
+      clearTimeout(prefetchTimeoutRef.current);
+      prefetchTimeoutRef.current = null;
+    }
+
     if (currentPlayingTrack && currentPlayingTrack.id !== track.id) {
       triggerPlaybackFeedback(currentPlayingTrack, false, true);
     }
@@ -1242,9 +1258,34 @@ function App() {
     setUserTaste(updatedTaste);
     setRecentHistory(getRecentHistory());
 
-    const initialQueue = (queue && Array.isArray(queue) && queue.length > 0) ? queue : [track];
+    const hasExplicitQueue = Boolean(queue && Array.isArray(queue) && queue.length > 0);
+    const initialQueue = hasExplicitQueue ? queue : [track];
+    activeQueueRef.current = initialQueue;
     setActiveQueue(initialQueue);
+    if (!hasExplicitQueue) {
+      setIsDiscoveryMode(false);
+    }
+    if (!hasExplicitQueue || initialQueue.length <= 1) {
+      recommendationsRef.current = [];
+      setRecommendations([]);
+    }
     syncQueueToNativeAndroid(initialQueue, track.id);
+
+    const queueNextInNativeAndPrefetch = (list) => {
+      if (!list || list.length === 0) return;
+      const idx = list.findIndex(t => t.id === track.id);
+      if (idx !== -1 && idx < list.length - 1) {
+        const nextT = list[idx + 1];
+        prefetchTrackStream(nextT.id, audioQuality);
+        if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function' && nextT?.id) {
+          try {
+            window.AndroidAudio.setNextTrack(nextT.id, audioQuality, nextT.title || '', nextT.artist || '', nextT.art || '');
+          } catch {}
+        }
+      } else if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function') {
+        try { window.AndroidAudio.setNextTrack('', audioQuality, '', '', ''); } catch {}
+      }
+    };
 
     // Fetch & Rank recommendations using the full SonicView Engine
     getSonicViewRecommendations({
@@ -1252,7 +1293,9 @@ function App() {
       activeQueue: initialQueue,
       limit: 30
     }).then(sonicviewRecs => {
+      if (playSessionRef.current !== myPlaySeq) return;
       if (sonicviewRecs && sonicviewRecs.length > 0) {
+        recommendationsRef.current = sonicviewRecs;
         setRecommendations(sonicviewRecs);
         setActiveQueue(prev => {
           let nextQueue;
@@ -1263,7 +1306,9 @@ function App() {
             const novelTracks = sonicviewRecs.filter(t => !existingIds.has(t.id));
             nextQueue = [...prev, ...novelTracks];
           }
+          activeQueueRef.current = nextQueue;
           syncQueueToNativeAndroid(nextQueue, track.id);
+          queueNextInNativeAndPrefetch(nextQueue);
           return nextQueue;
         });
       }
@@ -1291,19 +1336,11 @@ function App() {
     }
 
     // 2. Pre-fetch / queue next track in background for 0-second skip & screen-off continuation
-    setTimeout(() => {
-      let list = (queue && queue.length > 0) ? queue : (activeQueue.length > 0 ? activeQueue : recommendations);
+    prefetchTimeoutRef.current = setTimeout(() => {
+      if (playSessionRef.current !== myPlaySeq) return;
+      let list = activeQueueRef.current.length > 0 ? activeQueueRef.current : recommendationsRef.current;
       if (!list || list.length === 0) list = regionalSongs;
-      let idx = list ? list.findIndex(t => t.id === track.id) : -1;
-      if (list && idx !== -1 && idx < list.length - 1) {
-        const nextT = list[idx + 1];
-        prefetchTrackStream(nextT.id, audioQuality);
-        if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function' && nextT?.id) {
-          try {
-            window.AndroidAudio.setNextTrack(nextT.id, audioQuality, nextT.title || '', nextT.artist || '', nextT.art || '');
-          } catch {}
-        }
-      }
+      queueNextInNativeAndPrefetch(list);
     }, 800);
   };
 
@@ -1368,8 +1405,8 @@ function App() {
         if (mix.id === 'supermix') {
           const libraryPicks = [...userTaste.topTracks].sort(() => Math.random() - 0.5).slice(0, 25);
           if (libraryPicks.length > 0) {
-            handlePlayTrack(libraryPicks[0]);
             setRecommendations(libraryPicks.slice(1));
+            handlePlayTrack(libraryPicks[0], libraryPicks);
             setIsRegionalLoading(false);
             return;
           }
@@ -1377,8 +1414,8 @@ function App() {
           const artistName = mix.title.replace(' Mix', '').toLowerCase();
           const matchTracks = userTaste.topTracks.filter(t => (t.artist || '').toLowerCase().includes(artistName));
           if (matchTracks.length > 0) {
-            handlePlayTrack(matchTracks[0]);
             setRecommendations(matchTracks.slice(1));
+            handlePlayTrack(matchTracks[0], matchTracks);
             setIsRegionalLoading(false);
             return;
           }
@@ -1387,8 +1424,8 @@ function App() {
 
       const songs = await searchYouTubeMusic(mix.query);
       if (songs && songs.length > 0) {
-        handlePlayTrack(songs[0]);
         setRecommendations(songs.slice(1));
+        handlePlayTrack(songs[0], songs);
       }
     } catch (e) {
       console.error("Failed to load mix", e);
@@ -1402,8 +1439,8 @@ function App() {
     try {
       const songs = await searchYouTubeMusic(`${artistName} songs`);
       if (songs && songs.length > 0) {
-        handlePlayTrack(songs[0]);
         setRecommendations(songs.slice(1));
+        handlePlayTrack(songs[0], songs);
       }
     } catch (e) {
       console.error("Failed to load artist songs", e);
@@ -1679,8 +1716,8 @@ function App() {
         setIsPlaying(false);
       });
 
-      navigator.mediaSession.setActionHandler('previoustrack', () => handlePrevTrack());
-      navigator.mediaSession.setActionHandler('nexttrack', () => handleNextTrack());
+      navigator.mediaSession.setActionHandler('previoustrack', () => handlePrevTrackRef.current?.());
+      navigator.mediaSession.setActionHandler('nexttrack', () => handleNextTrackRef.current?.());
       navigator.mediaSession.setActionHandler('seekto', (details) => {
         if (details.seekTime !== undefined) handleSeek(details.seekTime);
       });
@@ -1760,7 +1797,7 @@ function App() {
       if (typeof event === 'string' && (event.startsWith('auto_next:') || event.startsWith('track_changed:'))) {
         const prefixLen = event.startsWith('auto_next:') ? 'auto_next:'.length : 'track_changed:'.length;
         const nextId = event.slice(prefixLen);
-        let list = activeQueue.length > 0 ? activeQueue : recommendations;
+        let list = activeQueueRef.current.length > 0 ? activeQueueRef.current : recommendationsRef.current;
         if (!list || list.length === 0) list = searchResults.length > 0 ? searchResults : regionalSongs;
         const found = (list || []).find(t => t.id === nextId);
         if (found) {
@@ -1776,15 +1813,15 @@ function App() {
           }
         }
       } else if (event === 'next') {
-        handleNextTrack();
+        handleNextTrackRef.current?.();
       } else if (event === 'ended') {
         if (!streamUrl || isLoadingStream) return;
         if (currentPlayingTrack) {
           triggerPlaybackFeedback(currentPlayingTrack, true, false);
         }
-        handleNextTrack();
+        handleNextTrackRef.current?.();
       } else if (event === 'prev') {
-        handlePrevTrack();
+        handlePrevTrackRef.current?.();
       } else if (event === 'play') {
         setIsPlaying(true);
         setIsLoadingStream(false);
@@ -1803,7 +1840,7 @@ function App() {
       if (interval) clearInterval(interval);
       window.onNativeAudioEvent = null;
     };
-  }, [isPlaying, currentPlayingTrack, streamUrl, recommendations, searchResults, regionalSongs]);
+  }, [isPlaying, currentPlayingTrack, streamUrl, activeQueue, recommendations, searchResults, regionalSongs]);
 
   // Lyrics fetch (IndexedDB Cache -> LRCLIB -> On-Device YTMusic Lyrics -> Optional Backend)
   useEffect(() => {
@@ -1848,7 +1885,7 @@ function App() {
         seedTrack: track,
         limit: 15
       }).then(recs => {
-        if (recs && recs.length > 0) {
+        if (recs && recs.length > 0 && currentTrackIdRef.current === track.id) {
           setRecommendations(recs);
         }
       });
@@ -2043,6 +2080,9 @@ function App() {
       handleSeek(0);
     }
   };
+
+  handleNextTrackRef.current = handleNextTrack;
+  handlePrevTrackRef.current = handlePrevTrack;
 
   return (
     <div className="sonicview-app">
