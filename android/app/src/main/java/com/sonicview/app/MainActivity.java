@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -334,6 +335,33 @@ public class MainActivity extends BridgeActivity {
                     }
                 } catch (Exception ignored) {}
             });
+        }
+
+        @JavascriptInterface
+        public float getSystemVolume() {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return 1.0f;
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                if (max <= 0) return 1.0f;
+                int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                return Math.max(0.0f, Math.min(1.0f, cur / (float) max));
+            } catch (Exception e) {
+                return 1.0f;
+            }
+        }
+
+        @JavascriptInterface
+        public void setSystemVolume(float volume01) {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return;
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                if (max <= 0) return;
+                float clamped = Math.max(0.0f, Math.min(1.0f, volume01));
+                int target = Math.round(clamped * max);
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
+            } catch (Exception ignored) {}
         }
     }
 

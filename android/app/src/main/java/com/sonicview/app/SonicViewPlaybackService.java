@@ -33,8 +33,10 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.CacheWriter;
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
 import androidx.media3.datasource.cache.SimpleCache;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
@@ -67,6 +69,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -146,7 +149,20 @@ public class SonicViewPlaybackService extends Service {
     private ExoPlayer player;
     private MediaSession mediaSession;
     private OkHttpClient streamHttpClient;
+    private CacheDataSource.Factory cacheDataSourceFactory;
     private volatile String activeStreamUserAgent = CHROME_MOBILE_UA;
+    private final ExecutorService prefetchExecutor = Executors.newSingleThreadExecutor();
+    private final ConcurrentHashMap<String, PreloadedStream> preloadedStreams = new ConcurrentHashMap<>();
+    private final AtomicLong prefetchEpoch = new AtomicLong(0);
+
+    private static class PreloadedStream {
+        final ResolvedStream stream;
+        final long resolvedAtMs;
+        PreloadedStream(ResolvedStream stream, long resolvedAtMs) {
+            this.stream = stream;
+            this.resolvedAtMs = resolvedAtMs;
+        }
+    }
 
     private volatile String currentTitle = "SonicView";
     private volatile String currentArtist = "Ready to play";
@@ -296,17 +312,19 @@ public class SonicViewPlaybackService extends Service {
                 }
             }
             if (downloadCache != null) {
-                mediaDataSourceFactory = new CacheDataSource.Factory()
+                cacheDataSourceFactory = new CacheDataSource.Factory()
                     .setCache(downloadCache)
                     .setUpstreamDataSourceFactory(upstreamFactory)
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+                mediaDataSourceFactory = cacheDataSourceFactory;
             }
         } catch (Throwable ignored) {
             mediaDataSourceFactory = upstreamFactory;
         }
 
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(5_000, 60_000, 500, 1_000)
+            .setBufferDurationsMs(5_000, 120_000, 500, 1_000)
+            .setBackBuffer(30_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build();
 
@@ -696,6 +714,7 @@ public class SonicViewPlaybackService extends Service {
             } else {
                 syncQueueIndexToVideoId(currentVideoId);
             }
+            scheduleUpcomingPrefetch();
         } catch (Throwable ignored) {}
     }
 
@@ -1456,11 +1475,16 @@ public class SonicViewPlaybackService extends Service {
         });
 
         resolverExecutor.execute(() -> {
-            ResolvedStream resolved = resolveStreamNative(videoId, quality, title, artist);
+            PreloadedStream pre = (videoId != null) ? preloadedStreams.get(videoId) : null;
+            ResolvedStream resolved = (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 25 * 60 * 1000L)
+                ? pre.stream
+                : resolveStreamNative(videoId, quality, title, artist);
             if (playSeq.get() != mySeq) return;
             if (resolved != null && resolved.url != null && !resolved.url.isEmpty()) {
                 lastError = "";
-                lastEngineSource = resolved.source;
+                lastEngineSource = (pre != null && resolved == pre.stream)
+                    ? resolved.source + "+Cache"
+                    : resolved.source;
                 activeStreamUserAgent = resolved.userAgent;
                 mainHandler.post(() -> {
                     if (playSeq.get() == mySeq) {
@@ -1488,6 +1512,81 @@ public class SonicViewPlaybackService extends Service {
         this.nextTitle = title != null ? title : "";
         this.nextArtist = artist != null ? artist : "";
         this.nextArtUri = artUri != null ? artUri : "";
+        scheduleUpcomingPrefetch();
+    }
+
+    private void scheduleUpcomingPrefetch() {
+        final long myEpoch = prefetchEpoch.incrementAndGet();
+        final List<QueueTrack> targets = new ArrayList<>();
+        int idx = currentQueueIndex;
+        if (idx < 0) {
+            syncQueueIndexToVideoId(currentVideoId);
+            idx = currentQueueIndex;
+        }
+        if (idx >= 0 && !nativeQueue.isEmpty()) {
+            for (int offset = 1; offset <= 2; offset++) {
+                int nextIdx = idx + offset;
+                if (nextIdx < nativeQueue.size()) {
+                    targets.add(nativeQueue.get(nextIdx));
+                }
+            }
+        }
+        if (nextVideoId != null && !nextVideoId.isEmpty()) {
+            boolean alreadyIncluded = false;
+            for (QueueTrack qt : targets) {
+                if (nextVideoId.equals(qt.id)) {
+                    alreadyIncluded = true;
+                    break;
+                }
+            }
+            if (!alreadyIncluded) {
+                targets.add(0, new QueueTrack(nextVideoId, nextQuality, nextTitle, nextArtist, nextArtUri));
+            }
+        }
+        if (targets.isEmpty()) return;
+
+        prefetchExecutor.execute(() -> {
+            for (QueueTrack qt : targets) {
+                if (prefetchEpoch.get() != myEpoch || userPausedOrStopped) return;
+                prefetchSingleTrack(qt, myEpoch);
+            }
+        });
+    }
+
+    private void prefetchSingleTrack(QueueTrack track, long myEpoch) {
+        if (track == null || track.id == null || track.id.isEmpty()) return;
+        if (track.id.startsWith("local_") || track.id.startsWith("jiosaavn:")) return;
+
+        try {
+            PreloadedStream existing = preloadedStreams.get(track.id);
+            ResolvedStream resolved = (existing != null && (System.currentTimeMillis() - existing.resolvedAtMs) < 25 * 60 * 1000L)
+                ? existing.stream
+                : resolveStreamNative(track.id, track.quality, track.title, track.artist);
+
+            if (resolved == null || resolved.url == null || resolved.url.isEmpty()) return;
+            if (prefetchEpoch.get() != myEpoch) return;
+
+            if (preloadedStreams.size() > 12) {
+                preloadedStreams.clear();
+            }
+            preloadedStreams.put(track.id, new PreloadedStream(resolved, System.currentTimeMillis()));
+
+            if (cacheDataSourceFactory != null && downloadCache != null) {
+                DataSpec dataSpec = new DataSpec(Uri.parse(resolved.url));
+                final CacheWriter[] holder = new CacheWriter[1];
+                holder[0] = new CacheWriter(
+                    cacheDataSourceFactory.createDataSourceForDownloading(),
+                    dataSpec,
+                    null,
+                    (requestLength, bytesCached, newBytesCached) -> {
+                        if (prefetchEpoch.get() != myEpoch || bytesCached >= 8L * 1024L * 1024L) {
+                            if (holder[0] != null) holder[0].cancel();
+                        }
+                    }
+                );
+                holder[0].cache();
+            }
+        } catch (Throwable ignored) {}
     }
 
     // ========================================================
@@ -1545,6 +1644,7 @@ public class SonicViewPlaybackService extends Service {
             try {
                 setupAudioEffects(player.getAudioSessionId());
             } catch (Throwable ignored) {}
+            scheduleUpcomingPrefetch();
         } catch (Throwable t) {
             t.printStackTrace();
             userPausedOrStopped = true;
@@ -1692,6 +1792,7 @@ public class SonicViewPlaybackService extends Service {
         instance = null;
         mainHandler.removeCallbacks(stateSyncRunnable);
         resolverExecutor.shutdownNow();
+        prefetchExecutor.shutdownNow();
         releaseLocks();
         if (nativeEqualizer != null) {
             try { nativeEqualizer.release(); } catch (Exception ignored) {}

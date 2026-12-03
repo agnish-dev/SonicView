@@ -117,10 +117,26 @@ const isReachableBackend = (base) => {
 };
 
 // On-device next-track stream pre-warming for native ExoPlayer (0 server load)
-const prefetchTrackStream = (trackId, quality = 'high') => {
+let webPrefetchAudio = null;
+const prefetchTrackStream = (trackId, quality = 'high', warmAudioBuffer = false) => {
   if (!trackId || typeof trackId !== 'string' || trackId.startsWith('jiosaavn:') || trackId.startsWith('local_')) return;
-  if (typeof window === 'undefined' || !window.AndroidAudio) return;
-  resolveDirectAudioUrlClient(trackId, quality).catch(() => {});
+  if (typeof window === 'undefined') return;
+  resolveDirectAudioUrlClient(trackId, quality)
+    .then((url) => {
+      if (!warmAudioBuffer || !url || window.AndroidAudio) return;
+      try {
+        if (!webPrefetchAudio) {
+          webPrefetchAudio = new Audio();
+          webPrefetchAudio.preload = 'auto';
+          webPrefetchAudio.muted = true;
+        }
+        if (webPrefetchAudio.src !== url) {
+          webPrefetchAudio.src = url;
+          webPrefetchAudio.load();
+        }
+      } catch {}
+    })
+    .catch(() => {});
 };
 
 const FALLBACK_ALBUM_ART = '/music_placeholder.svg';
@@ -590,8 +606,25 @@ function App() {
   };
   const [isShuffle, setIsShuffle] = useState(() => localStorage.getItem('sonicview_shuffle') === 'true');
   const [repeatMode, setRepeatMode] = useState(() => localStorage.getItem('sonicview_repeat') || 'off'); // 'off' | 'all' | 'one'
-  const [volume, setVolume] = useState(1);
-  const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(() => {
+    if (typeof window !== 'undefined' && window.AndroidAudio && typeof window.AndroidAudio.getSystemVolume === 'function') {
+      try {
+        const v = window.AndroidAudio.getSystemVolume();
+        if (typeof v === 'number' && !Number.isNaN(v)) return v;
+      } catch {}
+    }
+    return 1;
+  });
+  const [isMuted, setIsMuted] = useState(() => {
+    if (typeof window !== 'undefined' && window.AndroidAudio && typeof window.AndroidAudio.getSystemVolume === 'function') {
+      try {
+        return window.AndroidAudio.getSystemVolume() === 0;
+      } catch {}
+    }
+    return false;
+  });
+  const lastPositiveVolumeRef = useRef(1);
+  const manualVolumeLockUntilRef = useRef(0);
   const [activeQueue, setActiveQueue] = useState([]);
   const [sleepTimer, setSleepTimer] = useState(null); // { minutes, endOfTrack, targetTime }
   const [sleepRemaining, setSleepRemaining] = useState(null);
@@ -802,26 +835,42 @@ function App() {
   };
 
   const handleVolumeChange = (newVol) => {
-    setVolume(newVol);
-    setIsMuted(newVol === 0);
+    const clamped = Math.max(0, Math.min(1, newVol));
+    setVolume(clamped);
+    setIsMuted(clamped === 0);
+    if (clamped > 0) lastPositiveVolumeRef.current = clamped;
+    manualVolumeLockUntilRef.current = Date.now() + 800;
+
+    if (window.AndroidAudio && typeof window.AndroidAudio.setSystemVolume === 'function') {
+      try { window.AndroidAudio.setSystemVolume(clamped); } catch {}
+    }
     if (audioRef.current) {
-      audioRef.current.volume = newVol;
+      audioRef.current.volume = clamped;
     }
     if (ytPlayerRef.current && typeof ytPlayerRef.current.setVolume === 'function') {
-      try { ytPlayerRef.current.setVolume(Math.round(newVol * 100)); } catch (e) {}
+      try { ytPlayerRef.current.setVolume(Math.round(clamped * 100)); } catch (e) {}
     }
   };
 
   const toggleMute = () => {
+    manualVolumeLockUntilRef.current = Date.now() + 800;
     if (isMuted) {
       setIsMuted(false);
-      const target = volume || 1;
+      const target = lastPositiveVolumeRef.current > 0 ? lastPositiveVolumeRef.current : (volume > 0 ? volume : 0.7);
+      setVolume(target);
+      if (window.AndroidAudio && typeof window.AndroidAudio.setSystemVolume === 'function') {
+        try { window.AndroidAudio.setSystemVolume(target); } catch {}
+      }
       if (audioRef.current) audioRef.current.volume = target;
       if (ytPlayerRef.current && typeof ytPlayerRef.current.unMute === 'function') {
         try { ytPlayerRef.current.unMute(); } catch (e) {}
       }
     } else {
+      if (volume > 0) lastPositiveVolumeRef.current = volume;
       setIsMuted(true);
+      if (window.AndroidAudio && typeof window.AndroidAudio.setSystemVolume === 'function') {
+        try { window.AndroidAudio.setSystemVolume(0); } catch {}
+      }
       if (audioRef.current) audioRef.current.volume = 0;
       if (ytPlayerRef.current && typeof ytPlayerRef.current.mute === 'function') {
         try { ytPlayerRef.current.mute(); } catch (e) {}
@@ -1455,7 +1504,10 @@ function App() {
       const idx = list.findIndex(t => t.id === track.id);
       if (idx !== -1 && idx < list.length - 1) {
         const nextT = list[idx + 1];
-        prefetchTrackStream(nextT.id, audioQuality);
+        prefetchTrackStream(nextT.id, audioQuality, true);
+        if (idx + 2 < list.length && list[idx + 2]?.id) {
+          prefetchTrackStream(list[idx + 2].id, audioQuality, false);
+        }
         if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function' && nextT?.id) {
           try {
             window.AndroidAudio.setNextTrack(nextT.id, audioQuality, nextT.title || '', nextT.artist || '', nextT.art || '');
@@ -1968,6 +2020,14 @@ function App() {
         }
         if (window.AndroidAudio.getDebugStatus) {
           setNativeDebugStatus(window.AndroidAudio.getDebugStatus() || '');
+        }
+        if (Date.now() > manualVolumeLockUntilRef.current && typeof window.AndroidAudio.getSystemVolume === 'function') {
+          const sysVol = window.AndroidAudio.getSystemVolume();
+          if (typeof sysVol === 'number' && !Number.isNaN(sysVol)) {
+            if (sysVol > 0) lastPositiveVolumeRef.current = sysVol;
+            setVolume(prev => (Math.abs(sysVol - prev) > 0.02 ? sysVol : prev));
+            setIsMuted(sysVol === 0);
+          }
         }
       } catch (e) {}
     }, 350) : null;
@@ -3843,6 +3903,9 @@ function App() {
               style={{ color: isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'rgba(255,255,255,0.6)' }}
             >
               <Heart size={16} fill={isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'none'} />
+            </button>
+            <button onClick={handlePrevTrack} className="sonicview-mini-icon-btn" title="Previous">
+              <SkipBack size={18} fill="currentColor" />
             </button>
             <button onClick={togglePlay} className="sonicview-mini-play-btn" title={isPlaying ? "Pause" : "Play"}>
               {isLoadingStream ? (
