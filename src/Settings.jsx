@@ -1,13 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { 
-  Palette, 
+  Palette,
   Sliders, 
   Volume2, 
   Globe, 
   Mic2, 
   HardDrive, 
   Info, 
-  Check, 
+  Check,
   Trash2, 
   Download, 
   Upload, 
@@ -23,8 +23,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { 
-  THEME_OPTIONS, 
-  ACCENT_COLORS, 
+  ACCENT_COLORS,
   REGION_OPTIONS, 
   exportLibraryBackup, 
   importLibraryBackup 
@@ -176,7 +175,7 @@ export default function Settings({
         <div>
           <span className="sonicview-shelf-eyebrow">PREFERENCES & ENGINE</span>
           <h1 className="sonicview-greeting-title">Settings</h1>
-          <p className="sonicview-greeting-sub">Customize themes, audio DSP, regional content, and library</p>
+          <p className="sonicview-greeting-sub">Customize audio DSP, regional content, and library</p>
         </div>
       </div>
 
@@ -324,57 +323,15 @@ export default function Settings({
         </div>
 
         {/* ========================================================
-            1. APPEARANCE & THEME
+            1. APPEARANCE (ACCENT GLOW COLOR & VISUALIZER)
             ======================================================== */}
         <div className="sonicview-settings-group">
           <div className="sonicview-settings-group-header">
             <Palette size={18} color="var(--accent-color)" />
-            <h3>Appearance & Themes</h3>
+            <h3>Appearance</h3>
           </div>
 
           <div className="sonicview-settings-card">
-            {/* Theme Mode Selector */}
-            <div style={{ marginBottom: '1.25rem' }}>
-              <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'rgba(255,255,255,0.7)', display: 'block', marginBottom: '8px' }}>
-                THEME PALETTE
-              </span>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
-                {THEME_OPTIONS.map(theme => {
-                  const isActive = settings.theme === theme.id;
-                  return (
-                    <button
-                      key={theme.id}
-                      onClick={() => {
-                        onUpdateSetting('theme', theme.id);
-                        showToast(`Theme changed to ${theme.label}`);
-                      }}
-                      className={`sonicview-chip ${isActive ? 'active' : ''}`}
-                      style={{ 
-                        justifyContent: 'flex-start',
-                        padding: '10px 14px',
-                        background: isActive ? 'var(--accent-color)' : 'rgba(255,255,255,0.03)',
-                        borderColor: isActive ? 'var(--accent-color)' : 'rgba(255,255,255,0.1)',
-                        boxShadow: isActive ? '0 0 20px var(--accent-glow)' : 'none',
-                        color: isActive ? '#ffffff' : 'rgba(255,255,255,0.8)',
-                        transition: 'all 0.25s ease'
-                      }}
-                    >
-                      <span style={{ 
-                        width: '12px', 
-                        height: '12px', 
-                        borderRadius: '50%', 
-                        background: theme.bg, 
-                        border: isActive ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.3)',
-                        boxShadow: isActive ? '0 0 8px #ffffff' : 'none',
-                        marginRight: '8px'
-                      }} />
-                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#ffffff' }}>{theme.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {/* Accent Color Picker */}
             <div style={{ marginBottom: '1.25rem' }}>
               <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'rgba(255,255,255,0.7)', display: 'block', marginBottom: '8px' }}>

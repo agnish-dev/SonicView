@@ -5,44 +5,14 @@
 
 const SETTINGS_KEY = 'sonicview_app_settings';
 
-export const THEME_OPTIONS = [
-  { 
-    id: 'dark-modern', 
-    label: 'Dark Modern', 
-    bg: '#0d0d14', 
-    surface: '#181726', 
-    cardBg: 'rgba(26, 25, 40, 0.78)',
-    border: 'rgba(255, 255, 255, 0.08)',
-    desc: 'Deep studio obsidian with vivid atmospheric lighting'
-  },
-  { 
-    id: 'amoled', 
-    label: 'AMOLED Pure Black', 
-    bg: '#000000', 
-    surface: '#080808', 
-    cardBg: 'rgba(12, 12, 12, 0.92)',
-    border: 'rgba(255, 255, 255, 0.12)',
-    desc: 'Pitch true black with maximum OLED battery savings'
-  },
-  { 
-    id: 'deep-slate', 
-    label: 'Deep Slate', 
-    bg: '#060f1e', 
-    surface: '#0d1d36', 
-    cardBg: 'rgba(14, 30, 58, 0.82)',
-    border: 'rgba(56, 189, 248, 0.18)',
-    desc: 'Oceanic deep navy with cool oceanic reflections'
-  },
-  { 
-    id: 'midnight-purple', 
-    label: 'Midnight Purple', 
-    bg: '#120524', 
-    surface: '#220a42', 
-    cardBg: 'rgba(36, 12, 68, 0.82)',
-    border: 'rgba(168, 85, 247, 0.22)',
-    desc: 'Regal velvet violet with lush harmonic undertones'
-  },
-];
+const AMOLED_THEME = {
+  id: 'amoled',
+  label: 'AMOLED Pure Black',
+  bg: '#000000',
+  surface: '#080808',
+  cardBg: 'rgba(12, 12, 12, 0.92)',
+  border: 'rgba(255, 255, 255, 0.12)',
+};
 
 export const ACCENT_COLORS = [
   { id: 'purple', label: 'Neon Purple', hex: '#a855f7', glow: 'rgba(168, 85, 247, 0.45)', hue: 271 },
@@ -65,9 +35,9 @@ export const REGION_OPTIONS = [
 ];
 
 export const DEFAULT_SETTINGS = {
-  theme: 'dark-modern',
+  theme: 'amoled',
   accentColor: '#a855f7',
-  pureAmoledPlayer: false,
+  pureAmoledPlayer: true,
   visualizerStyle: 'dna', // 'dna' | 'bars' | 'wave'
   audioQuality: 'high', // 'low' | 'normal' | 'high' | 'lossless'
   gaplessPlayback: true,
@@ -84,7 +54,12 @@ export function getAppSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      return {
+        ...DEFAULT_SETTINGS,
+        ...JSON.parse(raw),
+        theme: 'amoled',
+        pureAmoledPlayer: true,
+      };
     }
   } catch (e) {
     console.error('Error loading settings', e);
@@ -94,7 +69,12 @@ export function getAppSettings() {
 
 export function saveAppSettings(newSettings) {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(newSettings));
+    const enforced = {
+      ...newSettings,
+      theme: 'amoled',
+      pureAmoledPlayer: true,
+    };
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(enforced));
   } catch (e) {
     console.error('Error saving settings', e);
   }
@@ -131,30 +111,18 @@ export function applyThemeToDOM(settings) {
   root.style.setProperty('--accent-glow-dim', glowDim);
   root.style.setProperty('--primary-hue', hue);
 
-  // 2. Background Theme & Ambient Surface Lighting
-  const themeObj = THEME_OPTIONS.find(t => t.id === settings.theme) || THEME_OPTIONS[0];
-  root.style.setProperty('--bg-color', themeObj.bg);
-  root.style.setProperty('--surface-color', themeObj.surface);
-  root.style.setProperty('--surface-glass', themeObj.cardBg);
-  root.style.setProperty('--border-color', themeObj.border);
+  // 2. Fixed AMOLED Pure Black Theme & Surface Lighting
+  root.style.setProperty('--bg-color', AMOLED_THEME.bg);
+  root.style.setProperty('--surface-color', AMOLED_THEME.surface);
+  root.style.setProperty('--surface-glass', AMOLED_THEME.cardBg);
+  root.style.setProperty('--border-color', AMOLED_THEME.border);
 
-  let bgGradient = 'none';
-
-  if (settings.theme === 'amoled') {
-    bgGradient = `radial-gradient(circle at 50% 0%, ${hexToRgba(accent, 0.16)} 0%, transparent 55%), #000000`;
-  } else if (settings.theme === 'deep-slate') {
-    bgGradient = `radial-gradient(circle at 15% 20%, ${hexToRgba(accent, 0.32)} 0%, transparent 48%), radial-gradient(circle at 85% 75%, rgba(56, 189, 248, 0.22) 0%, transparent 48%), linear-gradient(180deg, #060f1e 0%, #030810 100%)`;
-  } else if (settings.theme === 'midnight-purple') {
-    bgGradient = `radial-gradient(circle at 15% 20%, ${hexToRgba(accent, 0.36)} 0%, transparent 48%), radial-gradient(circle at 85% 75%, rgba(168, 85, 247, 0.25) 0%, transparent 48%), linear-gradient(180deg, #120524 0%, #07010e 100%)`;
-  } else {
-    // dark-modern (default)
-    bgGradient = `radial-gradient(circle at 15% 20%, ${hexToRgba(accent, 0.3)} 0%, transparent 46%), radial-gradient(circle at 85% 75%, ${hexToRgba(accent, 0.16)} 0%, transparent 42%), linear-gradient(180deg, #0d0d14 0%, #06060a 100%)`;
-  }
+  const bgGradient = `radial-gradient(circle at 50% 0%, ${hexToRgba(accent, 0.16)} 0%, transparent 55%), #000000`;
 
   root.style.setProperty('--bg-gradient', bgGradient);
 
   // Apply directly to body and documentElement
-  document.body.style.backgroundColor = themeObj.bg;
+  document.body.style.backgroundColor = AMOLED_THEME.bg;
   document.body.style.backgroundImage = bgGradient;
   document.body.style.backgroundAttachment = 'fixed';
 }

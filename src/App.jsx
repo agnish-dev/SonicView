@@ -6,7 +6,7 @@ import {
   CheckCircle, Trash2, Home, Library as LibraryIcon, ChevronDown, Sparkles, 
   Flame, Moon, Headphones, Disc3, Radio, Compass, User, TrendingUp, BarChart2, History,
   Sliders, Settings as SettingsIcon, ShieldCheck, Lock, LogOut, CheckCircle2,
-  Infinity
+  Infinity, Plus
 } from 'lucide-react';
 import Library from './Library.jsx';
 import Settings from './Settings.jsx';
@@ -61,6 +61,7 @@ import {
   isFavorite,
   toggleFavorite,
   recordPlaybackFeedback,
+  getUserPlaylists,
   saveUserPlaylist,
   syncPlaylistWithTasteProfile
 } from './utils/db.js';
@@ -652,6 +653,59 @@ function App() {
 
   const isTrackFav = (id) => favorites.some(f => f.id === id);
 
+  const showPlaylistFeedback = (msg) => {
+    setPlaylistToast(msg);
+    if (playlistToastTimerRef.current) clearTimeout(playlistToastTimerRef.current);
+    playlistToastTimerRef.current = setTimeout(() => setPlaylistToast(null), 2600);
+  };
+
+  const openPlaylistPicker = (track, e) => {
+    if (e) e.stopPropagation();
+    if (!track) return;
+    setUserPlaylistsList(getUserPlaylists() || []);
+    setNewPlaylistName('');
+    setPlaylistPickerTrack(track);
+  };
+
+  const handleAddTrackToPlaylist = (playlist) => {
+    if (!playlist || !playlistPickerTrack) return;
+    const existingTracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
+    const alreadyIn = existingTracks.some(t => t.id === playlistPickerTrack.id);
+    if (alreadyIn) {
+      showPlaylistFeedback(`Already in "${playlist.title}"`);
+      setPlaylistPickerTrack(null);
+      return;
+    }
+    const updatedTracks = [...existingTracks, playlistPickerTrack];
+    const updatedLists = saveUserPlaylist({
+      ...playlist,
+      art: playlist.art || playlistPickerTrack.art || '',
+      tracks: updatedTracks
+    });
+    setUserPlaylistsList(updatedLists);
+    window.dispatchEvent(new CustomEvent('sonicview_playlists_updated'));
+    setPlaylistPickerTrack(null);
+    showPlaylistFeedback(`Added to "${playlist.title}"`);
+  };
+
+  const handleCreateAndAddPlaylist = (e) => {
+    e.preventDefault();
+    const title = newPlaylistName.trim();
+    if (!title || !playlistPickerTrack) return;
+    const updatedLists = saveUserPlaylist({
+      title,
+      description: '',
+      art: playlistPickerTrack.art || '',
+      author: currentUser?.name || 'You',
+      tracks: [playlistPickerTrack]
+    });
+    setUserPlaylistsList(updatedLists);
+    window.dispatchEvent(new CustomEvent('sonicview_playlists_updated'));
+    setNewPlaylistName('');
+    setPlaylistPickerTrack(null);
+    showPlaylistFeedback(`Created "${title}" & added song`);
+  };
+
   const handleToggleFavorite = (track, e) => {
     if (e) e.stopPropagation();
     if (!track || !track.id) return;
@@ -1055,7 +1109,30 @@ function App() {
   recommendationsRef.current = recommendations;
   const handleNextTrackRef = useRef(null);
   const handlePrevTrackRef = useRef(null);
+  const miniPlayerRef = useRef(null);
+  const fullPlayerRef = useRef(null);
+  const [playerSwipeDragX, setPlayerSwipeDragX] = useState(0);
+  const [isPlayerSwiping, setIsPlayerSwiping] = useState(false);
+  const [trackTransition, setTrackTransition] = useState({ key: 0, phase: 'idle', dir: null });
+  const playerSwipeRef = useRef({ startX: 0, startY: 0, swiped: false, suppressClick: false });
+  const miniWheelRef = useRef({
+    sumX: 0,
+    sumY: 0,
+    lockedUntil: 0,
+    waitingForGestureEnd: false,
+    lastEventAt: 0,
+    prevAbsDx: 0,
+    resetTimer: null
+  });
+  const lastSwipeTriggerAtRef = useRef(0);
+  const swipeAnimTimeoutRef = useRef(null);
+  const swipeIdleTimeoutRef = useRef(null);
   const [currentTime, setCurrentTime] = useState(0);
+  const [playlistPickerTrack, setPlaylistPickerTrack] = useState(null);
+  const [userPlaylistsList, setUserPlaylistsList] = useState([]);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [playlistToast, setPlaylistToast] = useState(null);
+  const playlistToastTimerRef = useRef(null);
 
   // Live navigation & modal refs for hardware Back button + Browser popstate
   const navStateRef = useRef({});
@@ -1067,7 +1144,8 @@ function App() {
     showSleepModal,
     showTasteModal,
     showAuthModal,
-    showSuggestions
+    showSuggestions,
+    playlistPickerTrack
   };
 
   const isHandlingPopRef = useRef(false);
@@ -1091,6 +1169,7 @@ function App() {
       const s = navStateRef.current;
 
       // 1. Close top-most modals / overlays first
+      if (s.playlistPickerTrack) { setPlaylistPickerTrack(null); return true; }
       if (s.showEQModal) { setShowEQModal(false); return true; }
       if (s.showSleepModal) { setShowSleepModal(false); return true; }
       if (s.showTasteModal) { setShowTasteModal(false); return true; }
@@ -1160,7 +1239,8 @@ function App() {
       (showTasteModal ? 1 : 0) +
       (showAuthModal ? 1 : 0) +
       (showFullPlayer ? 1 : 0) +
-      (selectedTrack ? 1 : 0);
+      (selectedTrack ? 1 : 0) +
+      (playlistPickerTrack ? 1 : 0);
 
     if (
       typeof window !== 'undefined' &&
@@ -2164,9 +2244,9 @@ function App() {
     }
   };
 
-  const handlePrevTrack = () => {
+  const handlePrevTrack = (forcePrev = false) => {
     if (!currentPlayingTrack) return;
-    if (currentTime > 3) {
+    if (forcePrev !== true && currentTime > 3) {
       handleSeek(0);
       return;
     }
@@ -2187,6 +2267,194 @@ function App() {
 
   handleNextTrackRef.current = handleNextTrack;
   handlePrevTrackRef.current = handlePrevTrack;
+
+  const triggerTrackSwipeTransition = (dir) => {
+    const now = Date.now();
+    if (now - lastSwipeTriggerAtRef.current < 380) return;
+    lastSwipeTriggerAtRef.current = now;
+
+    if (swipeAnimTimeoutRef.current) clearTimeout(swipeAnimTimeoutRef.current);
+    if (swipeIdleTimeoutRef.current) clearTimeout(swipeIdleTimeoutRef.current);
+
+    setIsPlayerSwiping(false);
+    setPlayerSwipeDragX(0);
+    setTrackTransition(prev => ({ key: prev.key, phase: 'exit', dir }));
+
+    swipeAnimTimeoutRef.current = setTimeout(() => {
+      if (dir === 'next') {
+        handleNextTrackRef.current?.();
+      } else {
+        handlePrevTrackRef.current?.(true);
+      }
+      setTrackTransition(prev => ({ key: prev.key + 1, phase: 'enter', dir }));
+      swipeIdleTimeoutRef.current = setTimeout(() => {
+        setTrackTransition(prev => ({ key: prev.key, phase: 'idle', dir: null }));
+      }, 350);
+    }, 120);
+  };
+
+  const createSwipePointerHandler = (ignoreSelector = 'button') => (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (ignoreSelector && e.target?.closest?.(ignoreSelector)) return;
+
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let swiped = false;
+    let cancelled = false;
+    playerSwipeRef.current = { startX, startY, swiped: false, suppressClick: false };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+
+    const onMove = (eMove) => {
+      if (cancelled || eMove.pointerId !== pointerId) return;
+      const dx = eMove.clientX - startX;
+      const dy = eMove.clientY - startY;
+
+      if (!swiped) {
+        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+          cancelled = true;
+          cleanup();
+          return;
+        }
+        if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+          swiped = true;
+          playerSwipeRef.current.swiped = true;
+          playerSwipeRef.current.suppressClick = true;
+          setIsPlayerSwiping(true);
+        }
+      }
+
+      if (swiped) {
+        const clampedDx = Math.max(-130, Math.min(130, dx));
+        setPlayerSwipeDragX(clampedDx);
+      }
+    };
+
+    const finishSwipe = (shouldTrigger, endClientX) => {
+      cleanup();
+      if (!swiped) return;
+      const dx = endClientX - startX;
+      if (shouldTrigger && dx <= -48) {
+        triggerTrackSwipeTransition('next');
+      } else if (shouldTrigger && dx >= 48) {
+        triggerTrackSwipeTransition('prev');
+      } else {
+        setIsPlayerSwiping(false);
+        setPlayerSwipeDragX(0);
+      }
+      setTimeout(() => {
+        playerSwipeRef.current.suppressClick = false;
+      }, 100);
+    };
+
+    const onUp = (eUp) => {
+      if (eUp.pointerId !== pointerId) return;
+      finishSwipe(true, eUp.clientX);
+    };
+    const onCancel = (eCancel) => {
+      if (eCancel.pointerId !== pointerId) return;
+      finishSwipe(false, eCancel.clientX);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const handleMiniPlayerPointerDown = createSwipePointerHandler('button');
+  const handleFullPlayerPointerDown = createSwipePointerHandler(
+    'button, input, select, a, .pill-wave-container, .sonic-queue-list, .full-player-lyrics-box, .sonicview-modal'
+  );
+
+  useEffect(() => {
+    const attachWheelSwipe = (el, { ignoreSelector = null } = {}) => {
+      if (!el) return () => {};
+      const onWheel = (e) => {
+        if (ignoreSelector && e.target?.closest?.(ignoreSelector)) return;
+        const rawDx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
+        const rawDy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const dx = rawDx !== 0 ? rawDx : (e.shiftKey ? rawDy : 0);
+        const dy = rawDx === 0 && e.shiftKey ? 0 : rawDy;
+
+        if (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25) return;
+        if (Math.abs(dx) >= 0.5 && Math.abs(dx) >= Math.abs(dy) * 0.6) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+
+        const now = Date.now();
+        const absDx = Math.abs(dx);
+        const state = miniWheelRef.current;
+
+        if (state.waitingForGestureEnd) {
+          const hasQuietGap = (now - state.lastEventAt) >= 140;
+          const isNewAccelerationSpike = now >= state.lockedUntil && absDx > Math.max(10, state.prevAbsDx * 2.2);
+          if (now < state.lockedUntil || (!hasQuietGap && !isNewAccelerationSpike)) {
+            state.lastEventAt = now;
+            state.prevAbsDx = absDx;
+            state.sumX = 0;
+            state.sumY = 0;
+            return;
+          }
+          state.waitingForGestureEnd = false;
+        }
+
+        state.lastEventAt = now;
+        state.prevAbsDx = absDx;
+        state.sumX += dx;
+        state.sumY += dy;
+        if (state.resetTimer) clearTimeout(state.resetTimer);
+        state.resetTimer = setTimeout(() => {
+          state.sumX = 0;
+          state.sumY = 0;
+        }, 200);
+
+        if (Math.abs(state.sumX) >= 20 && Math.abs(state.sumX) > Math.abs(state.sumY) * 0.75) {
+          const goNext = state.sumX > 0;
+          state.sumX = 0;
+          state.sumY = 0;
+          state.waitingForGestureEnd = true;
+          state.lockedUntil = now + 450;
+          triggerTrackSwipeTransition(goNext ? 'next' : 'prev');
+        }
+      };
+
+      el.addEventListener('wheel', onWheel, { passive: false });
+      return () => el.removeEventListener('wheel', onWheel);
+    };
+
+    const detachMini = attachWheelSwipe(miniPlayerRef.current);
+    const detachFull = attachWheelSwipe(fullPlayerRef.current, {
+      ignoreSelector: 'input, button, select, .pill-wave-container, .sonic-queue-list, .full-player-lyrics-box'
+    });
+    return () => {
+      detachMini();
+      detachFull();
+    };
+  }, [currentPlayingTrack, showFullPlayer]);
+
+  const trackStageEnterClass = trackTransition.phase === 'enter'
+    ? (trackTransition.dir === 'next' ? 'track-enter-next' : 'track-enter-prev')
+    : '';
+
+  const trackStageStyle = (isPlayerSwiping || playerSwipeDragX !== 0)
+    ? {
+        transform: `translateX(${playerSwipeDragX}px)`,
+        opacity: Math.max(0.4, 1 - Math.abs(playerSwipeDragX) / 220),
+        transition: isPlayerSwiping ? 'none' : 'transform 0.2s ease, opacity 0.2s ease'
+      }
+    : trackTransition.phase === 'exit'
+      ? {
+          transform: `translateX(${trackTransition.dir === 'next' ? -80 : 80}px)`,
+          opacity: 0,
+          transition: 'transform 0.12s ease-in, opacity 0.12s ease-in'
+        }
+      : undefined;
 
   return (
     <div className="sonicview-app">
@@ -2389,14 +2657,12 @@ function App() {
                           </button>
                         )}
                         <button 
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleTrackSelect(track);
-                          }}
+                          onClick={(e) => openPlaylistPicker(track, e)}
                           className="sonicview-quick-pick-btn"
-                          title="Music DNA"
+                          title="Add to Playlist"
+                          aria-label="Add to Playlist"
                         >
-                          <Activity size={14} />
+                          <Plus size={15} />
                         </button>
                       </div>
                     </div>
@@ -2831,15 +3097,12 @@ function App() {
                       <Heart size={16} fill={isTrackFav(track.id) ? '#ff4081' : 'none'} />
                     </button>
                     <button 
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleTrackSelect(track);
-                      }}
-                      className="sonicview-chip"
-                      style={{ padding: '4px 10px', fontSize: '0.75rem', gap: '4px' }}
-                      title="Analyze Music DNA"
+                      onClick={(e) => openPlaylistPicker(track, e)}
+                      className="sonicview-add-playlist-btn"
+                      title="Add to Playlist"
+                      aria-label="Add to Playlist"
                     >
-                      <Activity size={12} /> DNA
+                      <Plus size={16} />
                     </button>
                   </div>
                 ))}
@@ -3155,15 +3418,12 @@ function App() {
                         <Heart size={16} fill={isTrackFav(track.id) ? '#ff4081' : 'none'} />
                       </button>
                       <button 
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleTrackSelect(track);
-                        }}
-                        className="sonicview-chip"
-                        style={{ padding: '4px 10px', fontSize: '0.75rem', gap: '4px' }}
-                        title="Analyze Music DNA"
+                        onClick={(e) => openPlaylistPicker(track, e)}
+                        className="sonicview-add-playlist-btn"
+                        title="Add to Playlist"
+                        aria-label="Add to Playlist"
                       >
-                        <Activity size={12} /> DNA
+                        <Plus size={16} />
                       </button>
                     </div>
                   );
@@ -3420,24 +3680,42 @@ function App() {
           SONICVIEW DOCKED FLOATING MINI PLAYER
           ======================================================== */}
       {currentPlayingTrack && !showFullPlayer && (
-        <div className="sonicview-mini-player" onClick={() => setShowFullPlayer(true)}>
+        <div
+          ref={miniPlayerRef}
+          className="sonicview-mini-player"
+          onPointerDown={handleMiniPlayerPointerDown}
+          onClick={() => {
+            if (playerSwipeRef.current.suppressClick) {
+              playerSwipeRef.current.suppressClick = false;
+              return;
+            }
+            setShowFullPlayer(true);
+          }}
+        >
           {/* Progress bar line at bottom */}
           <div 
             className="sonicview-mini-progress"
             style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
           />
 
-          <img 
-            src={currentPlayingTrack.art || '/dna.png'} 
-            alt={currentPlayingTrack.title} 
-            className={`sonicview-mini-art ${isPlaying && !isLoadingStream ? 'rotating' : 'paused'}`} 
-          />
+          <div
+            key={`mini-${trackTransition.key}`}
+            className={`sonicview-mini-track-stage ${trackStageEnterClass}`}
+            style={trackStageStyle}
+          >
+            <img 
+              src={currentPlayingTrack.art || '/dna.png'} 
+              alt={currentPlayingTrack.title} 
+              draggable={false}
+              className={`sonicview-mini-art ${isPlaying && !isLoadingStream ? 'rotating' : 'paused'}`} 
+            />
 
-          <div className="sonicview-mini-info">
-            <span className="sonicview-mini-title">{currentPlayingTrack.title}</span>
-            <span className="sonicview-mini-artist">
-              {isLoadingStream ? '⚡ Loading audio...' : currentPlayingTrack.artist}
-            </span>
+            <div className="sonicview-mini-info">
+              <span className="sonicview-mini-title">{currentPlayingTrack.title}</span>
+              <span className="sonicview-mini-artist">
+                {isLoadingStream ? '⚡ Loading audio...' : currentPlayingTrack.artist}
+              </span>
+            </div>
           </div>
 
           <div className="sonicview-mini-controls" onClick={(e) => e.stopPropagation()}>
@@ -3472,7 +3750,12 @@ function App() {
           SONICVIEW FULL-SCREEN NOW PLAYING MODAL
           ======================================================== */}
       {showFullPlayer && currentPlayingTrack && (
-        <div className="full-player-modal" style={{ backgroundColor: appSettings.pureAmoledPlayer ? '#000000' : '#070709' }}>
+        <div
+          ref={fullPlayerRef}
+          className="full-player-modal"
+          onPointerDown={handleFullPlayerPointerDown}
+          style={{ backgroundColor: appSettings.pureAmoledPlayer ? '#000000' : '#070709' }}
+        >
           {/* SonicView Fluid Liquid Glow Background */}
           <div className="canvas-video-container">
             <div className="sonic-fluid-canvas">
@@ -3739,36 +4022,47 @@ function App() {
           <div className="full-player-content" style={{ zIndex: 10, position: 'relative' }}>
             {/* Left: Album Art, Metadata, Controls & Volume */}
             <div className="full-player-left">
-              <div className={`full-player-art-wrapper ${isPlaying ? 'rotating' : 'paused'}`}>
-                <img src={getHighResArt(currentPlayingTrack.art)} alt={currentPlayingTrack.title} className="full-player-art-image" />
-              </div>
-
-              {/* Title, Artist & Like/Favorite Button */}
-              <div style={{ marginTop: 'min(1.25rem, 2vh)', width: '100%', padding: '0 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <h2 className="full-player-title-large">{currentPlayingTrack.title}</h2>
-                  <p className="full-player-artist-large">{currentPlayingTrack.artist}</p>
+              <div
+                key={`full-${trackTransition.key}`}
+                className={`full-player-track-stage ${trackStageEnterClass}`}
+                style={trackStageStyle}
+              >
+                <div className={`full-player-art-wrapper ${isPlaying ? 'rotating' : 'paused'}`}>
+                  <img
+                    src={getHighResArt(currentPlayingTrack.art)}
+                    alt={currentPlayingTrack.title}
+                    draggable={false}
+                    className="full-player-art-image"
+                  />
                 </div>
-                <button 
-                  onClick={(e) => handleToggleFavorite(currentPlayingTrack, e)}
-                  style={{ 
-                    marginLeft: '12px', 
-                    color: isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'rgba(255,255,255,0.4)', 
-                    background: 'rgba(255,255,255,0.06)', 
-                    borderRadius: '50%', 
-                    width: '42px', 
-                    height: '42px', 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    justifyContent: 'center', 
-                    border: 'none', 
-                    cursor: 'pointer', 
-                    flexShrink: 0 
-                  }}
-                  title={isTrackFav(currentPlayingTrack.id) ? "In Favorites" : "Add to Favorites"}
-                >
-                  <Heart size={22} fill={isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'none'} />
-                </button>
+
+                {/* Title, Artist & Like/Favorite Button */}
+                <div style={{ marginTop: 'min(1.25rem, 2vh)', width: '100%', padding: '0 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <h2 className="full-player-title-large">{currentPlayingTrack.title}</h2>
+                    <p className="full-player-artist-large">{currentPlayingTrack.artist}</p>
+                  </div>
+                  <button 
+                    onClick={(e) => handleToggleFavorite(currentPlayingTrack, e)}
+                    style={{ 
+                      marginLeft: '12px', 
+                      color: isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'rgba(255,255,255,0.4)', 
+                      background: 'rgba(255,255,255,0.06)', 
+                      borderRadius: '50%', 
+                      width: '42px', 
+                      height: '42px', 
+                      display: 'flex', 
+                      alignItems: 'center', 
+                      justifyContent: 'center', 
+                      border: 'none', 
+                      cursor: 'pointer', 
+                      flexShrink: 0 
+                    }}
+                    title={isTrackFav(currentPlayingTrack.id) ? "In Favorites" : "Add to Favorites"}
+                  >
+                    <Heart size={22} fill={isTrackFav(currentPlayingTrack.id) ? '#ff4081' : 'none'} />
+                  </button>
+                </div>
               </div>
 
               {/* Scrubber Progress Bar */}
@@ -4250,6 +4544,162 @@ function App() {
           <span>Settings</span>
         </button>
       </nav>
+      {/* Add to Playlist Modal */}
+      {playlistPickerTrack && (
+        <div
+          className="sonicview-modal-backdrop"
+          style={{ zIndex: 2500 }}
+          onClick={() => setPlaylistPickerTrack(null)}
+        >
+          <div
+            className="sonicview-modal sonicview-playlist-picker-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '420px' }}
+          >
+            <div className="sonicview-modal-header" style={{ marginBottom: '1rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
+                <img
+                  src={playlistPickerTrack.art || '/dna.png'}
+                  alt={playlistPickerTrack.title}
+                  style={{ width: '44px', height: '44px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--accent-color)', fontWeight: 700 }}>
+                    Add to Library Playlist
+                  </div>
+                  <h3 style={{ margin: '2px 0 0', fontSize: '1rem', fontWeight: 700, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {playlistPickerTrack.title}
+                  </h3>
+                  <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {playlistPickerTrack.artist}
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => setPlaylistPickerTrack(null)}
+                style={{ background: 'rgba(255,255,255,0.08)', border: 'none', color: '#fff', width: '32px', height: '32px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0, marginLeft: '10px' }}
+                title="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Existing Library Playlists */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '240px', overflowY: 'auto', marginBottom: '1rem' }}>
+              {userPlaylistsList.length > 0 ? (
+                userPlaylistsList.map((pl) => {
+                  const isAdded = (pl.tracks || []).some(t => t.id === playlistPickerTrack.id);
+                  return (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      onClick={() => handleAddTrackToPlaylist(pl)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '12px',
+                        width: '100%',
+                        padding: '10px 12px',
+                        borderRadius: '14px',
+                        background: isAdded ? 'rgba(16, 185, 129, 0.12)' : 'rgba(255, 255, 255, 0.05)',
+                        border: isAdded ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(255, 255, 255, 0.08)',
+                        color: '#fff',
+                        cursor: 'pointer',
+                        textAlign: 'left'
+                      }}
+                    >
+                      <img
+                        src={pl.art || pl.tracks?.[0]?.art || '/music_placeholder.svg'}
+                        alt={pl.title}
+                        style={{ width: '40px', height: '40px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
+                        onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: '0.9rem', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {pl.title}
+                        </div>
+                        <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>
+                          {(pl.tracks || []).length} {(pl.tracks || []).length === 1 ? 'song' : 'songs'}
+                        </div>
+                      </div>
+                      {isAdded ? (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', fontWeight: 700, color: '#10b981' }}>
+                          <CheckCircle2 size={15} /> Added
+                        </span>
+                      ) : (
+                        <Plus size={18} color="rgba(255,255,255,0.7)" />
+                      )}
+                    </button>
+                  );
+                })
+              ) : (
+                <div style={{ textAlign: 'center', padding: '1rem', borderRadius: '14px', background: 'rgba(255,255,255,0.03)', color: 'rgba(255,255,255,0.55)', fontSize: '0.84rem' }}>
+                  No playlists in your Library yet. Create one below to add this song.
+                </div>
+              )}
+            </div>
+
+            {/* Quick Create New Playlist */}
+            <form onSubmit={handleCreateAndAddPlaylist} style={{ display: 'flex', gap: '8px', paddingTop: '0.75rem', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+              <input
+                type="text"
+                placeholder="New playlist name..."
+                value={newPlaylistName}
+                onChange={(e) => setNewPlaylistName(e.target.value)}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  padding: '9px 12px',
+                  borderRadius: '12px',
+                  border: '1px solid rgba(255,255,255,0.14)',
+                  background: 'rgba(255,255,255,0.06)',
+                  color: '#fff',
+                  fontSize: '0.86rem',
+                  outline: 'none'
+                }}
+              />
+              <button
+                type="submit"
+                disabled={!newPlaylistName.trim()}
+                className="sonicview-primary-btn"
+                style={{ padding: '9px 14px', borderRadius: '12px', fontSize: '0.84rem', whiteSpace: 'nowrap', opacity: newPlaylistName.trim() ? 1 : 0.5 }}
+              >
+                <Plus size={14} /> Create
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Playlist Action Toast */}
+      {playlistToast && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: 'rgba(20, 20, 30, 0.95)',
+            border: '1px solid var(--accent-color)',
+            color: '#fff',
+            padding: '10px 18px',
+            borderRadius: '999px',
+            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.6)',
+            zIndex: 9999,
+            fontSize: '0.84rem',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            backdropFilter: 'blur(12px)',
+            pointerEvents: 'none'
+          }}
+        >
+          <CheckCircle2 size={15} color="#10b981" />
+          {playlistToast}
+        </div>
+      )}
+
       {/* Google Authentication & Real Account Modal */}
       <GoogleAuthModal 
         isOpen={showAuthModal}

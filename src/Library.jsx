@@ -218,6 +218,16 @@ export default function Library({
   }, [activeFilter]);
 
   useEffect(() => {
+    const handlePlaylistsUpdated = () => {
+      const updated = getUserPlaylists() || [];
+      setUserPlaylists(updated);
+      setSelectedPlaylist(prev => (prev ? updated.find(p => p.id === prev.id) || prev : null));
+    };
+    window.addEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
+    return () => window.removeEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
+  }, []);
+
+  useEffect(() => {
     const handleOpenImport = () => {
       setShowImportModal(true);
     };

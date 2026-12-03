@@ -2579,6 +2579,32 @@ img.canvas-iframe {
    SONICVIEW DOCKED FLOATING MINI PLAYER
    ========================================================== */
 
+html,
+body {
+  overscroll-behavior-x: none;
+}
+
+.sonicview-add-playlist-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.sonicview-add-playlist-btn:hover {
+  background: var(--accent-color, #a855f7);
+  border-color: var(--accent-color, #a855f7);
+  transform: scale(1.06);
+}
+
 .sonicview-mini-player {
   position: fixed;
   bottom: calc(72px + env(safe-area-inset-bottom, 8px));
@@ -2599,6 +2625,10 @@ img.canvas-iframe {
   z-index: 999;
   cursor: pointer;
   overflow: hidden;
+  touch-action: pan-y;
+  overscroll-behavior-x: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: transform 0.2s ease, box-shadow 0.2s ease;
   animation: slideUpMini 0.25s ease-out;
 }
@@ -2620,6 +2650,65 @@ img.canvas-iframe {
   background: var(--accent-color, #a855f7);
   box-shadow: 0 0 8px var(--accent-color, #a855f7);
   border-radius: 0 2px 2px 0;
+}
+
+.sonicview-mini-track-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  will-change: transform, opacity;
+}
+
+.full-player-modal {
+  touch-action: pan-y;
+  overscroll-behavior-x: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.full-player-left {
+  overflow-x: clip;
+  touch-action: pan-y;
+}
+
+.full-player-track-stage {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  will-change: transform, opacity;
+}
+
+.track-enter-next {
+  animation: trackSlideInNext 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.track-enter-prev {
+  animation: trackSlideInPrev 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes trackSlideInNext {
+  from {
+    transform: translateX(76px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes trackSlideInPrev {
+  from {
+    transform: translateX(-76px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
 }
 
 .sonicview-mini-art {
