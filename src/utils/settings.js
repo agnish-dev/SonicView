@@ -121,10 +121,10 @@ export function applyThemeToDOM(settings) {
 
   root.style.setProperty('--bg-gradient', bgGradient);
 
-  // Apply directly to body and documentElement
+  // Apply directly to body and documentElement (use scroll attachment for 120Hz mobile compositing)
   document.body.style.backgroundColor = AMOLED_THEME.bg;
   document.body.style.backgroundImage = bgGradient;
-  document.body.style.backgroundAttachment = 'fixed';
+  document.body.style.backgroundAttachment = 'scroll';
 }
 
 export function exportLibraryBackup() {

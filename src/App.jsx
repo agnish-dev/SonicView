@@ -63,7 +63,11 @@ import {
   recordPlaybackFeedback,
   getUserPlaylists,
   saveUserPlaylist,
-  syncPlaylistWithTasteProfile
+  syncPlaylistWithTasteProfile,
+  getRecentSearches,
+  addRecentSearch,
+  removeRecentSearch,
+  clearRecentSearches
 } from './utils/db.js';
 import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient } from './utils/ytClient.js';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
@@ -830,6 +834,7 @@ function App() {
   const [searchResults, setSearchResults] = useState([]);
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [recentSearches, setRecentSearches] = useState(() => getRecentSearches());
   const searchTimeout = useRef(null);
   const suggestTimeout = useRef(null);
   const searchAbortRef = useRef(null);
@@ -2160,6 +2165,7 @@ function App() {
     setShowSuggestions(false);
     if (searchTimeout.current) clearTimeout(searchTimeout.current);
     if (suggestTimeout.current) clearTimeout(suggestTimeout.current);
+    setRecentSearches(addRecentSearch(query.trim()));
     navigateTab('search');
     executeLiveSearch(query);
   };
@@ -3340,6 +3346,7 @@ function App() {
                       onClick={() => {
                         setQuery(text);
                         setShowSuggestions(false);
+                        setRecentSearches(addRecentSearch(text));
                         executeLiveSearch(text);
                       }}
                     >
@@ -3367,7 +3374,10 @@ function App() {
                   return (
                     <div 
                       key={track.id}
-                      onClick={() => handlePlayTrack(track)}
+                      onClick={() => {
+                        setRecentSearches(addRecentSearch({ query: track.title, track }));
+                        handlePlayTrack(track);
+                      }}
                       className={`sonicview-list-item ${currentPlayingTrack?.id === track.id ? 'active' : ''}`}
                       style={isTopHit ? {
                         background: 'linear-gradient(90deg, rgba(255, 64, 129, 0.12) 0%, rgba(124, 77, 255, 0.08) 100%)',
@@ -3428,6 +3438,113 @@ function App() {
                     </div>
                   );
                 })}
+              </div>
+            ) : !query.trim() && recentSearches.length > 0 ? (
+              <div className="sonicview-list-view sonicview-recent-searches">
+                <div className="sonicview-section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <h2 className="sonicview-section-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <History size={18} color="var(--accent-color)" /> Recent Searches
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setRecentSearches(clearRecentSearches())}
+                    className="sonicview-chip"
+                    style={{ fontSize: '0.76rem', padding: '4px 12px' }}
+                  >
+                    Clear all
+                  </button>
+                </div>
+                {recentSearches.map((item) => (
+                  <div
+                    key={item.id || item.query}
+                    onClick={() => {
+                      setQuery(item.query);
+                      setShowSuggestions(false);
+                      setRecentSearches(addRecentSearch(item));
+                      executeLiveSearch(item.query);
+                    }}
+                    className="sonicview-list-item"
+                  >
+                    {item.track ? (
+                      <div className="sonicview-list-art-box">
+                        <img
+                          src={item.track.art || `https://i.ytimg.com/vi/${item.track.id}/hqdefault.jpg`}
+                          alt={item.track.title}
+                          className="sonicview-list-art"
+                          referrerPolicy="no-referrer"
+                          onLoad={handleArtworkLoad}
+                          onError={(e) => handleArtworkError(e, item.track.id)}
+                        />
+                        <div className="sonicview-list-play-overlay">
+                          <Play size={16} fill="white" />
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          width: '48px',
+                          height: '48px',
+                          borderRadius: '10px',
+                          background: 'rgba(255, 255, 255, 0.06)',
+                          border: '1px solid rgba(255, 255, 255, 0.1)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0
+                        }}
+                      >
+                        <History size={18} color="rgba(255, 255, 255, 0.65)" />
+                      </div>
+                    )}
+                    <div className="sonicview-list-info">
+                      <div className="sonicview-list-title">
+                        {item.track ? item.track.title : item.query}
+                      </div>
+                      <div className="sonicview-list-artist">
+                        {item.track ? (
+                          <>
+                            <span>{item.track.artist}</span>
+                            {item.track.duration && (
+                              <>
+                                <span>•</span>
+                                <span>{item.track.duration}</span>
+                              </>
+                            )}
+                          </>
+                        ) : (
+                          <span>Recent search</span>
+                        )}
+                      </div>
+                    </div>
+                    {item.track && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRecentSearches(addRecentSearch(item));
+                          handlePlayTrack(item.track);
+                        }}
+                        className="sonicview-add-playlist-btn"
+                        title="Play"
+                        aria-label="Play"
+                      >
+                        <Play size={14} fill="currentColor" style={{ marginLeft: '1px' }} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRecentSearches(removeRecentSearch(item.id || item.query));
+                      }}
+                      style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.45)', cursor: 'pointer', padding: '6px' }}
+                      title="Remove from recent searches"
+                      aria-label="Remove from recent searches"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                ))}
               </div>
             ) : !query && (
               <div className="sonicview-empty-state">

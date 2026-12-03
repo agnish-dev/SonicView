@@ -632,6 +632,89 @@ export const syncPlaylistWithTasteProfile = (tracks) => {
   }
 };
 
+const SEARCH_HISTORY_KEY = 'sonicview_recent_searches';
+const MAX_RECENT_SEARCHES = 25;
+
+export const getRecentSearches = () => {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+export const addRecentSearch = (entry) => {
+  try {
+    const isObj = entry && typeof entry === 'object';
+    const rawQuery = isObj ? entry.query : entry;
+    const trimmed = (rawQuery || '').trim();
+    const track = isObj && entry.track?.id ? {
+      id: entry.track.id,
+      title: entry.track.title || trimmed,
+      artist: entry.track.artist || 'Unknown Artist',
+      art: entry.track.art || '',
+      duration: entry.track.duration || '',
+      year: entry.track.year || ''
+    } : null;
+
+    if (!trimmed && !track) return getRecentSearches();
+    const queryText = trimmed || track.title;
+    const normalized = queryText.toLowerCase();
+
+    let list = getRecentSearches();
+    const existing = list.find(item =>
+      (track && item.track?.id === track.id) ||
+      (item.query || '').toLowerCase() === normalized
+    );
+
+    list = list.filter(item =>
+      !(
+        (track && item.track?.id === track.id) ||
+        (item.query || '').toLowerCase() === normalized
+      )
+    );
+
+    const nextItem = {
+      id: track?.id ? `track:${track.id}` : `q:${normalized}`,
+      query: queryText,
+      track: track || existing?.track || null,
+      timestamp: Date.now()
+    };
+
+    list.unshift(nextItem);
+    if (list.length > MAX_RECENT_SEARCHES) {
+      list = list.slice(0, MAX_RECENT_SEARCHES);
+    }
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list));
+    return list;
+  } catch (err) {
+    console.error('Failed to save recent search', err);
+    return getRecentSearches();
+  }
+};
+
+export const removeRecentSearch = (idOrQuery) => {
+  try {
+    const target = (idOrQuery || '').toLowerCase();
+    const list = getRecentSearches().filter(item =>
+      item.id !== idOrQuery && (item.query || '').toLowerCase() !== target
+    );
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list));
+    return list;
+  } catch {
+    return getRecentSearches();
+  }
+};
+
+export const clearRecentSearches = () => {
+  try {
+    localStorage.removeItem(SEARCH_HISTORY_KEY);
+  } catch {}
+  return [];
+};
+
 
 
 

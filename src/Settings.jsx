@@ -17,7 +17,6 @@ import {
   Activity,
   Layers,
   ShieldCheck,
-  Lock,
   LogOut,
   User,
   CheckCircle2
@@ -48,7 +47,6 @@ export default function Settings({
   const [toastMessage, setToastMessage] = useState(null);
   const [currentUser, setCurrentUser] = useState(() => getStoredUser());
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [showSecurityDetails, setShowSecurityDetails] = useState(false);
   const fileInputRef = useRef(null);
 
   const showToast = (msg) => {
@@ -188,9 +186,6 @@ export default function Settings({
           <div className="sonicview-settings-group-header">
             <ShieldCheck size={18} color="#10b981" />
             <h3>Google Account & Identity</h3>
-            <span className="sonicview-security-pill" style={{ marginLeft: 'auto' }}>
-              <Lock size={11} /> 256-Bit OIDC
-            </span>
           </div>
 
           <div className="sonicview-settings-card">
@@ -261,7 +256,7 @@ export default function Settings({
                 </div>
 
                 {/* Sign-in Buttons */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                   <button 
                     className="sonicview-google-btn"
                     onClick={handleGoogleSignInClick}
@@ -278,47 +273,6 @@ export default function Settings({
                 </div>
               </div>
             )}
-
-            {/* Zero-Trust Security Guarantee Box */}
-            <div className="sonicview-security-notice">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span className="sonicview-security-badge">
-                  <ShieldCheck size={14} /> Hacker-Proof Zero-Trust Architecture
-                </span>
-                <button 
-                  onClick={() => setShowSecurityDetails(!showSecurityDetails)}
-                  style={{ background: 'transparent', border: 'none', color: '#10b981', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
-                >
-                  {showSecurityDetails ? 'Hide Details' : 'How Your Account Is Protected'}
-                </button>
-              </div>
-
-              <div style={{ fontSize: '0.78rem', color: 'rgba(255, 255, 255, 0.75)', lineHeight: 1.45, marginTop: '2px' }}>
-                SonicView uses official Google Identity OpenID Connect (OIDC). The app <strong>never sees or stores your password</strong> and cannot access your private Google data.
-              </div>
-
-              {showSecurityDetails && (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px', marginTop: '8px', paddingTop: '8px', borderTop: '1px solid rgba(16, 185, 129, 0.2)' }}>
-                  <div style={{ background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '8px' }}>
-                    <div style={{ fontWeight: 700, fontSize: '0.75rem', color: '#34d399', marginBottom: '2px' }}>🔒 Zero-Password Handling</div>
-                    <div style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.6)' }}>Your password is never entered or handled in this app. Authentication runs exclusively on accounts.google.com.</div>
-                  </div>
-                  <div style={{ background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '8px' }}>
-                    <div style={{ fontWeight: 700, fontSize: '0.75rem', color: '#34d399', marginBottom: '2px' }}>🚫 Minimum Read-Only Scope</div>
-                    <div style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.6)' }}>Only reads your public display name and avatar. No access to Gmail, Google Drive, or Google Pay.</div>
-                  </div>
-                  <div style={{ background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '8px' }}>
-                    <div style={{ fontWeight: 700, fontSize: '0.75rem', color: '#34d399', marginBottom: '2px' }}>🛡️ Anti-Hacker Token Isolation</div>
-                    <div style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.6)' }}>Even if an attacker decompiles the APK or inspects device memory, zero Google master secrets or passwords exist.</div>
-                  </div>
-                  <div style={{ background: 'rgba(0,0,0,0.2)', padding: '8px', borderRadius: '8px' }}>
-                    <div style={{ fontWeight: 700, fontSize: '0.75rem', color: '#34d399', marginBottom: '2px' }}>🔐 256-Bit Cryptographic JWT</div>
-                    <div style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.6)' }}>Sessions are signed with Google's public key infrastructure and automatically expire.</div>
-                  </div>
-                </div>
-              )}
-            </div>
-
           </div>
         </div>
 

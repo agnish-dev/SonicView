@@ -1591,14 +1591,14 @@ img.canvas-iframe {
 /* Overall Container & SafeArea */
 .sonicview-app {
   min-height: 100vh;
-  background-color: var(--bg-color, #0b0a12);
+  background-color: var(--bg-color, #000000);
   background-image: var(--bg-gradient, none);
-  background-attachment: fixed;
+  background-attachment: scroll;
   color: #ffffff;
   padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px));
   position: relative;
-  overflow-x: hidden;
-  transition: background-color 0.3s ease, background-image 0.3s ease;
+  overflow-x: clip;
+  transition: background-color 0.3s ease;
 }
 
 /* SonicView Screen Container */
@@ -1798,6 +1798,9 @@ img.canvas-iframe {
   gap: 8px 14px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  contain: layout style;
   padding: 4px 0 16px;
   scrollbar-width: none;
 }
@@ -1814,7 +1817,8 @@ img.canvas-iframe {
   border-radius: 12px;
   scroll-snap-align: start;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+  contain: layout style paint;
+  transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1), border-color 0.2s cubic-bezier(0.2, 0, 0, 1), transform 0.2s cubic-bezier(0.2, 0, 0, 1);
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid transparent;
 }
@@ -2267,6 +2271,10 @@ img.canvas-iframe {
   overflow-x: auto;
   padding: 0.5rem 0 1.25rem;
   scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  content-visibility: auto;
+  contain-intrinsic-size: 0 220px;
   scrollbar-width: none;
 }
 
@@ -2281,6 +2289,7 @@ img.canvas-iframe {
   min-width: 0;
   scroll-snap-align: start;
   cursor: pointer;
+  contain: layout style paint;
   transition: transform 0.25s cubic-bezier(0.2, 0, 0, 1);
   box-sizing: border-box;
 }
@@ -2317,8 +2326,7 @@ img.canvas-iframe {
 .sonicview-card-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(2px);
+  background: rgba(0, 0, 0, 0.45);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2389,7 +2397,8 @@ img.canvas-iframe {
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.05);
   cursor: pointer;
-  transition: all 0.2s ease;
+  contain: layout style paint;
+  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
 }
 
 .sonicview-list-item:hover {
@@ -2582,6 +2591,9 @@ img.canvas-iframe {
 html,
 body {
   overscroll-behavior-x: none;
+  overflow-x: clip;
+  background-attachment: scroll !important;
+  -webkit-overflow-scrolling: touch;
 }
 
 .sonicview-add-playlist-btn {
@@ -2612,9 +2624,9 @@ body {
   right: 12px;
   max-width: 650px;
   margin: 0 auto;
-  background: rgba(20, 20, 26, 0.88);
-  backdrop-filter: blur(30px) saturate(190%);
-  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  background: rgba(16, 16, 22, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 18px;
   padding: 8px 14px 8px 10px;
@@ -2625,6 +2637,8 @@ body {
   z-index: 999;
   cursor: pointer;
   overflow: hidden;
+  transform: translateZ(0);
+  contain: layout style paint;
   touch-action: pan-y;
   overscroll-behavior-x: none;
   user-select: none;
@@ -2799,14 +2813,31 @@ body {
   right: 0;
   height: calc(64px + env(safe-area-inset-bottom, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  background: rgba(11, 11, 16, 0.88);
-  backdrop-filter: blur(30px) saturate(200%);
-  -webkit-backdrop-filter: blur(30px) saturate(200%);
+  background: rgba(10, 10, 14, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   justify-content: space-around;
   align-items: center;
   z-index: 1000;
+  transform: translateZ(0);
+  contain: layout style paint;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .sonicview-bottom-nav,
+  .sonicview-mini-player {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: rgba(10, 10, 14, 0.96);
+  }
+
+  .sonicview-chip,
+  .sonicview-search-bar-wrap {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 .sonicview-nav-item {
