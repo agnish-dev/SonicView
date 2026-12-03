@@ -2201,28 +2201,6 @@ function App() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {/* Quality Selector */}
-          <select 
-            className="sonicview-quality-select"
-            value={audioQuality} 
-            onChange={(e) => setAudioQuality(e.target.value)}
-            title="Audio Quality"
-          >
-            <option value="standard">128k Standard</option>
-            <option value="good">192k High</option>
-            <option value="high">256k Hi-Res</option>
-          </select>
-
-          {/* Quick Search Shortcut */}
-          <button 
-            className="sonicview-avatar-btn" 
-            onClick={() => navigateTab('search')}
-            title="Search Music"
-            style={{ background: 'rgba(255, 255, 255, 0.08)', border: '1px solid rgba(255, 255, 255, 0.12)' }}
-          >
-            <Search size={15} />
-          </button>
-
           {/* User Profile Avatar / Music Taste Profile / Google Account */}
           {currentUser ? (
             <button 
@@ -2258,19 +2236,6 @@ function App() {
               <span>Sign in</span>
             </button>
           )}
-
-          {/* Settings Shortcut Button */}
-          <button 
-            className={`sonicview-avatar-btn ${activeTab === 'settings' ? 'active' : ''}`}
-            onClick={() => navigateTab('settings')}
-            title="App Settings"
-            style={{ 
-              background: activeTab === 'settings' ? 'var(--accent-color)' : 'rgba(255, 255, 255, 0.08)',
-              border: '1px solid rgba(255, 255, 255, 0.12)' 
-            }}
-          >
-            <SettingsIcon size={15} />
-          </button>
 
           {/* Install PWA Button if available */}
           {deferredPrompt && (
@@ -2339,50 +2304,6 @@ function App() {
                   </button>
                 );
               })}
-            </div>
-
-            {/* ----------------------------------------------------
-                SONICVIEW DISCOVERY STATION (ACOUSTIC DNA ENGINE)
-                ---------------------------------------------------- */}
-            <div className="sonicview-discovery-hero">
-              <div className="sonicview-discovery-hero-content">
-                <div className="sonicview-discovery-badge">
-                  <Sparkles size={12} /> ACOUSTIC DNA DISCOVERY
-                </div>
-                <h2 className="sonicview-discovery-title">SonicView Discovery Station</h2>
-                <p className="sonicview-discovery-desc">
-                  An endless stream of fresh music calibrated mathematically to your acoustic profile. Strict novelty filter — you will never hear a repeated song.
-                </p>
-                <div className="sonicview-discovery-actions">
-                  <button 
-                    className={`sonicview-discovery-play-btn ${isDiscoveryMode ? 'active' : ''}`}
-                    onClick={() => handleStartDiscoveryStation()}
-                    disabled={isDiscoveryLoading}
-                  >
-                    {isDiscoveryLoading ? (
-                      <div className="spinner" style={{ width: 14, height: 14, border: '2px solid rgba(0,0,0,0.3)', borderTop: '2px solid #000' }} />
-                    ) : (
-                      <Play size={15} fill="currentColor" />
-                    )}
-                    {isDiscoveryMode ? 'Discovery Radio Active' : 'Start Discovery Radio'}
-                  </button>
-                  {isDiscoveryMode && (
-                    <button 
-                      className="dna-discovery-pill active"
-                      onClick={() => setIsDiscoveryMode(false)}
-                      title="Disable Continuous Discovery Mode"
-                    >
-                      <X size={12} /> Exit Discovery
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="sonicview-discovery-radar-graphic">
-                <div className="radar-circle radar-c1" />
-                <div className="radar-circle radar-c2" />
-                <div className="radar-circle radar-c3" />
-                <Compass size={34} className="radar-icon-pulse" />
-              </div>
             </div>
 
             {/* ----------------------------------------------------
