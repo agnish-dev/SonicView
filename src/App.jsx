@@ -1479,6 +1479,19 @@ function App() {
       prefetchTimeoutRef.current = null;
     }
 
+    // Immediately pause any ongoing playback so the previous track doesn't keep playing while the new one loads
+    if (audioRef.current) {
+      try { audioRef.current.pause(); } catch (e) {}
+    }
+    if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
+      try { ytPlayerRef.current.pauseVideo(); } catch (e) {}
+    }
+    if (window.AndroidAudio && typeof window.AndroidAudio.pause === 'function') {
+      try { window.AndroidAudio.pause(); } catch (e) {}
+    }
+    setCurrentTime(0);
+    setDuration(0);
+
     if (currentPlayingTrack && currentPlayingTrack.id !== track.id) {
       triggerPlaybackFeedback(currentPlayingTrack, false, true);
     }
@@ -1550,6 +1563,19 @@ function App() {
       loadPersonalizedFeed(updatedTaste);
     }
 
+    // Immediately stop/pause any previously playing audio so old song never bleeds while loading the new one
+    if (audioRef.current) {
+      try {
+        audioRef.current.pause();
+      } catch (e) {}
+    }
+    if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
+      try { ytPlayerRef.current.pauseVideo(); } catch (e) {}
+    }
+    if (window.AndroidAudio && typeof window.AndroidAudio.pause === 'function') {
+      try { window.AndroidAudio.pause(); } catch (e) {}
+    }
+
     // 1. Only initialize WebAudio EQ in browser / HTML5 mode (Android native ExoPlayer uses native DSP EQ)
     if (audioRef.current && !window.AndroidAudio) {
       try {
@@ -1557,14 +1583,12 @@ function App() {
         initWebAudioEQ(audioRef.current);
       } catch (e) {}
     }
+    setStreamUrl(null);
+    setCurrentTime(0);
+    setDuration(0);
     setCurrentPlayingTrack(track);
     setIsPlaying(true);
-    // Instant UI responsiveness: only show stream loading on Android when resolving remote stream
-    if (window.AndroidAudio && !track.isOffline) {
-      setIsLoadingStream(true);
-    } else {
-      setIsLoadingStream(false);
-    }
+    setIsLoadingStream(!track.isOffline);
 
     // 2. Pre-fetch / queue next track in background for 0-second skip & screen-off continuation
     prefetchTimeoutRef.current = setTimeout(() => {

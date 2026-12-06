@@ -1464,7 +1464,14 @@ public class SonicViewPlaybackService extends Service {
             this.userPausedOrStopped = false;
             this.cachedIsBuffering = true;
             this.cachedIsPlaying = false;
+            this.cachedPositionMs = 0;
+            this.cachedDurationMs = 0;
             this.nextVideoId = "";
+            if (player != null) {
+                try {
+                    player.pause();
+                } catch (Exception ignored) {}
+            }
             syncQueueIndexToVideoId(this.currentVideoId);
             try {
                 Intent serviceIntent = new Intent(this, SonicViewPlaybackService.class);
