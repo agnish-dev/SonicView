@@ -116,6 +116,21 @@ const isReachableBackend = (base) => {
   return Boolean(base || window.location.port === '5173');
 };
 
+const isWebDemoMode = () =>
+  typeof window !== 'undefined' &&
+  !window.AndroidAudio &&
+  !window.Capacitor?.isNativePlatform?.();
+
+const parseDurationSeconds = (dur) => {
+  if (typeof dur === 'number' && dur > 0) return dur;
+  if (typeof dur !== 'string' || !dur.includes(':')) return 210;
+  const parts = dur.trim().split(':').map(Number);
+  if (parts.some((n) => Number.isNaN(n))) return 210;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 210;
+};
+
 // On-device next-track stream pre-warming for native ExoPlayer (0 server load)
 let webPrefetchAudio = null;
 const prefetchTrackStream = (trackId, quality = 'high', warmAudioBuffer = false) => {
@@ -1820,12 +1835,13 @@ function App() {
         return;
       }
 
-      // 2. Web Browser Mode: Instant Zero-Lag Direct YouTube Player (0 server load)
+      // 2. Web Browser Demo Mode: Replicates full UI, progress & controls without playing audio
       if (!window.AndroidAudio) {
         setStreamUrl(null);
         setIsLoadingStream(false);
+        setDuration(parseDurationSeconds(currentPlayingTrack.duration));
+        setCurrentTime(0);
         setIsPlaying(true);
-        initOrUpdateYouTubePlayer(currentPlayingTrack.id);
         return;
       }
 
@@ -1861,6 +1877,23 @@ function App() {
       active = false;
     };
   }, [currentPlayingTrack, audioQuality]);
+
+  // Web Demo Mode simulated playback timer (no audio stream played on web)
+  useEffect(() => {
+    if (!isWebDemoMode() || !isPlaying || !currentPlayingTrack || currentPlayingTrack.isOffline) return;
+    const id = setInterval(() => {
+      setCurrentTime((prev) => {
+        const next = prev + 1;
+        if (duration > 0 && next >= duration) {
+          setTimeout(() => handleNextTrackRef.current?.(), 0);
+          return 0;
+        }
+        trackDwellSecondsRef.current = next;
+        return next;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [isPlaying, currentPlayingTrack, duration]);
 
   // Handle Play/Pause uniformly across Native ExoPlayer, HTML5 <audio>, and YouTube IFrame fallback
   const togglePlay = (e) => {
@@ -2559,6 +2592,24 @@ function App() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {isWebDemoMode() && (
+            <a
+              href="/#releases"
+              className="sonicview-chip"
+              style={{
+                background: 'rgba(168, 85, 247, 0.16)',
+                borderColor: 'rgba(168, 85, 247, 0.4)',
+                color: '#e9d5ff',
+                padding: '6px 12px',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                textDecoration: 'none'
+              }}
+              title="Download Android APK for full audio streaming"
+            >
+              <Download size={13} /> Get APK
+            </a>
+          )}
           {/* User Profile Avatar / Music Taste Profile / Google Account */}
           {currentUser ? (
             <button 

@@ -169,7 +169,7 @@ export default function Website({ onLaunchApp }) {
                 gap: '6px'
               }}
             >
-              <Play size={13} fill="currentColor" /> Open Web App
+              <Play size={13} fill="currentColor" /> Try Demo
             </button>
             <a
               href={latest.apkUrl}
@@ -307,7 +307,7 @@ export default function Website({ onLaunchApp }) {
               gap: '8px'
             }}
           >
-            <Play size={16} fill="currentColor" /> Launch Web Player <ArrowRight size={16} />
+            <Play size={16} fill="currentColor" /> Try Interactive Demo <ArrowRight size={16} />
           </button>
         </div>
 
