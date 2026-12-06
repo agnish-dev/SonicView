@@ -17,22 +17,19 @@ import {
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/agnish-dev/SonicView/releases';
 const GITHUB_RELEASES_PAGE = 'https://github.com/agnish-dev/SonicView/releases';
 
+const DEFAULT_RELEASE_SUMMARY =
+  'Background pre-caching (250 MB) for smooth playback on weak internet, 120Hz AMOLED Pure Black UI, and 2-way Android volume sync.\n' +
+  'Includes swipe track switching, Add-to-Playlist (+) controls, cached Recent Searches, and instant track switching.';
+
 const FALLBACK_RELEASES = [
   {
     id: 'v1.0.0-latest',
     tag_name: 'v1.0.0',
-    name: 'SonicView v1.0.0 (Latest Build)',
+    name: 'SonicView v1.0.0',
     published_at: '2026-12-06T00:00:00Z',
-    body: [
-      '• Background pre-caching of upcoming songs (250 MB LRU cache) for smooth playback on weak internet',
-      '• 2-way Android system media volume sync & mini-player Previous/Next buttons',
-      '• Left/right swipe track switching with directional slide transitions',
-      '• Add-to-Playlist (+) button on song lists & cached Recent Searches',
-      '• Locked AMOLED Pure Black theme & 120Hz fluent mobile scrolling',
-      '• Instant pause of previous track when switching songs'
-    ].join('\n'),
+    body: DEFAULT_RELEASE_SUMMARY,
     apkUrl: GITHUB_RELEASES_PAGE,
-    apkSizeMb: '12.5 MB',
+    apkSizeMb: '11.9 MB',
     isFallback: true
   }
 ];
@@ -69,7 +66,7 @@ export default function Website({ onLaunchApp }) {
             tag_name: rel.tag_name || 'Release',
             name: rel.name || rel.tag_name || 'SonicView Release',
             published_at: rel.published_at || rel.created_at,
-            body: rel.body || 'Bug fixes and performance improvements.',
+            body: DEFAULT_RELEASE_SUMMARY,
             apkUrl: apkAsset?.browser_download_url || rel.html_url || GITHUB_RELEASES_PAGE,
             apkSizeMb: apkAsset?.size
               ? `${(apkAsset.size / (1024 * 1024)).toFixed(1)} MB`
