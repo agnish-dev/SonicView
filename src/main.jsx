@@ -1,7 +1,8 @@
-import { StrictMode, Component } from 'react'
+import { StrictMode, Component, useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
+import Website from './Website.jsx'
 
 // Ensure APK WebView never serves a stale ServiceWorker-cached bundle across APK updates
 if (typeof window !== 'undefined' && (window.AndroidAudio || window.Capacitor?.isNativePlatform?.())) {
@@ -43,10 +44,40 @@ class ErrorBoundary extends Component {
   }
 }
 
+function RootRouter() {
+  const isNative = typeof window !== 'undefined' && Boolean(window.AndroidAudio || window.Capacitor?.isNativePlatform?.());
+  const isAppPath = () => {
+    if (typeof window === 'undefined') return false;
+    return isNative || window.location.pathname.startsWith('/app') || window.location.hash === '#app';
+  };
+
+  const [showApp, setShowApp] = useState(isAppPath);
+
+  useEffect(() => {
+    const onPop = () => setShowApp(isAppPath());
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('hashchange', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('hashchange', onPop);
+    };
+  }, []);
+
+  const launchApp = () => {
+    try {
+      window.history.pushState({ sonicviewWebApp: true }, '', '/app');
+    } catch {}
+    setShowApp(true);
+  };
+
+  if (showApp) return <App />;
+  return <Website onLaunchApp={launchApp} />;
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      <RootRouter />
     </ErrorBoundary>
   </StrictMode>,
 )
