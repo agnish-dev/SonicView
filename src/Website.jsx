@@ -147,6 +147,12 @@ export default function Website({ onLaunchApp }) {
               Features
             </a>
             <a
+              href="#install"
+              style={{ color: 'rgba(255,255,255,0.72)', textDecoration: 'none', fontSize: '0.88rem', fontWeight: 600, padding: '6px 10px' }}
+            >
+              How to Install
+            </a>
+            <a
               href="#releases"
               style={{ color: 'rgba(255,255,255,0.72)', textDecoration: 'none', fontSize: '0.88rem', fontWeight: 600, padding: '6px 10px' }}
             >
@@ -381,6 +387,92 @@ export default function Website({ onLaunchApp }) {
               </div>
               <h3 style={{ fontSize: '1.05rem', fontWeight: 700, margin: '0 0 8px' }}>{title}</h3>
               <p style={{ fontSize: '0.86rem', color: 'rgba(255,255,255,0.6)', lineHeight: 1.55, margin: 0 }}>
+                {desc}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* How to Install Section */}
+      <section
+        id="install"
+        style={{
+          maxWidth: '920px',
+          margin: '0 auto',
+          padding: '16px 20px 48px'
+        }}
+      >
+        <div style={{ marginBottom: '20px' }}>
+          <span
+            style={{
+              fontSize: '0.74rem',
+              fontWeight: 700,
+              letterSpacing: '0.08em',
+              textTransform: 'uppercase',
+              color: '#c084fc'
+            }}
+          >
+            INSTALLATION GUIDE
+          </span>
+          <h2 style={{ fontSize: '1.7rem', fontWeight: 800, margin: '4px 0 6px' }}>
+            How to Install SonicView on Android
+          </h2>
+          <p style={{ fontSize: '0.88rem', color: 'rgba(255,255,255,0.6)', margin: 0 }}>
+            Follow these quick steps to install or update SonicView ({latest.tag_name}) on any Android 8.0+ phone.
+          </p>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+            gap: '14px'
+          }}
+        >
+          {[
+            {
+              step: '01',
+              title: 'Download SonicView.apk',
+              desc: 'Tap the Download Android APK button above (or pick any version from Version History below) to save the APK file to your phone.'
+            },
+            {
+              step: '02',
+              title: 'Allow Unknown Apps',
+              desc: 'Open the downloaded APK. If Android asks for permission, tap Settings → Allow from this source (for Chrome/Files) and return back.'
+            },
+            {
+              step: '03',
+              title: 'Install or Update in Place',
+              desc: 'Tap Install (or Update if you already have SonicView). Your saved playlists, favorites, and recent searches stay intact.'
+            }
+          ].map(({ step, title, desc }) => (
+            <div
+              key={step}
+              style={{
+                background: 'rgba(14, 14, 18, 0.94)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                borderRadius: '20px',
+                padding: '20px'
+              }}
+            >
+              <div
+                style={{
+                  display: 'inline-block',
+                  fontSize: '0.75rem',
+                  fontWeight: 800,
+                  color: '#c084fc',
+                  background: 'rgba(168, 85, 247, 0.14)',
+                  border: '1px solid rgba(168, 85, 247, 0.3)',
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  marginBottom: '12px'
+                }}
+              >
+                STEP {step}
+              </div>
+              <h3 style={{ fontSize: '1.02rem', fontWeight: 700, margin: '0 0 8px' }}>{title}</h3>
+              <p style={{ fontSize: '0.85rem', color: 'rgba(255,255,255,0.62)', lineHeight: 1.55, margin: 0 }}>
                 {desc}
               </p>
             </div>
