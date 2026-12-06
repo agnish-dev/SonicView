@@ -1198,6 +1198,7 @@ function App() {
   const swipeIdleTimeoutRef = useRef(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState(null);
+  const [demoDownloadTrack, setDemoDownloadTrack] = useState(null);
   const [userPlaylistsList, setUserPlaylistsList] = useState([]);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [playlistToast, setPlaylistToast] = useState(null);
@@ -1214,7 +1215,8 @@ function App() {
     showTasteModal,
     showAuthModal,
     showSuggestions,
-    playlistPickerTrack
+    playlistPickerTrack,
+    demoDownloadTrack
   };
 
   const isHandlingPopRef = useRef(false);
@@ -1238,6 +1240,7 @@ function App() {
       const s = navStateRef.current;
 
       // 1. Close top-most modals / overlays first
+      if (s.demoDownloadTrack) { setDemoDownloadTrack(null); return true; }
       if (s.playlistPickerTrack) { setPlaylistPickerTrack(null); return true; }
       if (s.showEQModal) { setShowEQModal(false); return true; }
       if (s.showSleepModal) { setShowSleepModal(false); return true; }
@@ -1309,7 +1312,8 @@ function App() {
       (showAuthModal ? 1 : 0) +
       (showFullPlayer ? 1 : 0) +
       (selectedTrack ? 1 : 0) +
-      (playlistPickerTrack ? 1 : 0);
+      (playlistPickerTrack ? 1 : 0) +
+      (demoDownloadTrack ? 1 : 0);
 
     if (
       typeof window !== 'undefined' &&
@@ -1488,6 +1492,10 @@ function App() {
 
   const handlePlayTrack = (track, queue = null) => {
     if (!track) return;
+    if (isWebDemoMode() && !track.isOffline) {
+      setDemoDownloadTrack(track);
+      return;
+    }
     const myPlaySeq = ++playSessionRef.current;
     if (prefetchTimeoutRef.current) {
       clearTimeout(prefetchTimeoutRef.current);
@@ -1877,23 +1885,6 @@ function App() {
       active = false;
     };
   }, [currentPlayingTrack, audioQuality]);
-
-  // Web Demo Mode simulated playback timer (no audio stream played on web)
-  useEffect(() => {
-    if (!isWebDemoMode() || !isPlaying || !currentPlayingTrack || currentPlayingTrack.isOffline) return;
-    const id = setInterval(() => {
-      setCurrentTime((prev) => {
-        const next = prev + 1;
-        if (duration > 0 && next >= duration) {
-          setTimeout(() => handleNextTrackRef.current?.(), 0);
-          return 0;
-        }
-        trackDwellSecondsRef.current = next;
-        return next;
-      });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [isPlaying, currentPlayingTrack, duration]);
 
   // Handle Play/Pause uniformly across Native ExoPlayer, HTML5 <audio>, and YouTube IFrame fallback
   const togglePlay = (e) => {
@@ -4799,6 +4790,77 @@ function App() {
           <span>Settings</span>
         </button>
       </nav>
+      {/* Web Demo Mode Pop-out Modal */}
+      {demoDownloadTrack && (
+        <div
+          className="sonicview-modal-backdrop"
+          style={{ zIndex: 2600 }}
+          onClick={() => setDemoDownloadTrack(null)}
+        >
+          <div
+            className="sonicview-modal sonicview-demo-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '410px', textAlign: 'center' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '4px' }}>
+              <button
+                type="button"
+                onClick={() => setDemoDownloadTrack(null)}
+                style={{ background: 'rgba(255,255,255,0.08)', border: 'none', color: '#fff', width: '32px', height: '32px', borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                title="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '5px 12px', borderRadius: '999px', background: 'rgba(168, 85, 247, 0.16)', border: '1px solid rgba(168, 85, 247, 0.35)', color: '#d8b4fe', fontSize: '0.74rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '14px' }}>
+              <Sparkles size={12} /> Demo Application
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '14px', padding: '10px 12px', textAlign: 'left', marginBottom: '16px' }}>
+              <img
+                src={demoDownloadTrack.art || '/dna.png'}
+                alt={demoDownloadTrack.title}
+                style={{ width: '48px', height: '48px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
+              />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: '0.94rem', fontWeight: 700, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {demoDownloadTrack.title}
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {demoDownloadTrack.artist}
+                </div>
+              </div>
+            </div>
+
+            <h3 style={{ margin: '0 0 8px', fontSize: '1.2rem', fontWeight: 800, color: '#fff' }}>
+              Install the Original SonicView App
+            </h3>
+            <p style={{ margin: '0 0 20px', fontSize: '0.86rem', lineHeight: 1.55, color: 'rgba(255,255,255,0.68)' }}>
+              This is a demo application to preview SonicView&apos;s interface and features. Please install the original Android app to stream full music, pre-cache songs, and play in the background.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <a
+                href="/#releases"
+                className="sonicview-primary-btn"
+                style={{ justifyContent: 'center', padding: '12px 18px', fontSize: '0.92rem', textDecoration: 'none', borderRadius: '999px' }}
+              >
+                <Download size={16} /> Install Original App (APK)
+              </a>
+              <button
+                type="button"
+                onClick={() => setDemoDownloadTrack(null)}
+                className="sonicview-chip"
+                style={{ justifyContent: 'center', padding: '10px 16px', fontSize: '0.84rem' }}
+              >
+                Continue Exploring Demo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Add to Playlist Modal */}
       {playlistPickerTrack && (
         <div
