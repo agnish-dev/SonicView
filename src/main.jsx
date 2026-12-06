@@ -70,7 +70,14 @@ function RootRouter() {
     setShowApp(true);
   };
 
-  if (showApp) return <App />;
+  const closeWeb = () => {
+    try {
+      window.history.pushState({ sonicviewWebsite: true }, '', '/');
+    } catch {}
+    setShowApp(false);
+  };
+
+  if (showApp) return <App onCloseWeb={closeWeb} />;
   return <Website onLaunchApp={launchApp} />;
 }
 
