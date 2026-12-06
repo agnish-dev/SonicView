@@ -632,14 +632,26 @@ export default function Website({ onLaunchApp }) {
       <footer
         style={{
           borderTop: '1px solid rgba(255, 255, 255, 0.08)',
-          padding: '24px 20px',
+          padding: '32px 20px 40px',
           textAlign: 'center',
-          color: 'rgba(255, 255, 255, 0.45)',
-          fontSize: '0.82rem'
+          color: 'rgba(255, 255, 255, 0.5)',
+          fontSize: '0.8rem',
+          lineHeight: 1.65
         }}
       >
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-          <ShieldCheck size={14} color="#a855f7" /> SonicView • Official Website & Releases
+        <div style={{ maxWidth: '820px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '12px', alignItems: 'center' }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'rgba(255,255,255,0.75)', fontWeight: 600 }}>
+            <ShieldCheck size={14} color="#a855f7" /> SonicView • Official Website &amp; Releases
+          </div>
+          <p style={{ margin: 0 }}>
+            SonicView is an independent project and is not connected with, sponsored by, or affiliated with YouTube or Google. Please use this service at your own risk.
+          </p>
+          <p style={{ margin: 0 }}>
+            All album artwork, music titles, and artist information displayed on this website are sourced from SonicView&apos;s own music interface and are presented solely for informational and visual purposes. All rights remain with their respective owners, artists, record labels, and copyright holders. SonicView is completely open-source software and welcomes contributions from everyone to help make it a big success.
+          </p>
+          <p style={{ margin: 0, color: 'rgba(255,255,255,0.72)', fontWeight: 600 }}>
+            Developed and maintained by Agnish Mondal.
+          </p>
         </div>
       </footer>
     </div>
