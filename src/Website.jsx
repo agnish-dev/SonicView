@@ -18,18 +18,18 @@ const GITHUB_RELEASES_API = 'https://api.github.com/repos/agnish-dev/SonicView/r
 const GITHUB_RELEASES_PAGE = 'https://github.com/agnish-dev/SonicView/releases';
 
 const DEFAULT_RELEASE_SUMMARY =
-  'Background pre-caching (250 MB) for smooth playback on weak internet, 120Hz AMOLED Pure Black UI, and 2-way Android volume sync.\n' +
-  'Includes swipe track switching, Add-to-Playlist (+) controls, cached Recent Searches, and instant track switching.';
+  'Security-hardened release signed with a verified private key, strict HTTPS-only transport, and bundled FFmpeg native audio decoding.\n' +
+  'Includes Word-by-Word Karaoke Lyrics, On-Device Listening Stats, 250 MB pre-caching, 2-way Android volume sync, and 120Hz AMOLED UI.';
 
 const FALLBACK_RELEASES = [
   {
-    id: 'v1.0.0-latest',
-    tag_name: 'v1.0.0',
-    name: 'SonicView v1.0.0',
-    published_at: '2026-12-06T00:00:00Z',
+    id: 'v1.2.0-latest',
+    tag_name: 'v1.2.0',
+    name: 'SonicView v1.2.0',
+    published_at: '2026-12-07T00:00:00Z',
     body: DEFAULT_RELEASE_SUMMARY,
     apkUrl: GITHUB_RELEASES_PAGE,
-    apkSizeMb: '11.9 MB',
+    apkSizeMb: '9.9 MB',
     isFallback: true
   }
 ];
