@@ -29,6 +29,8 @@ cookies.txt
 *cookies*.txt
 *.keystore
 *.jks
+keystore.properties
+android/keystore.properties
 *.pem
 *.key
 google-services.json

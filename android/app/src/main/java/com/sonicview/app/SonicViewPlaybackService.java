@@ -1606,8 +1606,20 @@ public class SonicViewPlaybackService extends Service {
         playTrackInternal(url, title, artist, artUri);
     }
 
+    private static boolean isAllowedPlaybackUri(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            String scheme = Uri.parse(url).getScheme();
+            if (scheme == null) return false;
+            String lower = scheme.toLowerCase(java.util.Locale.US);
+            return "https".equals(lower) || "content".equals(lower) || "file".equals(lower);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private synchronized void playTrackInternal(String url, String title, String artist, String artUri) {
-        if (player == null || url == null || url.isEmpty()) return;
+        if (player == null || !isAllowedPlaybackUri(url)) return;
 
         try {
             playSeq.incrementAndGet(); // Cancel any older pending native resolution
@@ -1661,7 +1673,7 @@ public class SonicViewPlaybackService extends Service {
     }
 
     public synchronized void queueNextTrack(String url, String title, String artist, String artUri) {
-        if (player == null || url == null || url.isEmpty()) return;
+        if (player == null || !isAllowedPlaybackUri(url)) return;
         try {
             MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
                 .setTitle(title != null ? title : "SonicView")

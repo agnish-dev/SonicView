@@ -18,6 +18,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static MainActivity instance;
@@ -48,6 +49,9 @@ public class MainActivity extends BridgeActivity {
             WebView webView = bridge.getWebView();
             WebSettings settings = webView.getSettings();
             settings.setMediaPlaybackRequiresUserGesture(false);
+            settings.setAllowFileAccessFromFileURLs(false);
+            settings.setAllowUniversalAccessFromFileURLs(false);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
             // Expose SonicView Native Media3 Engine to JavaScript
             webView.addJavascriptInterface(new AudioBridge(), "AndroidAudio");
@@ -121,8 +125,9 @@ public class MainActivity extends BridgeActivity {
         runOnUiThread(() -> {
             try {
                 if (!isFinishing() && !isDestroyed() && bridge != null && bridge.getWebView() != null) {
+                    String safeEvent = JSONObject.quote(eventName != null ? eventName : "");
                     bridge.getWebView().evaluateJavascript(
-                        "if (window.onNativeAudioEvent) { window.onNativeAudioEvent('" + eventName + "'); }",
+                        "if (window.onNativeAudioEvent) { window.onNativeAudioEvent(" + safeEvent + "); }",
                         null
                     );
                 }
