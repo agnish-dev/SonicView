@@ -1277,6 +1277,7 @@ header p {
   color: hsla(0, 0%, 100%, 0.3);
   transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
   transform-origin: left center;
+  cursor: pointer;
 }
 
 .lyric-line.active {
@@ -1285,8 +1286,18 @@ header p {
   text-shadow: 0 0 20px hsla(0, 0%, 100%, 0.3);
 }
 
-.lyric-line.passed {
-  color: hsla(0, 0%, 100%, 0.5);
+.lyric-line.passed { color: hsla(0, 0%, 100%, 0.5); }
+
+.lyric-words-wrap { display: inline; }
+.lyric-word { display: inline; transition: opacity 0.14s ease, filter 0.14s ease; }
+.lyric-word.word-upcoming { color: rgba(255, 255, 255, 0.34); text-shadow: none; }
+.lyric-word.word-sung { color: #ffffff; text-shadow: 0 0 18px rgba(255, 255, 255, 0.35); }
+.lyric-word.word-current {
+  background: linear-gradient(90deg, #ffffff 0%, #ffffff var(--word-progress, 0%), rgba(255, 255, 255, 0.38) var(--word-progress, 0%), rgba(255, 255, 255, 0.38) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.32));
 }
 
 .loading-dots span {

@@ -7,6 +7,7 @@ import {
   addFavorite,
   isFavorite,
   getRecentHistory, 
+  getListeningStatsSummary,
   clearListeningHistory,
   saveLocalFileTrack,
   getAllLocalTracks,
@@ -47,7 +48,12 @@ import {
   Share2,
   Globe,
   RefreshCw,
-  ExternalLink
+  ExternalLink,
+  BarChart3,
+  Clock,
+  Flame,
+  Award,
+  Headphones
 } from 'lucide-react';
 
 export default function Library({ 
@@ -63,6 +69,7 @@ export default function Library({
   const [recentTracks, setRecentTracks] = useState([]);
   const [localTracks, setLocalTracks] = useState([]);
   const [userPlaylists, setUserPlaylists] = useState([]);
+  const [statsSummary, setStatsSummary] = useState(() => getListeningStatsSummary());
   const [selectedPlaylist, setSelectedPlaylist] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [toastMessage, setToastMessage] = useState(null);
@@ -205,6 +212,7 @@ export default function Library({
     setFavorites(getFavorites() || []);
     setRecentTracks(getRecentHistory() || []);
     setUserPlaylists(getUserPlaylists() || []);
+    setStatsSummary(getListeningStatsSummary());
     try {
       const local = await getAllLocalTracks();
       setLocalTracks(local || []);
@@ -224,7 +232,12 @@ export default function Library({
       setSelectedPlaylist(prev => (prev ? updated.find(p => p.id === prev.id) || prev : null));
     };
     window.addEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
-    return () => window.removeEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
+    const handleStatsUpdated = () => setStatsSummary(getListeningStatsSummary());
+    window.addEventListener('sonicview_stats_updated', handleStatsUpdated);
+    return () => {
+      window.removeEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
+      window.removeEventListener('sonicview_stats_updated', handleStatsUpdated);
+    };
   }, []);
 
   useEffect(() => {
@@ -294,7 +307,8 @@ export default function Library({
     e.stopPropagation();
     clearListeningHistory();
     setRecentTracks([]);
-    showToast('Listening history cleared');
+    setStatsSummary(getListeningStatsSummary());
+    showToast('Listening history & stats cleared');
   };
 
   const handleDeletePlaylist = (e, playlistId) => {
@@ -429,6 +443,9 @@ export default function Library({
     }
     if (activeFilter === 'local') {
       return `${localTracks.length} ${localTracks.length === 1 ? 'local device song' : 'local device songs imported'}`;
+    }
+    if (activeFilter === 'stats') {
+      return '100% on-device listening analytics — stored privately on your phone';
     }
     return '';
   };
@@ -618,6 +635,12 @@ export default function Library({
           >
             <History size={14} /> History ({recentTracks.length})
           </button>
+          <button 
+            className={`sonicview-chip ${activeFilter === 'stats' ? 'active' : ''}`}
+            onClick={() => setActiveFilter('stats')}
+          >
+            <BarChart3 size={14} /> Stats
+          </button>
         </div>
       )}
 
@@ -744,8 +767,177 @@ export default function Library({
         </div>
       )}
 
+      {/* ON-DEVICE LISTENING STATS DASHBOARD */}
+      {activeFilter === 'stats' && !selectedPlaylist && (() => {
+        const formatListeningDuration = (secs) => {
+          const s = Math.max(0, Math.round(secs || 0));
+          const hrs = Math.floor(s / 3600);
+          const mins = Math.floor((s % 3600) / 60);
+          if (hrs > 0) return `${hrs}h ${mins}m`;
+          if (mins > 0) return `${mins}m`;
+          return `${s}s`;
+        };
+        const maxDaySec = Math.max(60, ...statsSummary.last7Days.map(d => d.seconds || 0));
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', paddingBottom: '2rem' }}>
+            {/* Summary KPI Cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))', gap: '12px' }}>
+              <div style={{ padding: '16px', borderRadius: '16px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--accent-color)', fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <Clock size={14} /> Listen Time
+                </div>
+                <div style={{ fontSize: '1.65rem', fontWeight: 800, color: '#fff', marginTop: '6px' }}>
+                  {formatListeningDuration(statsSummary.totalSeconds)}
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>
+                  Today: {formatListeningDuration(statsSummary.todaySeconds)}
+                </div>
+              </div>
+
+              <div style={{ padding: '16px', borderRadius: '16px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#38bdf8', fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <Headphones size={14} /> Plays
+                </div>
+                <div style={{ fontSize: '1.65rem', fontWeight: 800, color: '#fff', marginTop: '6px' }}>
+                  {statsSummary.totalPlays}
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>
+                  {statsSummary.completionRate !== null ? `${statsSummary.completionRate}% completion rate` : `${statsSummary.completions} completed`}
+                </div>
+              </div>
+
+              <div style={{ padding: '16px', borderRadius: '16px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#fb923c', fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <Flame size={14} /> Streak
+                </div>
+                <div style={{ fontSize: '1.65rem', fontWeight: 800, color: '#fff', marginTop: '6px' }}>
+                  {statsSummary.streakDays} {statsSummary.streakDays === 1 ? 'day' : 'days'}
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>
+                  Peak: {statsSummary.peakHourLabel}
+                </div>
+              </div>
+
+              <div style={{ padding: '16px', borderRadius: '16px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#c084fc', fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <Award size={14} /> Vibe
+                </div>
+                <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#fff', marginTop: '10px' }}>
+                  {statsSummary.listenerVibe}
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.5)', marginTop: '4px' }}>
+                  {statsSummary.topArtists.length} artists tracked
+                </div>
+              </div>
+            </div>
+
+            {/* 7-Day Activity Chart */}
+            <div style={{ padding: '18px', borderRadius: '18px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+                <span style={{ fontSize: '0.92rem', fontWeight: 700, color: '#fff' }}>Last 7 Days Activity</span>
+                <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>Minutes per day</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', height: '110px', paddingTop: '12px' }}>
+                {statsSummary.last7Days.map((day) => {
+                  const pct = day.seconds > 0 ? Math.max(10, Math.round((day.seconds / maxDaySec) * 100)) : 4;
+                  const minsLabel = day.seconds >= 60 ? `${Math.round(day.seconds / 60)}m` : (day.seconds > 0 ? `${day.seconds}s` : '');
+                  return (
+                    <div key={day.key} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', gap: '6px' }}>
+                      <span style={{ fontSize: '0.68rem', color: 'rgba(255,255,255,0.55)', minHeight: '14px' }}>{minsLabel}</span>
+                      <div
+                        title={`${day.label}: ${formatListeningDuration(day.seconds)}`}
+                        style={{
+                          width: '100%',
+                          maxWidth: '34px',
+                          height: `${pct}%`,
+                          borderRadius: '8px 8px 4px 4px',
+                          background: day.seconds > 0 ? 'var(--accent-color)' : 'rgba(255,255,255,0.08)',
+                          opacity: day.seconds > 0 ? 0.92 : 0.6,
+                          transition: 'height 0.35s ease'
+                        }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: day.label === 'Today' ? '#fff' : 'rgba(255,255,255,0.5)', fontWeight: day.label === 'Today' ? 700 : 500 }}>
+                        {day.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Top Artists */}
+            {statsSummary.topArtists.length > 0 && (
+              <div style={{ padding: '18px', borderRadius: '18px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#fff', marginBottom: '12px' }}>Top Artists</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '10px' }}>
+                  {statsSummary.topArtists.map((artist, idx) => (
+                    <div key={artist.name} style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '10px', borderRadius: '12px', background: 'rgba(255,255,255,0.03)' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 800, color: 'rgba(255,255,255,0.45)', width: '18px' }}>#{idx + 1}</span>
+                      <img
+                        src={artist.art || '/music_placeholder.svg'}
+                        alt={artist.name}
+                        style={{ width: '42px', height: '42px', borderRadius: '50%', objectFit: 'cover' }}
+                        onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
+                      />
+                      <div style={{ flex: 1, overflow: 'hidden' }}>
+                        <div style={{ fontWeight: 700, color: '#fff', fontSize: '0.88rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{artist.name}</div>
+                        <div style={{ fontSize: '0.74rem', color: 'rgba(255,255,255,0.5)' }}>
+                          {artist.count} {artist.count === 1 ? 'play' : 'plays'}{artist.completions > 0 ? ` • ${artist.completions} full` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Most Played Songs */}
+            {statsSummary.topTracks.length > 0 && (
+              <div style={{ padding: '18px', borderRadius: '18px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#fff', marginBottom: '12px' }}>Most Played Songs</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {statsSummary.topTracks.map((track, idx) => (
+                    <div
+                      key={track.id}
+                      onClick={() => onPlayTrack(track)}
+                      style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 10px', borderRadius: '12px', background: 'rgba(255,255,255,0.025)', cursor: 'pointer' }}
+                    >
+                      <span style={{ fontSize: '0.8rem', fontWeight: 800, color: idx === 0 ? 'var(--accent-color)' : 'rgba(255,255,255,0.45)', width: '22px' }}>#{idx + 1}</span>
+                      <img
+                        src={track.art || '/music_placeholder.svg'}
+                        alt={track.title}
+                        style={{ width: '44px', height: '44px', borderRadius: '10px', objectFit: 'cover' }}
+                        onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
+                      />
+                      <div style={{ flex: 1, overflow: 'hidden' }}>
+                        <div style={{ fontWeight: 600, color: '#fff', fontSize: '0.9rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{track.title}</div>
+                        <div style={{ fontSize: '0.76rem', color: 'rgba(255,255,255,0.5)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {track.artist} • {track.playCount || 1} {(track.playCount || 1) === 1 ? 'play' : 'plays'}{track.seconds > 0 ? ` • ${formatListeningDuration(track.seconds)}` : ''}
+                        </div>
+                      </div>
+                      <Play size={15} fill="currentColor" color="rgba(255,255,255,0.75)" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                onClick={handleClearHistory}
+                className="sonicview-chip"
+                style={{ fontSize: '0.75rem', padding: '5px 12px', color: '#ff6b6b', borderColor: 'rgba(255,107,107,0.3)' }}
+              >
+                <Trash2 size={12} /> Reset On-Device Stats
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* TRACKS LIST VIEW (For Downloaded, Favorites, Local, Recent, or Active Playlist) */}
-      {(activeFilter !== 'playlists' || selectedPlaylist) && (
+      {((activeFilter !== 'playlists' && activeFilter !== 'stats') || selectedPlaylist) && (
         filteredList.length === 0 ? (
           <div className="sonicview-empty-state">
             {activeFilter === 'downloaded' && (

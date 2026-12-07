@@ -28,6 +28,11 @@
 }
 -keep class com.sonicview.app.** { *; }
 
+# Rules for Media3 & bundled FFmpeg audio decoder (reflection-loaded by DefaultRenderersFactory)
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+-keep class org.jellyfin.media3.decoder.ffmpeg.** { *; }
+-keep class androidx.media3.exoplayer.DefaultRenderersFactory { *; }
+
 # Rules for NewPipeExtractor (Rhino JS engine for YouTube deciphering)
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.mozilla.classfile.ClassFileWriter

@@ -12,7 +12,7 @@ import Library from './Library.jsx';
 import Settings from './Settings.jsx';
 import GoogleAuthModal from './components/GoogleAuthModal.jsx';
 import DNACanvas from './components/DNACanvas.jsx';
-import { fetchLyricsClient } from './utils/lyrics.js';
+import { fetchLyricsClient, buildWordTimings } from './utils/lyrics.js';
 import { 
   getStoredUser, 
   signOutGoogle, 
@@ -56,6 +56,7 @@ import {
   addRecentHistory, 
   getUserTasteProfile, 
   recordListeningEvent, 
+  recordListeningSeconds,
   clearListeningHistory,
   getFavorites,
   isFavorite,
@@ -343,30 +344,61 @@ const formatTime = (time) => {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 };
 
-function SyncedLyrics({ lyricsData, currentTime, isPlaying }) {
+function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek }) {
   const containerRef = useRef(null);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [displayMs, setDisplayMs] = useState(() => (currentTime || 0) * 1000);
+  const syncAnchorRef = useRef({ baseMs: (currentTime || 0) * 1000, ts: performance.now() });
+
+  const timedLines = useMemo(() => {
+    if (!lyricsData || !lyricsData.hasTimestamps || !Array.isArray(lyricsData.lyrics)) return [];
+    return buildWordTimings(lyricsData.lyrics);
+  }, [lyricsData]);
+
+  // Anchor to authoritative player time updates
+  useEffect(() => {
+    const baseMs = (currentTime || 0) * 1000;
+    syncAnchorRef.current = { baseMs, ts: performance.now() };
+    setDisplayMs(baseMs);
+  }, [currentTime]);
+
+  // Smooth 60-120fps sub-second word progression while playing
+  useEffect(() => {
+    if (!isPlaying || timedLines.length === 0) return;
+    let rafId = null;
+    const tick = (now) => {
+      const { baseMs, ts } = syncAnchorRef.current;
+      // Cap forward interpolation to 600ms ahead of last bridge/audio tick to prevent drift
+      const extrapolated = baseMs + Math.min(600, Math.max(0, now - ts));
+      setDisplayMs(extrapolated);
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying, timedLines]);
 
   useEffect(() => {
-    if (!lyricsData || !lyricsData.hasTimestamps) return;
-    const lines = lyricsData.lyrics;
-    
+    if (timedLines.length === 0) {
+      setActiveIndex(-1);
+      return;
+    }
+
     let newIndex = -1;
-    const currentMs = currentTime * 1000;
-    
-    for (let i = 0; i < lines.length; i++) {
-      const lineTime = parseInt(lines[i].startTime, 10);
-      if (currentMs >= lineTime) {
+    for (let i = 0; i < timedLines.length; i++) {
+      const lineTime = timedLines[i].startMs ?? (parseInt(timedLines[i].startTime, 10) || 0);
+      if (displayMs >= lineTime) {
         newIndex = i;
       } else {
         break;
       }
     }
-    
+
     if (newIndex !== activeIndex) {
       setActiveIndex(newIndex);
     }
-  }, [currentTime, lyricsData, activeIndex]);
+  }, [displayMs, timedLines, activeIndex]);
 
   useEffect(() => {
     if (activeIndex !== -1 && containerRef.current) {
@@ -385,14 +417,45 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying }) {
 
   return (
     <div className="synced-lyrics-container" ref={containerRef}>
-      {lyricsData.lyrics.map((line, idx) => (
-        <div 
-          key={idx} 
-          className={`lyric-line ${idx === activeIndex ? 'active' : ''} ${idx < activeIndex ? 'passed' : ''}`}
-        >
-          {line.line || '♪'}
-        </div>
-      ))}
+      {timedLines.map((line, idx) => {
+        const isActive = idx === activeIndex;
+        const isPassed = idx < activeIndex;
+        const words = line.words || [];
+        return (
+          <div
+            key={idx}
+            onClick={() => {
+              if (typeof onSeek === 'function') {
+                onSeek((line.startMs ?? (parseInt(line.startTime, 10) || 0)) / 1000);
+              }
+            }}
+            className={`lyric-line ${isActive ? 'active' : ''} ${isPassed ? 'passed' : ''}`}
+          >
+            {isActive && words.length > 0 ? (
+              <span className="lyric-words-wrap">
+                {words.map((w, wIdx) => {
+                  const isSung = displayMs >= w.endMs;
+                  const isCurrent = displayMs >= w.startMs && displayMs < w.endMs;
+                  const pct = isCurrent
+                    ? Math.max(0, Math.min(100, ((displayMs - w.startMs) / Math.max(1, w.endMs - w.startMs)) * 100))
+                    : (isSung ? 100 : 0);
+                  return (
+                    <span
+                      key={wIdx}
+                      className={`lyric-word ${isSung ? 'word-sung' : isCurrent ? 'word-current' : 'word-upcoming'}`}
+                      style={isCurrent ? { '--word-progress': `${pct.toFixed(1)}%` } : undefined}
+                    >
+                      {w.text}{wIdx < words.length - 1 ? ' ' : ''}
+                    </span>
+                  );
+                })}
+              </span>
+            ) : (
+              line.line || '♪'
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -2041,6 +2104,15 @@ function App({ onCloseWeb } = {}) {
       return () => clearTimeout(retry);
     }
   }, []);
+
+  // On-Device Listening Time Tracker (ticks every 5s strictly while actively playing)
+  useEffect(() => {
+    if (!isPlaying || !currentPlayingTrack?.id) return;
+    const timer = setInterval(() => {
+      recordListeningSeconds(currentPlayingTrack, 5);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [isPlaying, currentPlayingTrack]);
 
   // Native Android Media Service Synchronizer (Polls time & receives notification action events)
   useEffect(() => {
@@ -4541,7 +4613,7 @@ function App({ onCloseWeb } = {}) {
                       Syncing real-time lyrics<span className="blinking-dots">...</span>
                     </div>
                   ) : (
-                    <SyncedLyrics lyricsData={currentLyrics} currentTime={currentTime} isPlaying={isPlaying} />
+                    <SyncedLyrics lyricsData={currentLyrics} currentTime={currentTime} isPlaying={isPlaying} onSeek={handleSeek} />
                   )}
                 </div>
               )}

@@ -119,6 +119,220 @@ const RECENT_KEY = 'sonicview_recent_tracks';
 const ARTIST_STATS_KEY = 'sonicview_artist_stats';
 const TASTE_PROFILE_KEY = 'sonicview_taste_profile';
 const TRACK_FEEDBACK_KEY = 'sonicview_track_feedback';
+const LISTENING_STATS_KEY = 'sonicview_listening_stats';
+
+const getLocalDayKey = (dateObj = new Date()) => {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const createEmptyListeningStats = () => ({
+  totalSeconds: 0,
+  totalPlays: 0,
+  completions: 0,
+  skips: 0,
+  dailySeconds: {},
+  hourlySeconds: new Array(24).fill(0),
+  trackSeconds: {}
+});
+
+export const getListeningStatsRaw = () => {
+  try {
+    const raw = localStorage.getItem(LISTENING_STATS_KEY);
+    if (!raw) return createEmptyListeningStats();
+    const parsed = JSON.parse(raw);
+    return {
+      totalSeconds: Number(parsed?.totalSeconds) || 0,
+      totalPlays: Number(parsed?.totalPlays) || 0,
+      completions: Number(parsed?.completions) || 0,
+      skips: Number(parsed?.skips) || 0,
+      dailySeconds: parsed?.dailySeconds && typeof parsed.dailySeconds === 'object' ? parsed.dailySeconds : {},
+      hourlySeconds: Array.isArray(parsed?.hourlySeconds) && parsed.hourlySeconds.length === 24
+        ? parsed.hourlySeconds.map(n => Number(n) || 0)
+        : new Array(24).fill(0),
+      trackSeconds: parsed?.trackSeconds && typeof parsed.trackSeconds === 'object' ? parsed.trackSeconds : {}
+    };
+  } catch {
+    return createEmptyListeningStats();
+  }
+};
+
+const saveListeningStatsRaw = (stats) => {
+  try {
+    // Keep only recent 60 days and top 150 tracks by listen seconds to keep localStorage fast
+    const dayKeys = Object.keys(stats.dailySeconds || {}).sort();
+    if (dayKeys.length > 60) {
+      const drop = dayKeys.slice(0, dayKeys.length - 60);
+      for (const k of drop) delete stats.dailySeconds[k];
+    }
+    const trackEntries = Object.entries(stats.trackSeconds || {});
+    if (trackEntries.length > 150) {
+      trackEntries.sort((a, b) => (b[1]?.seconds || 0) - (a[1]?.seconds || 0));
+      stats.trackSeconds = Object.fromEntries(trackEntries.slice(0, 150));
+    }
+    localStorage.setItem(LISTENING_STATS_KEY, JSON.stringify(stats));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('sonicview_stats_updated'));
+    }
+  } catch {}
+};
+
+export const recordListeningSeconds = (track, deltaSeconds = 5) => {
+  if (!track || !track.id || !Number.isFinite(deltaSeconds) || deltaSeconds <= 0 || deltaSeconds > 60) return;
+  try {
+    const stats = getListeningStatsRaw();
+    const now = new Date();
+    const dayKey = getLocalDayKey(now);
+    const hour = now.getHours();
+
+    stats.totalSeconds += deltaSeconds;
+    stats.dailySeconds[dayKey] = (stats.dailySeconds[dayKey] || 0) + deltaSeconds;
+    stats.hourlySeconds[hour] = (stats.hourlySeconds[hour] || 0) + deltaSeconds;
+
+    const existing = stats.trackSeconds[track.id] || {
+      id: track.id,
+      title: track.title || 'SonicView',
+      artist: track.artist || '',
+      art: track.art || '',
+      duration: track.duration || '',
+      seconds: 0,
+      playCount: 0,
+      lastPlayed: Date.now()
+    };
+    existing.seconds = (existing.seconds || 0) + deltaSeconds;
+    if (track.title) existing.title = track.title;
+    if (track.artist) existing.artist = track.artist;
+    if (track.art) existing.art = track.art;
+    existing.lastPlayed = Date.now();
+    stats.trackSeconds[track.id] = existing;
+
+    saveListeningStatsRaw(stats);
+  } catch {}
+};
+
+export const getListeningStatsSummary = () => {
+  const stats = getListeningStatsRaw();
+  const recents = getRecentHistory() || [];
+  const artistStats = getArtistStats() || {};
+
+  const today = new Date();
+  const todayKey = getLocalDayKey(today);
+  const todaySeconds = stats.dailySeconds[todayKey] || 0;
+
+  // Last 7 days bar chart data
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const last7Days = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    const key = getLocalDayKey(d);
+    last7Days.push({
+      key,
+      label: i === 0 ? 'Today' : dayNames[d.getDay()],
+      seconds: stats.dailySeconds[key] || 0
+    });
+  }
+
+  // Compute consecutive active streak (days with >= 30s or any listening)
+  let streakDays = 0;
+  for (let offset = 0; offset < 60; offset++) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - offset);
+    const key = getLocalDayKey(d);
+    const sec = stats.dailySeconds[key] || 0;
+    if (sec > 0) {
+      streakDays += 1;
+    } else if (offset === 0) {
+      // Allow streak to stay alive if user hasn't listened yet today but did yesterday
+      continue;
+    } else {
+      break;
+    }
+  }
+
+  // Peak hour & listening vibe
+  let peakHour = -1;
+  let peakSec = 0;
+  stats.hourlySeconds.forEach((sec, h) => {
+    if (sec > peakSec) {
+      peakSec = sec;
+      peakHour = h;
+    }
+  });
+  let listenerVibe = 'No vibe yet';
+  let peakHourLabel = '--';
+  if (peakHour !== -1 && peakSec > 0) {
+    const h12 = peakHour % 12 === 0 ? 12 : peakHour % 12;
+    const ampm = peakHour < 12 ? 'AM' : 'PM';
+    peakHourLabel = `${h12} ${ampm}`;
+    if (peakHour >= 5 && peakHour < 12) listenerVibe = 'Morning Listener';
+    else if (peakHour >= 12 && peakHour < 17) listenerVibe = 'Afternoon Flow';
+    else if (peakHour >= 17 && peakHour < 22) listenerVibe = 'Evening Vibes';
+    else listenerVibe = 'Night Owl';
+  }
+
+  // Top artists
+  const topArtists = Object.entries(artistStats)
+    .map(([name, data]) => ({
+      name,
+      count: data?.count || 1,
+      art: data?.art || '',
+      completions: data?.completions || 0,
+      skips: data?.skips || 0,
+      affinity: typeof data?.affinity === 'number' ? data.affinity : (data?.count || 1)
+    }))
+    .sort((a, b) => (b.count - a.count) || (b.affinity - a.affinity))
+    .slice(0, 6);
+
+  // Merge trackSeconds with recentHistory playCounts
+  const trackMap = new Map();
+  for (const t of recents) {
+    if (t?.id) {
+      trackMap.set(t.id, {
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        art: t.art,
+        duration: t.duration || '',
+        playCount: t.playCount || 1,
+        seconds: 0
+      });
+    }
+  }
+  for (const [id, st] of Object.entries(stats.trackSeconds || {})) {
+    const existing = trackMap.get(id) || { id, playCount: 0, seconds: 0 };
+    trackMap.set(id, {
+      ...existing,
+      ...st,
+      playCount: Math.max(existing.playCount || 0, st.playCount || 0),
+      seconds: st.seconds || 0
+    });
+  }
+  const topTracks = [...trackMap.values()]
+    .sort((a, b) => (b.seconds - a.seconds) || (b.playCount - a.playCount))
+    .slice(0, 10);
+
+  const feedbackTotal = stats.completions + stats.skips;
+  const completionRate = feedbackTotal > 0 ? Math.round((stats.completions / feedbackTotal) * 100) : null;
+  const fallbackPlays = recents.reduce((sum, t) => sum + (t.playCount || 1), 0);
+
+  return {
+    totalSeconds: stats.totalSeconds,
+    todaySeconds,
+    totalPlays: Math.max(stats.totalPlays, fallbackPlays),
+    completions: stats.completions,
+    skips: stats.skips,
+    completionRate,
+    streakDays,
+    last7Days,
+    peakHourLabel,
+    listenerVibe,
+    topArtists,
+    topTracks
+  };
+};
 
 export const getTrackFeedback = () => {
   try {
@@ -292,6 +506,29 @@ export const recordListeningEvent = (track) => {
     };
 
     localStorage.setItem(TASTE_PROFILE_KEY, JSON.stringify(tasteProfile));
+
+    try {
+      const stats = getListeningStatsRaw();
+      stats.totalPlays += 1;
+      const tEntry = stats.trackSeconds[track.id] || {
+        id: track.id,
+        title: track.title || 'SonicView',
+        artist: track.artist || '',
+        art: track.art || '',
+        duration: track.duration || '3:30',
+        seconds: 0,
+        playCount: 0,
+        lastPlayed: Date.now()
+      };
+      tEntry.playCount = Math.max((tEntry.playCount || 0) + 1, playCount);
+      if (track.title) tEntry.title = track.title;
+      if (track.artist) tEntry.artist = track.artist;
+      if (track.art) tEntry.art = track.art;
+      tEntry.lastPlayed = Date.now();
+      stats.trackSeconds[track.id] = tEntry;
+      saveListeningStatsRaw(stats);
+    } catch {}
+
     return tasteProfile;
   } catch {
     return getUserTasteProfile();
@@ -350,6 +587,15 @@ export const recordPlaybackFeedback = ({ track, dwellSeconds = 0, totalDuration 
     artistStats[cleanArtist] = aStat;
     localStorage.setItem(ARTIST_STATS_KEY, JSON.stringify(artistStats));
 
+    try {
+      if (isCompleted || isQuickSkip) {
+        const stats = getListeningStatsRaw();
+        if (isCompleted) stats.completions += 1;
+        else if (isQuickSkip) stats.skips += 1;
+        saveListeningStatsRaw(stats);
+      }
+    } catch {}
+
     return getUserTasteProfile();
   } catch (err) {
     console.error('Error in recordPlaybackFeedback:', err);
@@ -362,6 +608,11 @@ export const clearListeningHistory = () => {
     localStorage.removeItem(RECENT_KEY);
     localStorage.removeItem(ARTIST_STATS_KEY);
     localStorage.removeItem(TASTE_PROFILE_KEY);
+    localStorage.removeItem(TRACK_FEEDBACK_KEY);
+    localStorage.removeItem(LISTENING_STATS_KEY);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('sonicview_stats_updated'));
+    }
   } catch {
     // ignore
   }

@@ -1,22 +1,109 @@
 import { getCachedLyricsFromDB, saveLyricsToDB } from './db.js';
 import { fetchYTMusicLyricsClient } from './ytClient.js';
 
+const WORD_TAG_REGEX = /<(\d+):(\d+\.?\d*)>/g;
+const LINE_TAG_REGEX = /\[(\d+):(\d+\.?\d*)\]/g;
+
+function parseWordTimedSegment(rawText, lineStartMs) {
+  WORD_TAG_REGEX.lastIndex = 0;
+  const matches = [...rawText.matchAll(WORD_TAG_REGEX)];
+  if (matches.length === 0) {
+    return { cleanLine: rawText.trim(), explicitWords: null };
+  }
+
+  const words = [];
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const startMs = Math.round(parseInt(m[1], 10) * 60000 + parseFloat(m[2]) * 1000);
+    const segStart = m.index + m[0].length;
+    const segEnd = i + 1 < matches.length ? matches[i + 1].index : rawText.length;
+    const fragment = rawText.slice(segStart, segEnd).trim();
+    if (!fragment) continue;
+    for (const token of fragment.split(/\s+/)) {
+      if (token) words.push({ text: token, startMs, endMs: startMs });
+    }
+  }
+
+  if (words.length === 0) {
+    return { cleanLine: rawText.replace(WORD_TAG_REGEX, '').trim(), explicitWords: null };
+  }
+
+  // Group tokens that share the exact same tag timestamp and spread sub-tokens evenly
+  for (let i = 0; i < words.length; i++) {
+    const nextDiff = words.find((w, idx) => idx > i && w.startMs > words[i].startMs);
+    words[i].endMs = nextDiff ? nextDiff.startMs : Math.max(words[i].startMs + 420, lineStartMs + 2500);
+  }
+
+  return {
+    cleanLine: words.map(w => w.text).join(' '),
+    explicitWords: words
+  };
+}
+
+export function buildWordTimings(lines) {
+  if (!Array.isArray(lines) || lines.length === 0) return [];
+  return lines.map((entry, idx) => {
+    const startMs = parseInt(entry.startTime, 10) || 0;
+    const nextStartMs = idx + 1 < lines.length ? (parseInt(lines[idx + 1].startTime, 10) || startMs + 4000) : startMs + 4500;
+    const rawGap = Math.max(900, nextStartMs - startMs);
+    const activeWindowMs = idx + 1 < lines.length
+      ? Math.min(Math.max(1000, rawGap - 120), 7500)
+      : 4200;
+
+    if (Array.isArray(entry.words) && entry.words.length > 0) {
+      return { ...entry, startMs, endMs: startMs + activeWindowMs };
+    }
+
+    const lineText = (entry.line || '').trim();
+    if (!lineText) {
+      return { ...entry, startMs, endMs: startMs + activeWindowMs, words: [] };
+    }
+
+    const tokens = lineText.split(/\s+/).filter(Boolean);
+    const weights = tokens.map(tok => {
+      const letters = tok.replace(/[^\p{L}\p{N}]/gu, '').length;
+      return Math.max(1, letters) + 0.65;
+    });
+    const totalWeight = weights.reduce((s, w) => s + w, 0) || 1;
+
+    let cursorMs = startMs;
+    const words = tokens.map((tok, wIdx) => {
+      const spanMs = (weights[wIdx] / totalWeight) * activeWindowMs;
+      const wStart = Math.round(cursorMs);
+      const wEnd = wIdx === tokens.length - 1
+        ? Math.round(startMs + activeWindowMs)
+        : Math.round(cursorMs + spanMs);
+      cursorMs += spanMs;
+      return { text: tok, startMs: wStart, endMs: Math.max(wStart + 80, wEnd) };
+    });
+
+    return { ...entry, startMs, endMs: startMs + activeWindowMs, words };
+  });
+}
+
 export function parseLrc(lrcText) {
   if (!lrcText) return [];
   const lines = lrcText.trim().split('\n');
   const parsed = [];
-  const pattern = /\[(\d+):(\d+\.?\d*)\](.*)/;
-  for (const line of lines) {
-    const match = line.match(pattern);
-    if (match) {
+  for (const rawLine of lines) {
+    LINE_TAG_REGEX.lastIndex = 0;
+    const tags = [...rawLine.matchAll(LINE_TAG_REGEX)];
+    if (tags.length === 0) continue;
+    const rawContent = rawLine.replace(LINE_TAG_REGEX, '').trim();
+    for (const match of tags) {
       const mins = parseInt(match[1], 10);
       const secs = parseFloat(match[2]);
-      const text = match[3].trim();
       const startMs = Math.round(mins * 60000 + secs * 1000);
-      parsed.push({ startTime: String(startMs), line: text });
+      const { cleanLine, explicitWords } = parseWordTimedSegment(rawContent, startMs);
+      parsed.push({
+        startTime: String(startMs),
+        line: cleanLine,
+        ...(explicitWords ? { words: explicitWords } : {})
+      });
     }
   }
-  return parsed;
+  parsed.sort((a, b) => parseInt(a.startTime, 10) - parseInt(b.startTime, 10));
+  return buildWordTimings(parsed);
 }
 
 export function cleanTrackTitle(title) {
