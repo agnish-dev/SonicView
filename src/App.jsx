@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { 
   Music, ArrowLeft, Play, Activity, RefreshCw, Pause, SkipBack, SkipForward, 
   Shuffle, X, Repeat, Heart, Mic2, ListMusic, Volume2, VolumeX, Network, ArrowRight, 
