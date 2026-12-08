@@ -233,7 +233,7 @@ export default function Settings({
                   <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
                     <div style={{ position: 'relative' }}>
                       <img 
-                        src={currentUser.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'} 
+                        src={currentUser.avatar || '/dna.png'} 
                         alt={currentUser.name} 
                         style={{ width: '48px', height: '48px', borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--accent-color)' }}
                         onError={(e) => { e.currentTarget.src = '/dna.png'; }}

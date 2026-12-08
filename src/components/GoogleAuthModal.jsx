@@ -9,7 +9,9 @@ import {
 import { 
   getStoredUser,
   signOutGoogle,
-  getGoogleClientId
+  getGoogleClientId,
+  isNativeGoogleAuthAvailable,
+  requestGoogleSignIn
 } from '../utils/auth.js';
 
 export default function GoogleAuthModal({ isOpen, onClose, onSuccess }) {
@@ -24,6 +26,18 @@ export default function GoogleAuthModal({ isOpen, onClose, onSuccess }) {
   if (!isOpen) return null;
 
   const handleLaunchGoogle = () => {
+    if (isNativeGoogleAuthAvailable()) {
+      requestGoogleSignIn({
+        onSuccess: (user) => {
+          setCurrentUser(user);
+          if (onSuccess) onSuccess(user);
+          if (onClose) onClose();
+        },
+        onError: () => {}
+      });
+      return;
+    }
+
     const clientId = getGoogleClientId();
     if (!clientId || !clientId.trim()) {
       alert('Google Client ID is not configured. Add VITE_GOOGLE_CLIENT_ID to .env or configure it in Settings.');
@@ -77,7 +91,7 @@ export default function GoogleAuthModal({ isOpen, onClose, onSuccess }) {
                 Sign in with Google
               </h2>
               <p style={{ fontSize: '0.78rem', color: 'rgba(255, 255, 255, 0.6)', margin: '2px 0 0' }}>
-                Direct browser authentication
+                {isNativeGoogleAuthAvailable() ? 'On-device YouTube Music session' : 'Direct browser authentication'}
               </p>
             </div>
           </div>
@@ -139,7 +153,9 @@ export default function GoogleAuthModal({ isOpen, onClose, onSuccess }) {
             {/* Direct Google Action */}
             <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
               <p style={{ fontSize: '0.88rem', color: 'rgba(255, 255, 255, 0.8)', lineHeight: 1.5, margin: '0 0 1.25rem' }}>
-                Click below to select your Google Account in your browser and grant access to your name & avatar.
+                {isNativeGoogleAuthAvailable()
+                  ? 'Sign in inside the secure YouTube Music window to sync your profile and private/liked playlists directly on device.'
+                  : 'Click below to select your Google Account in your browser and grant access to your name & avatar.'}
               </p>
 
               {/* One-Click Direct Google Redirect Button */}

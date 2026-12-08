@@ -62,7 +62,7 @@ export const saveLyricsToDB = async (cacheKey, lyricsData) => {
   }
 };
 
-export const saveTrackToDB = async (track, audioBlob, imageBlob) => {
+export const saveTrackToDB = async (track, audioBlob, imageBlob, nativeMeta = null) => {
   const db = await initDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -72,8 +72,10 @@ export const saveTrackToDB = async (track, audioBlob, imageBlob) => {
       title: track.title,
       artist: track.artist,
       duration: track.duration,
-      audioBlob,
-      imageBlob,
+      art: nativeMeta?.artDataUrl || track.art || '',
+      nativeAudioUri: nativeMeta?.audioUri || null,
+      audioBlob: audioBlob || null,
+      imageBlob: imageBlob || null,
       savedAt: Date.now()
     };
     const request = store.put(item);
@@ -105,6 +107,11 @@ export const getAllSavedTracks = async () => {
 };
 
 export const deleteTrackFromDB = async (trackId) => {
+  try {
+    if (typeof window !== 'undefined' && typeof window.AndroidAudio?.deleteOfflineTrack === 'function') {
+      window.AndroidAudio.deleteOfflineTrack(trackId);
+    }
+  } catch {}
   const db = await initDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');

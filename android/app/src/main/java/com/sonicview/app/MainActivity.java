@@ -19,6 +19,8 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -30,6 +32,9 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -38,6 +43,8 @@ public class MainActivity extends BridgeActivity {
     private boolean isServiceBound = false;
     private volatile boolean isDownloadingUpdate = false;
     private volatile String pendingVerifiedApkPath = null;
+    private final ExecutorService asyncBridgeExecutor = Executors.newCachedThreadPool();
+    private ActivityResultLauncher<Intent> ytLoginLauncher;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
@@ -59,6 +66,18 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         instance = this;
+
+        ytLoginLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                    String json = result.getData().getStringExtra(YtMusicLoginActivity.EXTRA_ACCOUNT_JSON);
+                    sendAuthEvent(json != null ? json : "");
+                } else {
+                    sendAuthEvent("");
+                }
+            }
+        );
 
         if (bridge != null && bridge.getWebView() != null) {
             WebView webView = bridge.getWebView();
@@ -157,6 +176,35 @@ public class MainActivity extends BridgeActivity {
                     String safeJson = payload != null ? payload.toString() : "{}";
                     bridge.getWebView().evaluateJavascript(
                         "if (window.onNativeUpdateEvent) { window.onNativeUpdateEvent(" + safeJson + "); }",
+                        null
+                    );
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    public void sendAuthEvent(String accountJson) {
+        runOnUiThread(() -> {
+            try {
+                if (!isFinishing() && !isDestroyed() && bridge != null && bridge.getWebView() != null) {
+                    String safeStr = JSONObject.quote(accountJson != null ? accountJson : "");
+                    bridge.getWebView().evaluateJavascript(
+                        "if (window.onNativeAuthEvent) { window.onNativeAuthEvent(" + safeStr + "); }",
+                        null
+                    );
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    public void sendAsyncBridgeResult(String requestId, String payloadJson) {
+        runOnUiThread(() -> {
+            try {
+                if (!isFinishing() && !isDestroyed() && bridge != null && bridge.getWebView() != null) {
+                    String safeId = JSONObject.quote(requestId != null ? requestId : "");
+                    String safePayload = JSONObject.quote(payloadJson != null ? payloadJson : "{}");
+                    bridge.getWebView().evaluateJavascript(
+                        "if (window.onNativeAsyncResult) { window.onNativeAsyncResult(" + safeId + ", " + safePayload + "); }",
                         null
                     );
                 }
@@ -387,6 +435,119 @@ public class MainActivity extends BridgeActivity {
                     }
                 } catch (Exception ignored) {}
             });
+        }
+
+        @JavascriptInterface
+        public void startNativeGoogleLogin() {
+            runOnUiThread(() -> {
+                try {
+                    if (ytLoginLauncher != null) {
+                        Intent intent = new Intent(MainActivity.this, YtMusicLoginActivity.class);
+                        ytLoginLauncher.launch(intent);
+                    }
+                } catch (Exception ignored) {
+                    sendAuthEvent("");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getNativeGoogleAccount() {
+            try {
+                return YtAccountManager.getInstance(getApplicationContext()).getStoredProfileJson();
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public void signOutNativeGoogle() {
+            try {
+                YtAccountManager.getInstance(getApplicationContext()).signOut();
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void fetchNativeUserPlaylistsAsync(String requestId) {
+            asyncBridgeExecutor.execute(() -> {
+                JSONObject wrapper = new JSONObject();
+                try {
+                    JSONArray playlists = YtAccountManager.getInstance(getApplicationContext()).fetchUserPlaylists();
+                    wrapper.put("ok", true);
+                    wrapper.put("data", playlists);
+                } catch (Throwable t) {
+                    try {
+                        wrapper.put("ok", false);
+                        wrapper.put("error", t.getMessage() != null ? t.getMessage() : "Failed to load playlists");
+                    } catch (Exception ignored) {}
+                }
+                sendAsyncBridgeResult(requestId, wrapper.toString());
+            });
+        }
+
+        @JavascriptInterface
+        public void fetchNativePlaylistTracksAsync(String requestId, String playlistId) {
+            asyncBridgeExecutor.execute(() -> {
+                JSONObject wrapper = new JSONObject();
+                try {
+                    JSONArray tracks = YtAccountManager.getInstance(getApplicationContext()).fetchPlaylistTracks(playlistId);
+                    wrapper.put("ok", true);
+                    wrapper.put("data", tracks);
+                } catch (Throwable t) {
+                    try {
+                        wrapper.put("ok", false);
+                        wrapper.put("error", t.getMessage() != null ? t.getMessage() : "Failed to load playlist tracks");
+                    } catch (Exception ignored) {}
+                }
+                sendAsyncBridgeResult(requestId, wrapper.toString());
+            });
+        }
+
+        @JavascriptInterface
+        public void downloadOfflineTrackAsync(String requestId, String videoId, String quality, String title, String artist, String art) {
+            asyncBridgeExecutor.execute(() -> {
+                JSONObject result = new JSONObject();
+                try {
+                    SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                    if (service == null) {
+                        runOnUiThread(MainActivity.this::startPlaybackService);
+                        for (int i = 0; i < 10 && service == null; i++) {
+                            Thread.sleep(100);
+                            service = SonicViewPlaybackService.getInstance();
+                        }
+                    }
+                    if (service == null) {
+                        result.put("ok", false);
+                        result.put("error", "Audio service unavailable");
+                    } else {
+                        result = service.downloadTrackOfflineNative(videoId, quality, title, artist, art);
+                    }
+                } catch (Throwable t) {
+                    try {
+                        result.put("ok", false);
+                        result.put("error", t.getMessage() != null ? t.getMessage() : "Offline download failed");
+                    } catch (Exception ignored) {}
+                }
+                sendAsyncBridgeResult(requestId, result.toString());
+            });
+        }
+
+        @JavascriptInterface
+        public boolean deleteOfflineTrack(String videoId) {
+            try {
+                SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                if (service != null) {
+                    return service.deleteOfflineTrackNative(videoId);
+                }
+                String safeId = videoId != null ? videoId.replaceAll("[^a-zA-Z0-9._-]", "_") : "track";
+                File f1 = new File(new File(getFilesDir(), "offline_audio"), safeId + ".m4a");
+                File f2 = new File(new File(getFilesDir(), "offline_art"), safeId + ".jpg");
+                boolean d1 = f1.exists() && f1.delete();
+                if (f2.exists()) f2.delete();
+                return d1;
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         @JavascriptInterface
@@ -674,6 +835,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        asyncBridgeExecutor.shutdownNow();
         if (isServiceBound) {
             try {
                 unbindService(serviceConnection);

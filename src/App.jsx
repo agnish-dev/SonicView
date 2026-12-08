@@ -73,6 +73,7 @@ import {
 } from './utils/db.js';
 import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient } from './utils/ytClient.js';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
+import { callNativeAsync } from './utils/nativeBridge.js';
 
 const isNativeClient = () =>
   typeof window !== 'undefined' &&
@@ -1899,7 +1900,8 @@ function App({ onCloseWeb } = {}) {
         if (active) {
           setStreamUrl(currentPlayingTrack.audioUrl);
           setIsLoadingStream(false);
-          if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function') {
+          const isNativePlayableUri = !String(currentPlayingTrack.audioUrl).startsWith('blob:');
+          if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function' && isNativePlayableUri) {
             window.AndroidAudio.play(
               currentPlayingTrack.audioUrl,
               currentPlayingTrack.title,
@@ -1911,6 +1913,7 @@ function App({ onCloseWeb } = {}) {
             audioRef.current.src = currentPlayingTrack.audioUrl;
             audioRef.current.load();
             audioRef.current.play().catch(() => {});
+            setIsPlaying(true);
           }
         }
         return;
@@ -4544,6 +4547,29 @@ function App({ onCloseWeb } = {}) {
                       const oldHtml = btn.innerHTML;
                       btn.innerHTML = '⏳ Saving...';
                       try {
+                        if (typeof window !== 'undefined' && typeof window.AndroidAudio?.downloadOfflineTrackAsync === 'function') {
+                          const nativeRes = await callNativeAsync(
+                            'downloadOfflineTrackAsync',
+                            [
+                              currentPlayingTrack.id,
+                              audioQuality,
+                              currentPlayingTrack.title || 'SonicView',
+                              currentPlayingTrack.artist || '',
+                              currentPlayingTrack.art || ''
+                            ],
+                            180000
+                          );
+                          if (!nativeRes?.ok || !nativeRes?.audioUri) {
+                            throw new Error(nativeRes?.error || 'Audio stream unavailable for offline download');
+                          }
+                          await saveTrackToDB(currentPlayingTrack, null, null, {
+                            audioUri: nativeRes.audioUri,
+                            artDataUrl: nativeRes.artDataUrl || currentPlayingTrack.art || ''
+                          });
+                          btn.innerHTML = '✅ Saved';
+                          return;
+                        }
+
                         let resolvedUrl = (streamUrl && !streamUrl.startsWith('native://')) ? streamUrl : null;
                         if (!resolvedUrl && currentPlayingTrack?.id) {
                           resolvedUrl = await resolveDirectAudioUrlClient(currentPlayingTrack.id, audioQuality);

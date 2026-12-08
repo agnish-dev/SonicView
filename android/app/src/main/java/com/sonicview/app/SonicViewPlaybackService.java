@@ -58,6 +58,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -971,6 +972,17 @@ public class SonicViewPlaybackService extends Service {
         if (origin != null && !origin.isEmpty()) {
             rb.header("Origin", origin);
             rb.header("Referer", origin + "/");
+            if ("https://music.youtube.com".equals(origin)) {
+                String cookie = YtAccountManager.getInstance(this).getStoredCookie();
+                if (cookie != null) {
+                    String auth = YtAccountManager.computeSapisidHash(cookie, origin);
+                    if (auth != null) {
+                        rb.header("Cookie", cookie);
+                        rb.header("Authorization", auth);
+                        rb.header("X-Origin", origin);
+                    }
+                }
+            }
         }
         try (Response resp = client.newCall(rb.build()).execute()) {
             if (!resp.isSuccessful() || resp.body() == null) return null;
@@ -1800,6 +1812,161 @@ public class SonicViewPlaybackService extends Service {
                 holder[0].cache();
             }
         } catch (Throwable ignored) {}
+    }
+
+    // ========================================================
+    // NATIVE OKHTTP OFFLINE DOWNLOADER (ZERO WEBVIEW / ZERO PROXY)
+    // ========================================================
+
+    private static String sanitizeOfflineId(String id) {
+        if (id == null || id.isEmpty()) return "track";
+        return id.replaceAll("[^a-zA-Z0-9._-]", "_");
+    }
+
+    public JSONObject downloadTrackOfflineNative(String videoId, String quality, String title, String artist, String artUri) {
+        JSONObject res = new JSONObject();
+        try {
+            if (videoId == null || videoId.isEmpty() || videoId.startsWith("local_")) {
+                res.put("ok", false);
+                res.put("error", "Invalid track for offline download");
+                return res;
+            }
+
+            ResolvedStream resolved = null;
+            PreloadedStream pre = preloadedStreams.get(videoId);
+            if (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 25 * 60 * 1000L) {
+                resolved = pre.stream;
+            }
+            if (resolved == null) {
+                if (videoId.startsWith("jiosaavn:")) {
+                    String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
+                    if (cdnUrl != null && !cdnUrl.isEmpty()) {
+                        resolved = new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
+                    }
+                } else {
+                    resolved = resolveStreamNative(videoId, quality, title, artist);
+                }
+            }
+            if (resolved == null || resolved.url == null || resolved.url.isEmpty()) {
+                res.put("ok", false);
+                res.put("error", "Could not resolve audio stream on device");
+                return res;
+            }
+
+            String safeId = sanitizeOfflineId(videoId);
+            File audioDir = new File(getFilesDir(), "offline_audio");
+            if (!audioDir.exists()) audioDir.mkdirs();
+            File finalAudio = new File(audioDir, safeId + ".m4a");
+            File tmpAudio = new File(audioDir, safeId + ".m4a.tmp");
+            if (tmpAudio.exists()) tmpAudio.delete();
+
+            OkHttpClient dlClient = new OkHttpClient.Builder()
+                .connectionPool(new ConnectionPool(4, 30, TimeUnit.SECONDS))
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .callTimeout(180, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build();
+
+            okhttp3.Request audioReq = new okhttp3.Request.Builder()
+                .url(resolved.url)
+                .get()
+                .header("User-Agent", resolved.userAgent)
+                .build();
+
+            long written = 0L;
+            try (Response resp = dlClient.newCall(audioReq).execute()) {
+                if (!resp.isSuccessful() || resp.body() == null) {
+                    res.put("ok", false);
+                    res.put("error", "Audio download failed (HTTP " + resp.code() + ")");
+                    return res;
+                }
+                String ctype = resp.header("Content-Type", "");
+                if (ctype != null && ctype.toLowerCase(Locale.ROOT).contains("text/html")) {
+                    res.put("ok", false);
+                    res.put("error", "Stream URL returned invalid content");
+                    return res;
+                }
+                try (InputStream in = resp.body().byteStream();
+                     FileOutputStream fos = new FileOutputStream(tmpAudio)) {
+                    byte[] buf = new byte[32768];
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        fos.write(buf, 0, read);
+                        written += read;
+                    }
+                    fos.flush();
+                }
+            }
+
+            if (written < 16384L) {
+                tmpAudio.delete();
+                res.put("ok", false);
+                res.put("error", "Downloaded audio file was incomplete");
+                return res;
+            }
+            if (finalAudio.exists()) finalAudio.delete();
+            if (!tmpAudio.renameTo(finalAudio)) {
+                tmpAudio.delete();
+                res.put("ok", false);
+                res.put("error", "Could not finalize offline audio file");
+                return res;
+            }
+
+            String artDataUrl = "";
+            if (artUri != null && (artUri.startsWith("http://") || artUri.startsWith("https://"))) {
+                try {
+                    okhttp3.Request imgReq = new okhttp3.Request.Builder()
+                        .url(artUri)
+                        .get()
+                        .header("User-Agent", CHROME_MOBILE_UA)
+                        .build();
+                    try (Response imgResp = dlClient.newCall(imgReq).execute()) {
+                        if (imgResp.isSuccessful() && imgResp.body() != null) {
+                            byte[] imgBytes = imgResp.body().bytes();
+                            if (imgBytes.length > 0 && imgBytes.length <= 350_000) {
+                                File artDir = new File(getFilesDir(), "offline_art");
+                                if (!artDir.exists()) artDir.mkdirs();
+                                File artFile = new File(artDir, safeId + ".jpg");
+                                try (FileOutputStream afos = new FileOutputStream(artFile)) {
+                                    afos.write(imgBytes);
+                                }
+                                String mime = imgResp.header("Content-Type", "image/jpeg");
+                                if (mime == null || !mime.startsWith("image/")) mime = "image/jpeg";
+                                artDataUrl = "data:" + mime + ";base64," + Base64.encodeToString(imgBytes, Base64.NO_WRAP);
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            res.put("ok", true);
+            res.put("audioUri", Uri.fromFile(finalAudio).toString());
+            res.put("sizeBytes", written);
+            if (!artDataUrl.isEmpty()) res.put("artDataUrl", artDataUrl);
+            return res;
+        } catch (Throwable t) {
+            try {
+                res.put("ok", false);
+                res.put("error", t.getMessage() != null ? t.getMessage() : "Offline download failed");
+            } catch (Throwable ignored) {}
+            return res;
+        }
+    }
+
+    public boolean deleteOfflineTrackNative(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return false;
+        String safeId = sanitizeOfflineId(videoId);
+        boolean deleted = false;
+        try {
+            File f1 = new File(new File(getFilesDir(), "offline_audio"), safeId + ".m4a");
+            if (f1.exists()) deleted = f1.delete();
+            File f2 = new File(new File(getFilesDir(), "offline_art"), safeId + ".jpg");
+            if (f2.exists()) f2.delete();
+        } catch (Throwable ignored) {}
+        return deleted;
     }
 
     // ========================================================

@@ -22,6 +22,7 @@ import { fetchPlaylistClient } from './utils/ytClient.js';
 import { 
   getStoredAccessToken, 
   getStoredUser, 
+  hasGoogleAuthSession,
   requestGoogleSignIn, 
   fetchUserGooglePlaylists, 
   fetchGooglePlaylistTracks 
@@ -122,7 +123,7 @@ export default function Library({
 
   const loadGooglePlaylists = async (token = null) => {
     const t = token || getStoredAccessToken();
-    if (!t) return;
+    if (!t && !hasGoogleAuthSession()) return;
     setIsLoadingGooglePlaylists(true);
     setGooglePlaylistsError(null);
     try {
@@ -251,7 +252,7 @@ export default function Library({
   useEffect(() => {
     if (showImportModal) {
       const token = getStoredAccessToken();
-      if (token && googlePlaylists.length === 0) {
+      if ((token || hasGoogleAuthSession()) && googlePlaylists.length === 0) {
         loadGooglePlaylists(token);
       }
     }
@@ -262,7 +263,7 @@ export default function Library({
       setCurrentUser(e.detail || null);
       if (e.detail) {
         const token = getStoredAccessToken();
-        if (token) loadGooglePlaylists(token);
+        if (token || hasGoogleAuthSession()) loadGooglePlaylists(token);
       } else {
         setGooglePlaylists([]);
       }
@@ -1043,6 +1044,12 @@ export default function Library({
                         ...track, 
                         isOffline: true, 
                         audioUrl: URL.createObjectURL(track.fileBlob) 
+                      };
+                    } else if (track.nativeAudioUri) {
+                      toPlay = {
+                        ...track,
+                        isOffline: true,
+                        audioUrl: track.nativeAudioUri
                       };
                     } else if (track.audioBlob) {
                       toPlay = { 

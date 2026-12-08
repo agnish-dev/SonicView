@@ -32,12 +32,65 @@
  *    Services disableAutoSelect to prevent silent reconnection.
  */
 
+import { callNativeAsync } from './nativeBridge.js';
+
 export const USER_SESSION_KEY = 'sonicview_user_session';
 export const GOOGLE_CLIENT_ID_KEY = 'sonicview_google_client_id';
 export const GOOGLE_ACCESS_TOKEN_KEY = 'sonicview_google_access_token';
 
 // Configurable Client ID (loaded from VITE_GOOGLE_CLIENT_ID in .env or user settings)
 export const DEFAULT_GOOGLE_CLIENT_ID = '';
+
+let pendingNativeAuthHandlers = null;
+
+export function isNativeGoogleAuthAvailable() {
+  return typeof window !== 'undefined' && typeof window.AndroidAudio?.startNativeGoogleLogin === 'function';
+}
+
+export function hasGoogleAuthSession() {
+  if (typeof window === 'undefined') return false;
+  if (getStoredAccessToken()) return true;
+  const user = getStoredUser();
+  if (user?.authProvider === 'ytmusic_native') return true;
+  if (typeof window.AndroidAudio?.getNativeGoogleAccount === 'function') {
+    try {
+      return Boolean(window.AndroidAudio.getNativeGoogleAccount());
+    } catch {}
+  }
+  return false;
+}
+
+if (typeof window !== 'undefined') {
+  window.onNativeAuthEvent = (accountJson) => {
+    const handlers = pendingNativeAuthHandlers;
+    pendingNativeAuthHandlers = null;
+    if (!accountJson) {
+      if (handlers?.onError) handlers.onError(new Error('Sign-in was cancelled.'));
+      return;
+    }
+    try {
+      const profile = typeof accountJson === 'string' ? JSON.parse(accountJson) : accountJson;
+      if (profile && profile.id) {
+        const user = saveUserSession({
+          ...profile,
+          authProvider: 'ytmusic_native',
+          hasYouTubeScope: true
+        });
+        if (handlers?.onSuccess) handlers.onSuccess(user, 'ytmusic_native');
+        return;
+      }
+      if (handlers?.onError) handlers.onError(new Error('Invalid YouTube Music profile received.'));
+    } catch (err) {
+      if (handlers?.onError) handlers.onError(err);
+    }
+  };
+}
+
+function buildInitialAvatarDataUrl(name) {
+  const letter = (String(name || 'S').trim()[0] || 'S').toUpperCase().replace(/[^A-Z0-9]/g, '') || 'S';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" rx="100" fill="#4285f4"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="92" font-weight="700">${letter}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
 
 export function getStoredAccessToken() {
   if (typeof window === 'undefined') return null;
@@ -115,6 +168,16 @@ export function launchGoogleOAuthTab(scope = null) {
  */
 export function requestGoogleSignIn(options = {}) {
   if (typeof window === 'undefined') return;
+
+  // On native Android, authenticate directly via WebView YouTube Music session cookies (zero API quota)
+  if (isNativeGoogleAuthAvailable()) {
+    pendingNativeAuthHandlers = {
+      onSuccess: options.onSuccess || null,
+      onError: options.onError || null
+    };
+    window.AndroidAudio.startNativeGoogleLogin();
+    return;
+  }
 
   const clientId = getGoogleClientId();
   if (!clientId || !clientId.trim()) {
@@ -231,8 +294,8 @@ export function loginWithGoogleAccount({ email, name, avatar }) {
   const cleanEmail = email.trim().toLowerCase();
   const cleanName = (name && name.trim()) || cleanEmail.split('@')[0];
   
-  // High quality Google-style portrait avatar or initial badge
-  const userAvatar = avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=4285f4&color=fff&size=200&bold=true`;
+  // High quality local SVG initial badge (zero external avatar dependency)
+  const userAvatar = avatar || buildInitialAvatarDataUrl(cleanName);
 
   const profile = {
     id: 'google_usr_' + btoa(cleanEmail).replace(/[^a-zA-Z0-9]/g, '').substring(0, 14),
@@ -278,7 +341,19 @@ export function getStoredUser() {
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(USER_SESSION_KEY);
-    if (!raw) return null;
+    if (!raw) {
+      if (typeof window.AndroidAudio?.getNativeGoogleAccount === 'function') {
+        const nativeRaw = window.AndroidAudio.getNativeGoogleAccount();
+        if (nativeRaw) {
+          const parsed = JSON.parse(nativeRaw);
+          if (parsed && parsed.id) {
+            localStorage.setItem(USER_SESSION_KEY, JSON.stringify(parsed));
+            return parsed;
+          }
+        }
+      }
+      return null;
+    }
     const session = JSON.parse(raw);
 
     // Discard any dummy / placeholder sessions
@@ -320,9 +395,9 @@ export function saveUserSession(profile) {
     avatar: profile.avatar || profile.picture || null,
     accessToken: profile.accessToken || getStoredAccessToken() || null,
     tokenExpiresAt: profile.tokenExpiresAt || null,
-    hasYouTubeScope: Boolean(profile.hasYouTubeScope || profile.accessToken || getStoredAccessToken()),
-    authProvider: 'google',
-    securityLevel: 'OIDC_Sandboxed_ZeroPassword',
+    hasYouTubeScope: Boolean(profile.hasYouTubeScope || profile.authProvider === 'ytmusic_native' || profile.accessToken || getStoredAccessToken()),
+    authProvider: profile.authProvider || 'google',
+    securityLevel: profile.authProvider === 'ytmusic_native' ? 'OnDevice_Cookie_SAPISIDHASH' : 'OIDC_Sandboxed_ZeroPassword',
     signedInAt: Date.now(),
     verified: true
   };
@@ -348,6 +423,9 @@ export function signOutGoogle() {
     // Disable Google auto-select if GIS is present
     if (window.google?.accounts?.id?.disableAutoSelect) {
       window.google.accounts.id.disableAutoSelect();
+    }
+    if (typeof window.AndroidAudio?.signOutNativeGoogle === 'function') {
+      window.AndroidAudio.signOutNativeGoogle();
     }
     localStorage.removeItem(USER_SESSION_KEY);
     localStorage.removeItem(GOOGLE_ACCESS_TOKEN_KEY);
@@ -460,6 +538,22 @@ export function initGoogleIdentityServices(containerElement, onSuccess, onError)
  * Fetches all YouTube playlists created or owned by the authenticated Google user.
  */
 export async function fetchUserGooglePlaylists(token = null) {
+  // Prefer native cookie-signed InnerTube on Android (zero Google Cloud quota)
+  const user = getStoredUser();
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.AndroidAudio?.fetchNativeUserPlaylistsAsync === 'function' &&
+    (user?.authProvider === 'ytmusic_native' || !token)
+  ) {
+    const nativeRes = await callNativeAsync('fetchNativeUserPlaylistsAsync', [], 25000);
+    if (nativeRes?.ok && Array.isArray(nativeRes.data)) {
+      return nativeRes.data;
+    }
+    if (user?.authProvider === 'ytmusic_native' || !getStoredAccessToken()) {
+      throw new Error(nativeRes?.error || 'YouTube Music session expired. Please reconnect.');
+    }
+  }
+
   const accessToken = token || getStoredAccessToken();
   if (!accessToken) {
     throw new Error('NO_GOOGLE_TOKEN');
@@ -500,6 +594,21 @@ export async function fetchUserGooglePlaylists(token = null) {
  * Works even for PRIVATE playlists owned by the user!
  */
 export async function fetchGooglePlaylistTracks(playlistId, token = null) {
+  const user = getStoredUser();
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.AndroidAudio?.fetchNativePlaylistTracksAsync === 'function' &&
+    (user?.authProvider === 'ytmusic_native' || !token)
+  ) {
+    const nativeRes = await callNativeAsync('fetchNativePlaylistTracksAsync', [playlistId], 30000);
+    if (nativeRes?.ok && Array.isArray(nativeRes.data)) {
+      return nativeRes.data;
+    }
+    if (user?.authProvider === 'ytmusic_native' || !getStoredAccessToken()) {
+      throw new Error(nativeRes?.error || 'Failed to load playlist tracks.');
+    }
+  }
+
   const accessToken = token || getStoredAccessToken();
   if (!accessToken) {
     throw new Error('NO_GOOGLE_TOKEN');
