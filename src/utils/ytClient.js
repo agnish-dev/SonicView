@@ -39,7 +39,13 @@ export async function syncRemoteClientConfig() {
     if (res.ok) {
       const cfg = await res.json();
       if (cfg && typeof cfg === 'object') {
-        localStorage.setItem(REMOTE_CONFIG_STORAGE_KEY, JSON.stringify({ ...cfg, updatedAt: Date.now() }));
+        const merged = { ...cfg, updatedAt: Date.now() };
+        localStorage.setItem(REMOTE_CONFIG_STORAGE_KEY, JSON.stringify(merged));
+        if (typeof window !== 'undefined' && typeof window.AndroidAudio?.updateClientConfig === 'function') {
+          try {
+            window.AndroidAudio.updateClientConfig(JSON.stringify(merged));
+          } catch {}
+        }
       }
     }
   } catch {}
@@ -961,53 +967,14 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
 }
 
 /**
- * Fetch direct progressive audio stream URL from public decentralized stream instances (Fallback)
+ * Legacy helper retained for API compatibility; public shared proxy instances are disabled at scale.
  */
-export async function fetchDirectAudioStreamClient(videoId) {
-  if (!videoId) return null;
-
-  const endpoints = [
-    `https://pipedapi.kavin.rocks/streams/${videoId}`,
-    `https://api.piped.privacydev.net/streams/${videoId}`,
-    `https://invidious.nerdvpn.de/api/v1/videos/${videoId}`,
-    `https://inv.nadeko.net/api/v1/videos/${videoId}`
-  ];
-
-  const fetchSingle = async (ep) => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2000);
-    try {
-      const res = await fetch(ep, { signal: controller.signal });
-      if (!res.ok) throw new Error('Bad status');
-      const data = await res.json();
-
-      if (data.audioStreams && Array.isArray(data.audioStreams) && data.audioStreams.length > 0) {
-        const sorted = [...data.audioStreams].sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-        if (sorted[0]?.url) return sorted[0].url;
-      }
-
-      if (data.adaptiveFormats && Array.isArray(data.adaptiveFormats)) {
-        const audioOnly = data.adaptiveFormats.filter(f => f.type && f.type.startsWith('audio/'));
-        if (audioOnly.length > 0) {
-          const sorted = [...audioOnly].sort((a, b) => (parseInt(b.bitrate) || 0) - (parseInt(a.bitrate) || 0));
-          if (sorted[0]?.url) return sorted[0].url;
-        }
-      }
-      throw new Error('No audio format');
-    } finally {
-      clearTimeout(timeoutId);
-    }
-  };
-
-  try {
-    return await Promise.any(endpoints.map(ep => fetchSingle(ep)));
-  } catch {
-    return null;
-  }
+export async function fetchDirectAudioStreamClient(_videoId) {
+  return null;
 }
 
 /**
- * Unified 100% On-Device Direct Audio Resolver (Cache -> InnerTube Player -> Decentralized Fallback)
+ * Unified 100% On-Device Direct Audio Resolver (Cache -> InnerTube Player)
  */
 export async function resolveDirectAudioUrlClient(videoId, quality = 'high') {
   if (!videoId) return null;
@@ -1018,12 +985,6 @@ export async function resolveDirectAudioUrlClient(videoId, quality = 'high') {
   if (directYtUrl) {
     setCachedDirectStream(videoId, quality, directYtUrl);
     return directYtUrl;
-  }
-
-  const decentralizedUrl = await fetchDirectAudioStreamClient(videoId);
-  if (decentralizedUrl) {
-    setCachedDirectStream(videoId, quality, decentralizedUrl);
-    return decentralizedUrl;
   }
 
   return null;
@@ -1299,11 +1260,11 @@ export async function fetchPlaylistClient(playlistIdOrUrl, apiBase = '') {
     // Continue to backend fallback (for desktop browser CORS)
   }
 
-  // 3. Desktop browser CORS fallback via backend if available
+  // 3. Desktop browser CORS fallback via backend if available (strictly skipped on native Android)
   const isNative = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.AndroidAudio);
   const base = apiBase || '';
-  const isDeadLocalhost = isNative && (!base || base.includes('localhost') || base.includes('127.0.0.1'));
-  if (!isDeadLocalhost) {
+  const isDeadLocalhost = isNative || !base || base.includes('localhost') || base.includes('127.0.0.1');
+  if (!isNative && !isDeadLocalhost) {
     const url = `${base}/api/playlist?id=${encodeURIComponent(playlistIdOrUrl.trim())}&limit=100`;
     const res = await fetch(url, {
       headers: {

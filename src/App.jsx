@@ -74,18 +74,26 @@ import {
 import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient } from './utils/ytClient.js';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 
+const isNativeClient = () =>
+  typeof window !== 'undefined' &&
+  Boolean(
+    window.AndroidAudio ||
+    window.Capacitor?.isNativePlatform?.() ||
+    ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+      /Android|iPhone|iPad/i.test(navigator.userAgent))
+  );
+
 const getApiBase = () => {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname || '';
     const port = window.location.port || '';
+    // Native Android/Capacitor APK operates strictly on-device with zero central backend dependency
+    if (isNativeClient()) {
+      return '';
+    }
     // If running in Vite dev server (port 5173), use relative path to leverage Vite proxy
     if (port === '5173') {
       return '';
-    }
-    // On native mobile/Capacitor, localhost is the device, NOT the server!
-    const isNative = /Android|iPhone|iPad/i.test(navigator.userAgent) || window.Capacitor?.isNativePlatform?.();
-    if ((host === 'localhost' || host === '127.0.0.1') && isNative) {
-      return import.meta.env.VITE_API_BASE || '';
     }
     if (host && (host.startsWith('192.168.') || host.startsWith('10.') || host.startsWith('172.'))) {
       return `http://${host}:8000`;
@@ -111,8 +119,7 @@ const customFetch = (url, options = {}) => {
 
 const isReachableBackend = (base) => {
   if (typeof window === 'undefined') return false;
-  const isNative = Boolean(window.AndroidAudio || window.Capacitor?.isNativePlatform?.());
-  if (isNative && (!base || base.includes('localhost') || base.includes('127.0.0.1'))) {
+  if (isNativeClient()) {
     return false;
   }
   return Boolean(base || window.location.port === '5173');

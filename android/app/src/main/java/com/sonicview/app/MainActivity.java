@@ -378,6 +378,18 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void updateClientConfig(String configJson) {
+            runOnUiThread(() -> {
+                try {
+                    SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                    if (service != null) {
+                        service.applyRemoteClientConfig(configJson);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
         public void queueNext(String url, String title, String artist, String art) {
             runOnUiThread(() -> {
                 try {

@@ -255,10 +255,10 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
     }
   }
 
-  // 4. Desktop browser CORS fallback to backend /api/lyrics (skipped on native Android if localhost)
+  // 4. Desktop browser CORS fallback to backend /api/lyrics (strictly skipped on native Android)
   const isNative = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.AndroidAudio);
-  const isDeadLocalhost = isNative && (!apiBase || apiBase.includes('localhost') || apiBase.includes('127.0.0.1'));
-  if (!isDeadLocalhost) {
+  const isDeadLocalhost = isNative || !apiBase || apiBase.includes('localhost') || apiBase.includes('127.0.0.1');
+  if (!isNative && !isDeadLocalhost) {
     try {
       const durationParam = duration ? `&duration=${encodeURIComponent(duration)}` : '';
       const idParam = trackId ? `video_id=${encodeURIComponent(trackId)}&` : '';

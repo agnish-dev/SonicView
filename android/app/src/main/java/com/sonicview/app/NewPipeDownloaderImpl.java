@@ -8,11 +8,13 @@ import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.ConnectionPool;
 import okhttp3.Headers;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -25,15 +27,20 @@ import okhttp3.ResponseBody;
 public final class NewPipeDownloaderImpl extends Downloader {
     private static final String USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
+    private static final String EMPTY_NEXT_ENVELOPE =
+        "{\"responseContext\":{},\"contents\":{},\"currentVideoEndpoint\":{},\"trackingParams\":\"\"}";
 
     private static volatile NewPipeDownloaderImpl instance;
     private final OkHttpClient client;
 
     private NewPipeDownloaderImpl() {
         this.client = new OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectionPool(new ConnectionPool(4, 30, TimeUnit.SECONDS))
+            .pingInterval(5, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build();
@@ -58,6 +65,11 @@ public final class NewPipeDownloaderImpl extends Downloader {
     public Response execute(@NonNull Request request) throws IOException, ReCaptchaException {
         String httpMethod = request.httpMethod();
         String url = request.url();
+
+        // Skip unused /youtubei/v1/next calls triggered internally by stream page extraction
+        if (url != null && url.contains("/youtubei/v1/next")) {
+            return new Response(200, "OK", Collections.emptyMap(), EMPTY_NEXT_ENVELOPE, url);
+        }
         Map<String, List<String>> headers = request.headers();
         byte[] dataToSend = request.dataToSend();
 
