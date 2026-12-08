@@ -23,10 +23,10 @@ const DEFAULT_RELEASE_SUMMARY =
 
 const FALLBACK_RELEASES = [
   {
-    id: 'v1.2.0-latest',
-    tag_name: 'v1.2.0',
-    name: 'SonicView v1.2.0',
-    published_at: '2026-12-07T00:00:00Z',
+    id: 'v1.2.1-latest',
+    tag_name: 'v1.2.1',
+    name: 'SonicView v1.2.1',
+    published_at: '2026-12-08T00:00:00Z',
     body: DEFAULT_RELEASE_SUMMARY,
     apkUrl: GITHUB_RELEASES_PAGE,
     apkSizeMb: '9.9 MB',

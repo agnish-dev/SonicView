@@ -36,6 +36,11 @@ import {
   launchGoogleOAuthTab
 } from './utils/auth.js';
 import GoogleAuthModal from './components/GoogleAuthModal.jsx';
+import {
+  getInstalledAppInfo,
+  checkOfficialUpdate,
+  startNativeApkUpdate
+} from './utils/updater.js';
 
 export default function Settings({ 
   settings, 
@@ -47,6 +52,9 @@ export default function Settings({
   const [toastMessage, setToastMessage] = useState(null);
   const [currentUser, setCurrentUser] = useState(() => getStoredUser());
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [installedInfo] = useState(() => getInstalledAppInfo());
+  const [updateCheckState, setUpdateCheckState] = useState({ status: 'idle', info: null, error: null });
+  const [nativeUpdateStatus, setNativeUpdateStatus] = useState(null);
   const fileInputRef = useRef(null);
 
   const showToast = (msg) => {
@@ -80,8 +88,37 @@ export default function Settings({
       setCurrentUser(e.detail);
     };
     window.addEventListener('sonicview_auth_change', handleAuthChange);
-    return () => window.removeEventListener('sonicview_auth_change', handleAuthChange);
+    const handleNativeUpdate = (e) => {
+      setNativeUpdateStatus(e.detail || null);
+    };
+    window.addEventListener('sonicview_native_update', handleNativeUpdate);
+    return () => {
+      window.removeEventListener('sonicview_auth_change', handleAuthChange);
+      window.removeEventListener('sonicview_native_update', handleNativeUpdate);
+    };
   }, []);
+
+  const handleCheckUpdates = async () => {
+    setUpdateCheckState({ status: 'checking', info: null, error: null });
+    try {
+      const info = await checkOfficialUpdate();
+      setUpdateCheckState({ status: info.hasUpdate ? 'available' : 'latest', info, error: null });
+      if (!info.hasUpdate) {
+        showToast(`You're on the latest version (v${info.currentVersion})`);
+      }
+    } catch (err) {
+      setUpdateCheckState({ status: 'error', info: null, error: err?.message || 'Could not reach GitHub.' });
+      showToast('Could not check for updates right now.');
+    }
+  };
+
+  const handleInstallOfficialUpdate = () => {
+    const apkUrl = updateCheckState.info?.apkUrl;
+    if (!apkUrl) return;
+    if (!startNativeApkUpdate(apkUrl)) {
+      window.open(apkUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
 
   const handleSignOut = () => {
     signOutGoogle();
@@ -621,25 +658,89 @@ export default function Settings({
           <div className="sonicview-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <img src="/dna.png" alt="SonicView Logo" style={{ width: '42px', height: '42px', borderRadius: '10px' }} />
-              <div>
+              <div style={{ flex: 1 }}>
                 <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#fff' }}>SonicView</div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--accent-color)', fontWeight: 600 }}>SonicView Studio Edition • v1.0.0 Stable</div>
+                <div style={{ fontSize: '0.75rem', color: 'var(--accent-color)', fontWeight: 600 }}>
+                  v{installedInfo.versionName} (Build {installedInfo.versionCode}) • Signed Release
+                </div>
               </div>
+              {installedInfo.isNative && (
+                <button
+                  type="button"
+                  onClick={handleCheckUpdates}
+                  disabled={updateCheckState.status === 'checking' || nativeUpdateStatus?.state === 'downloading'}
+                  className="sonicview-shelf-action-btn"
+                  style={{ fontSize: '0.78rem', padding: '7px 14px' }}
+                >
+                  <Download size={13} />
+                  {updateCheckState.status === 'checking' ? 'Checking...' : 'Check Updates'}
+                </button>
+              )}
             </div>
 
+            {updateCheckState.status === 'available' && updateCheckState.info && (
+              <div style={{
+                padding: '12px 14px',
+                borderRadius: '12px',
+                background: 'rgba(168, 85, 247, 0.14)',
+                border: '1px solid rgba(168, 85, 247, 0.38)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px'
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#fff' }}>
+                      Update Ready: v{updateCheckState.info.latestVersion}
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'rgba(255,255,255,0.68)' }}>
+                      Verified against your official signing key • Updates in-place without uninstalling
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleInstallOfficialUpdate}
+                    disabled={nativeUpdateStatus?.state === 'downloading' || nativeUpdateStatus?.state === 'verifying'}
+                    className="sonicview-primary-btn"
+                    style={{ fontSize: '0.78rem', padding: '7px 14px' }}
+                  >
+                    <Download size={13} /> Update Now
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {nativeUpdateStatus && (
+              <div style={{
+                padding: '10px 12px',
+                borderRadius: '10px',
+                background: nativeUpdateStatus.state === 'error' ? 'rgba(255, 85, 85, 0.14)' : 'rgba(255, 255, 255, 0.05)',
+                border: nativeUpdateStatus.state === 'error' ? '1px solid rgba(255, 85, 85, 0.35)' : '1px solid rgba(255,255,255,0.1)',
+                fontSize: '0.78rem',
+                color: nativeUpdateStatus.state === 'error' ? '#ff9b9b' : 'rgba(255,255,255,0.85)'
+              }}>
+                <div>{nativeUpdateStatus.message}</div>
+                {nativeUpdateStatus.state === 'downloading' && typeof nativeUpdateStatus.progress === 'number' && (
+                  <div style={{ marginTop: '6px', height: '5px', borderRadius: '999px', background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+                    <div style={{ width: `${nativeUpdateStatus.progress}%`, height: '100%', background: 'var(--accent-color)', transition: 'width 0.2s ease' }} />
+                  </div>
+                )}
+              </div>
+            )}
+
             <div style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.6)', lineHeight: 1.5, marginTop: '4px' }}>
-              Engineered with <strong>AndroidX Media3 ExoPlayer</strong>, <strong>10-Band Graphic DSP</strong>, <strong>Three.js 3D Acoustic Particles</strong>, and a 100% laptop-independent standalone architecture.
+              Engineered with <strong>AndroidX Media3 + FFmpeg</strong>, <strong>10-Band Graphic DSP</strong>, <strong>Three.js 3D Acoustic Particles</strong>, and verified RSA release-signed updates.
             </div>
 
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
               <span className="sonicview-badge-mini" style={{ background: 'rgba(0, 229, 255, 0.15)', color: '#00e5ff' }}>
-                <ShieldCheck size={12} style={{ marginRight: '4px' }} /> Standalone Native Client
+                <ShieldCheck size={12} style={{ marginRight: '4px' }} /> Signature-Locked Updates
               </span>
               <span className="sonicview-badge-mini">
-                Package: 74.5 MB
+                Package: 9.94 MB
               </span>
               <span className="sonicview-badge-mini">
-                Media3 ExoPlayer 1.5.1
+                Media3 + FFmpeg
               </span>
             </div>
           </div>

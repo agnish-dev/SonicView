@@ -13,6 +13,7 @@ import Settings from './Settings.jsx';
 import GoogleAuthModal from './components/GoogleAuthModal.jsx';
 import DNACanvas from './components/DNACanvas.jsx';
 import { fetchLyricsClient, buildWordTimings } from './utils/lyrics.js';
+import { checkOfficialUpdate, startNativeApkUpdate } from './utils/updater.js';
 import { 
   getStoredUser, 
   signOutGoogle, 
@@ -638,6 +639,8 @@ function App({ onCloseWeb } = {}) {
   const [greetingSubText, setGreetingSubText] = useState(() => initialFeed.greetingSub);
   const [showTasteModal, setShowTasteModal] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState(null);
+  const [inAppUpdateState, setInAppUpdateState] = useState(null);
   const [currentUser, setCurrentUser] = useState(() => getStoredUser());
   const [isDiscoveryMode, setIsDiscoveryMode] = useState(false);
   const [isDiscoveryLoading, setIsDiscoveryLoading] = useState(false);
@@ -2114,6 +2117,24 @@ function App({ onCloseWeb } = {}) {
     return () => clearInterval(timer);
   }, [isPlaying, currentPlayingTrack]);
 
+  // Silent startup check for verified official SonicView app updates (native Android only)
+  useEffect(() => {
+    if (!window.AndroidAudio?.downloadAndInstallUpdate) return;
+    const onNativeUpdate = (e) => setInAppUpdateState(e.detail || null);
+    window.addEventListener('sonicview_native_update', onNativeUpdate);
+    const t = setTimeout(() => {
+      checkOfficialUpdate()
+        .then((res) => {
+          if (res?.hasUpdate) setAvailableUpdate(res);
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('sonicview_native_update', onNativeUpdate);
+    };
+  }, []);
+
   // Native Android Media Service Synchronizer (Polls time & receives notification action events)
   useEffect(() => {
     if (!window.AndroidAudio) return;
@@ -2698,6 +2719,32 @@ function App({ onCloseWeb } = {}) {
             </>
           ) : (
             <>
+              {availableUpdate?.hasUpdate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (availableUpdate.apkUrl) startNativeApkUpdate(availableUpdate.apkUrl);
+                  }}
+                  disabled={inAppUpdateState?.state === 'downloading' || inAppUpdateState?.state === 'verifying'}
+                  className="sonicview-chip"
+                  style={{
+                    background: 'rgba(168, 85, 247, 0.22)',
+                    borderColor: 'rgba(168, 85, 247, 0.55)',
+                    color: '#f3e8ff',
+                    padding: '6px 12px',
+                    fontSize: '0.76rem',
+                    fontWeight: 700
+                  }}
+                  title={`Tap to update directly to SonicView v${availableUpdate.latestVersion}`}
+                >
+                  <Download size={13} />
+                  {inAppUpdateState?.state === 'downloading'
+                    ? `${inAppUpdateState.progress || 0}%`
+                    : inAppUpdateState?.state === 'verifying'
+                      ? 'Verifying...'
+                      : `Update v${availableUpdate.latestVersion}`}
+                </button>
+              )}
               {/* User Profile Avatar / Music Taste Profile / Google Account */}
               {currentUser ? (
                 <button 

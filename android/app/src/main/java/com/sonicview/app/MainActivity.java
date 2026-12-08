@@ -5,11 +5,15 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.provider.Settings;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -17,12 +21,23 @@ import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.Locale;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    private static final String OFFICIAL_CERT_SHA256 = "5af61e2b5ed99686678cdd1dda15b32034451827b1b4aa8b9d8344d6ece214cb";
     private static MainActivity instance;
     private boolean isServiceBound = false;
+    private volatile boolean isDownloadingUpdate = false;
+    private volatile String pendingVerifiedApkPath = null;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
@@ -132,6 +147,139 @@ public class MainActivity extends BridgeActivity {
                     );
                 }
             } catch (Exception ignored) {}
+        });
+    }
+
+    public void sendUpdateEvent(JSONObject payload) {
+        runOnUiThread(() -> {
+            try {
+                if (!isFinishing() && !isDestroyed() && bridge != null && bridge.getWebView() != null) {
+                    String safeJson = payload != null ? payload.toString() : "{}";
+                    bridge.getWebView().evaluateJavascript(
+                        "if (window.onNativeUpdateEvent) { window.onNativeUpdateEvent(" + safeJson + "); }",
+                        null
+                    );
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void emitUpdateState(String state, int progress, String message) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("state", state);
+            if (progress >= 0) obj.put("progress", progress);
+            if (message != null) obj.put("message", message);
+            sendUpdateEvent(obj);
+        } catch (Exception ignored) {}
+    }
+
+    private static boolean isAllowedGithubUpdateUrl(String rawUrl, boolean requireRepoPrefix) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            URL u = new URL(rawUrl);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+            if (requireRepoPrefix) {
+                return "github.com".equals(host) && u.getPath() != null
+                    && u.getPath().startsWith("/agnish-dev/SonicView/releases/");
+            }
+            return "github.com".equals(host)
+                || "objects.githubusercontent.com".equals(host)
+                || "release-assets.githubusercontent.com".equals(host)
+                || host.endsWith(".githubusercontent.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(bytes);
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format(Locale.US, "%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private boolean verifyDownloadedApkSignature(String apkPath) {
+        try {
+            PackageManager pm = getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+
+            PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkPath, flags);
+            if (archiveInfo == null || !"com.sonicview.app".equals(archiveInfo.packageName)) {
+                return false;
+            }
+
+            Signature[] apkSigs = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && archiveInfo.signingInfo != null) {
+                apkSigs = archiveInfo.signingInfo.getApkContentsSigners();
+            } else {
+                apkSigs = archiveInfo.signatures;
+            }
+            if (apkSigs == null || apkSigs.length == 0) return false;
+
+            String downloadedCertHex = sha256Hex(apkSigs[0].toByteArray());
+            if (!OFFICIAL_CERT_SHA256.equalsIgnoreCase(downloadedCertHex)) {
+                return false;
+            }
+
+            // Also verify downloaded signer matches currently running app certificate
+            PackageInfo currentInfo = pm.getPackageInfo(getPackageName(), flags);
+            Signature[] curSigs = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && currentInfo.signingInfo != null)
+                ? currentInfo.signingInfo.getApkContentsSigners()
+                : currentInfo.signatures;
+            if (curSigs == null || curSigs.length == 0) return false;
+
+            return downloadedCertHex.equalsIgnoreCase(sha256Hex(curSigs[0].toByteArray()));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        if (apkFile == null || !apkFile.exists()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+            pendingVerifiedApkPath = apkFile.getAbsolutePath();
+            emitUpdateState("permission_needed", 100, "Allow SonicView to install verified updates, then press Back.");
+            runOnUiThread(() -> {
+                try {
+                    Intent permIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())
+                    );
+                    startActivity(permIntent);
+                } catch (Exception e) {
+                    emitUpdateState("error", -1, "Please enable 'Install unknown apps' for SonicView in Android Settings.");
+                }
+            });
+            return;
+        }
+
+        pendingVerifiedApkPath = null;
+        emitUpdateState("installing", 100, "Launching Android update installer...");
+        runOnUiThread(() -> {
+            try {
+                Uri contentUri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    getPackageName() + ".fileprovider",
+                    apkFile
+                );
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(installIntent);
+            } catch (Exception e) {
+                emitUpdateState("error", -1, "Could not launch package installer.");
+            }
         });
     }
 
@@ -367,6 +515,119 @@ public class MainActivity extends BridgeActivity {
                 int target = Math.round(clamped * max);
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public String getAppVersionInfo() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? info.getLongVersionCode()
+                    : info.versionCode;
+                boolean canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                    || getPackageManager().canRequestPackageInstalls();
+                JSONObject obj = new JSONObject();
+                obj.put("versionName", info.versionName != null ? info.versionName : "1.2.1");
+                obj.put("versionCode", code);
+                obj.put("canRequestInstall", canInstall);
+                return obj.toString();
+            } catch (Exception e) {
+                return "{\"versionName\":\"1.2.1\",\"versionCode\":4,\"canRequestInstall\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdate(String apkUrl) {
+            if (isDownloadingUpdate) return;
+            if (!isAllowedGithubUpdateUrl(apkUrl, true)) {
+                emitUpdateState("error", -1, "Blocked untrusted update source.");
+                return;
+            }
+            isDownloadingUpdate = true;
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    emitUpdateState("downloading", 0, "Connecting to GitHub Releases...");
+                    String currentUrl = apkUrl;
+                    for (int hop = 0; hop < 6; hop++) {
+                        if (!isAllowedGithubUpdateUrl(currentUrl, hop == 0)) {
+                            throw new SecurityException("Blocked redirect to untrusted host.");
+                        }
+                        conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(30000);
+                        conn.setRequestProperty("User-Agent", "SonicView-Updater");
+                        int code = conn.getResponseCode();
+                        if (code >= 300 && code < 400) {
+                            String next = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            conn = null;
+                            if (next == null || next.isEmpty()) throw new RuntimeException("Empty redirect.");
+                            currentUrl = next;
+                            continue;
+                        }
+                        if (code != 200) {
+                            throw new RuntimeException("Download failed (HTTP " + code + ")");
+                        }
+                        break;
+                    }
+                    if (conn == null) throw new RuntimeException("Too many redirects.");
+
+                    File updatesDir = new File(getCacheDir(), "updates");
+                    if (!updatesDir.exists()) updatesDir.mkdirs();
+                    File outFile = new File(updatesDir, "SonicView-update.apk");
+                    if (outFile.exists()) outFile.delete();
+
+                    long total = conn.getContentLengthLong();
+                    long downloaded = 0;
+                    int lastPct = -1;
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream fos = new FileOutputStream(outFile)) {
+                        byte[] buf = new byte[16384];
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            fos.write(buf, 0, read);
+                            downloaded += read;
+                            if (total > 0) {
+                                int pct = (int) Math.min(99, (downloaded * 100L) / total);
+                                if (pct != lastPct && (pct - lastPct >= 3 || pct == 99)) {
+                                    lastPct = pct;
+                                    emitUpdateState("downloading", pct, "Downloading official APK (" + pct + "%)...");
+                                }
+                            }
+                        }
+                    }
+
+                    emitUpdateState("verifying", 100, "Verifying RSA release signature...");
+                    if (!verifyDownloadedApkSignature(outFile.getAbsolutePath())) {
+                        outFile.delete();
+                        emitUpdateState("error", -1, "Signature mismatch! Blocked untrusted update.");
+                        return;
+                    }
+
+                    launchApkInstaller(outFile);
+                } catch (Exception e) {
+                    emitUpdateState("error", -1, e.getMessage() != null ? e.getMessage() : "Update download failed.");
+                } finally {
+                    if (conn != null) conn.disconnect();
+                    isDownloadingUpdate = false;
+                }
+            }).start();
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (pendingVerifiedApkPath != null) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                File f = new File(pendingVerifiedApkPath);
+                pendingVerifiedApkPath = null;
+                if (f.exists() && verifyDownloadedApkSignature(f.getAbsolutePath())) {
+                    launchApkInstaller(f);
+                }
+            }
         }
     }
 
