@@ -145,7 +145,7 @@ const parseDurationSeconds = (dur) => {
 let webPrefetchAudio = null;
 const prefetchTrackStream = (trackId, quality = 'high', warmAudioBuffer = false) => {
   if (!trackId || typeof trackId !== 'string' || trackId.startsWith('jiosaavn:') || trackId.startsWith('local_')) return;
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || window.AndroidAudio) return;
   resolveDirectAudioUrlClient(trackId, quality)
     .then((url) => {
       if (!warmAudioBuffer || !url || window.AndroidAudio) return;
@@ -1549,7 +1549,7 @@ function App({ onCloseWeb } = {}) {
     if (!Array.isArray(list) || list.length === 0) return;
     try {
       const cleanList = list
-        .filter(t => t && t.id && !t.isOffline && !t.id.startsWith('local_') && !t.id.startsWith('jiosaavn:'))
+        .filter(t => t && t.id && !t.id.startsWith('local_') && !t.id.startsWith('jiosaavn:') && !String(t.audioUrl || '').startsWith('blob:'))
         .slice(0, 60)
         .map(t => ({
           id: t.id,
@@ -1558,7 +1558,10 @@ function App({ onCloseWeb } = {}) {
           art: t.art || '',
           quality: audioQuality
         }));
-      if (cleanList.length === 0) return;
+      if (cleanList.length === 0) {
+        window.AndroidAudio.setQueue('[]', -1);
+        return;
+      }
       const startIdx = activeTrackId ? cleanList.findIndex(t => t.id === activeTrackId) : -1;
       window.AndroidAudio.setQueue(JSON.stringify(cleanList), startIdx);
     } catch {}
@@ -1614,8 +1617,10 @@ function App({ onCloseWeb } = {}) {
       const idx = list.findIndex(t => t.id === track.id);
       if (idx !== -1 && idx < list.length - 1) {
         const nextT = list[idx + 1];
-        prefetchTrackStream(nextT.id, audioQuality, true);
-        if (idx + 2 < list.length && list[idx + 2]?.id) {
+        if (!nextT?.isOffline) {
+          prefetchTrackStream(nextT.id, audioQuality, true);
+        }
+        if (idx + 2 < list.length && list[idx + 2]?.id && !list[idx + 2]?.isOffline) {
           prefetchTrackStream(list[idx + 2].id, audioQuality, false);
         }
         if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function' && nextT?.id) {
