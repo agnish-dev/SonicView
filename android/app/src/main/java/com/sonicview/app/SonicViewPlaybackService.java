@@ -849,10 +849,6 @@ public class SonicViewPlaybackService extends Service {
             resolveAndPlayVideo(prevTrack.id, prevTrack.quality, prevTrack.title, prevTrack.artist, prevTrack.art);
             return true;
         }
-        if (botGuardSession != null) {
-            try { botGuardSession.shutdown(); } catch (Exception ignored) {}
-            botGuardSession = null;
-        }
         if (player != null) {
             seekToAudio(0);
             return true;
@@ -1663,6 +1659,18 @@ public class SonicViewPlaybackService extends Service {
         return null;
     }
 
+    private String getVerifiedOfflineUri(String videoId) {
+        if (videoId == null || videoId.isEmpty() || videoId.startsWith("local_")) return null;
+        try {
+            String safeId = sanitizeOfflineId(videoId);
+            File f = new File(new File(getFilesDir(), "offline_audio"), safeId + ".m4a");
+            if (f.exists() && f.isFile() && f.length() >= 16384L) {
+                return Uri.fromFile(f).toString();
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     public void resolveAndPlayVideo(String videoId, String quality, String title, String artist, String artUri) {
         final long mySeq = playSeq.incrementAndGet();
         mainHandler.post(() -> {
@@ -1677,11 +1685,7 @@ public class SonicViewPlaybackService extends Service {
             this.cachedPositionMs = 0;
             this.cachedDurationMs = 0;
             this.nextVideoId = "";
-            if (botGuardSession != null) {
-            try { botGuardSession.shutdown(); } catch (Exception ignored) {}
-            botGuardSession = null;
-        }
-        if (player != null) {
+            if (player != null) {
                 try {
                     player.pause();
                 } catch (Exception ignored) {}
@@ -1696,6 +1700,19 @@ public class SonicViewPlaybackService extends Service {
         });
 
         resolverExecutor.execute(() -> {
+            String offlineUri = getVerifiedOfflineUri(videoId);
+            if (offlineUri != null) {
+                if (playSeq.get() != mySeq) return;
+                lastError = "";
+                lastEngineSource = "ExoPlayer(Offline)";
+                mainHandler.post(() -> {
+                    if (playSeq.get() == mySeq) {
+                        playTrackInternal(offlineUri, title, artist, artUri);
+                    }
+                });
+                return;
+            }
+
             PreloadedStream pre = (videoId != null) ? preloadedStreams.get(videoId) : null;
             ResolvedStream resolved = (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 25 * 60 * 1000L)
                 ? pre.stream
@@ -1777,6 +1794,7 @@ public class SonicViewPlaybackService extends Service {
     private void prefetchSingleTrack(QueueTrack track, long myEpoch) {
         if (track == null || track.id == null || track.id.isEmpty()) return;
         if (track.id.startsWith("local_") || track.id.startsWith("jiosaavn:")) return;
+        if (getVerifiedOfflineUri(track.id) != null) return;
 
         try {
             PreloadedStream existing = preloadedStreams.get(track.id);
@@ -2068,10 +2086,6 @@ public class SonicViewPlaybackService extends Service {
     }
 
     public synchronized void resumeAudio() {
-        if (botGuardSession != null) {
-            try { botGuardSession.shutdown(); } catch (Exception ignored) {}
-            botGuardSession = null;
-        }
         if (player != null) {
             try {
                 userPausedOrStopped = false;
@@ -2086,10 +2100,6 @@ public class SonicViewPlaybackService extends Service {
     }
 
     public synchronized void pauseAudio() {
-        if (botGuardSession != null) {
-            try { botGuardSession.shutdown(); } catch (Exception ignored) {}
-            botGuardSession = null;
-        }
         if (player != null) {
             try {
                 userPausedOrStopped = true;
@@ -2103,10 +2113,6 @@ public class SonicViewPlaybackService extends Service {
     }
 
     public synchronized void seekToAudio(long msec) {
-        if (botGuardSession != null) {
-            try { botGuardSession.shutdown(); } catch (Exception ignored) {}
-            botGuardSession = null;
-        }
         if (player != null) {
             try {
                 player.seekTo(msec);
@@ -2116,10 +2122,6 @@ public class SonicViewPlaybackService extends Service {
     }
 
     public synchronized void stopAudio() {
-        if (botGuardSession != null) {
-            try { botGuardSession.shutdown(); } catch (Exception ignored) {}
-            botGuardSession = null;
-        }
         if (player != null) {
             try {
                 playSeq.incrementAndGet();
