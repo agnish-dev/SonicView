@@ -407,18 +407,45 @@ export default function Library({
     );
   }, [currentList, searchQuery]);
 
+  const preparePlayableTrack = (track) => {
+    if (!track) return track;
+    if (track.isLocal && track.fileBlob) {
+      return {
+        ...track,
+        isOffline: true,
+        audioUrl: URL.createObjectURL(track.fileBlob)
+      };
+    }
+    if (track.nativeAudioUri) {
+      return {
+        ...track,
+        isOffline: true,
+        audioUrl: track.nativeAudioUri
+      };
+    }
+    if (track.audioBlob) {
+      return {
+        ...track,
+        isOffline: true,
+        audioUrl: URL.createObjectURL(track.audioBlob)
+      };
+    }
+    return track;
+  };
+
   const handlePlayCurrentAll = () => {
     if (filteredList.length === 0) return;
+    const prepared = filteredList.map(preparePlayableTrack);
     if (onPlayAll) {
-      onPlayAll(filteredList);
+      onPlayAll(prepared);
     } else {
-      onPlayTrack(filteredList[0]);
+      onPlayTrack(prepared[0]);
     }
   };
 
   const handleShufflePlayCurrent = () => {
     if (filteredList.length === 0) return;
-    const shuffled = [...filteredList].sort(() => Math.random() - 0.5);
+    const shuffled = [...filteredList].sort(() => Math.random() - 0.5).map(preparePlayableTrack);
     if (onPlayAll) {
       onPlayAll(shuffled);
     } else {
@@ -1038,27 +1065,7 @@ export default function Library({
                 <div 
                   key={track.id || idx}
                   onClick={() => {
-                    let toPlay = track;
-                    if (track.isLocal && track.fileBlob) {
-                      toPlay = { 
-                        ...track, 
-                        isOffline: true, 
-                        audioUrl: URL.createObjectURL(track.fileBlob) 
-                      };
-                    } else if (track.nativeAudioUri) {
-                      toPlay = {
-                        ...track,
-                        isOffline: true,
-                        audioUrl: track.nativeAudioUri
-                      };
-                    } else if (track.audioBlob) {
-                      toPlay = { 
-                        ...track, 
-                        isOffline: true, 
-                        audioUrl: URL.createObjectURL(track.audioBlob) 
-                      };
-                    }
-                    onPlayTrack(toPlay);
+                    onPlayTrack(preparePlayableTrack(track));
                   }}
                   className="sonicview-list-item"
                 >

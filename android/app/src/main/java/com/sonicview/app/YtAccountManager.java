@@ -210,9 +210,9 @@ public final class YtAccountManager {
             JSONObject nav = card.optJSONObject("navigationEndpoint");
             JSONObject browse = nav != null ? nav.optJSONObject("browseEndpoint") : null;
             String browseId = browse != null ? browse.optString("browseId", "") : "";
-            if (browseId.isEmpty()) continue;
+            if (browseId.isEmpty() || !browseId.startsWith("VL")) continue;
 
-            String playlistId = browseId.startsWith("VL") ? browseId.substring(2) : browseId;
+            String playlistId = browseId.substring(2);
             if (playlistId.isEmpty() || "SE".equals(playlistId) || seenIds.contains(playlistId)) {
                 continue;
             }
@@ -244,7 +244,9 @@ public final class YtAccountManager {
         if (cookie == null) {
             throw new IllegalStateException("NO_NATIVE_YT_SESSION");
         }
-        String browseId = rawPlaylistId.startsWith("VL") ? rawPlaylistId : ("VL" + rawPlaylistId);
+        String browseId = (rawPlaylistId.startsWith("VL") || rawPlaylistId.startsWith("FE"))
+            ? rawPlaylistId
+            : ("VL" + rawPlaylistId);
         JSONArray tracks = new JSONArray();
         Set<String> seenVideoIds = new HashSet<>();
 
