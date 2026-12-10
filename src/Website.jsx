@@ -14,8 +14,9 @@ import {
   ArrowRight
 } from 'lucide-react';
 
-const GITHUB_RELEASES_API = 'https://api.github.com/repos/agnish-dev/SonicView/releases';
 const GITHUB_RELEASES_PAGE = 'https://github.com/agnish-dev/SonicView/releases';
+const STATIC_UPDATE_MANIFEST = '/update.json';
+const LATEST_RELEASE_DOWNLOAD = 'https://github.com/agnish-dev/SonicView/releases/download/v1.2.1/SonicView.apk';
 
 const DEFAULT_RELEASE_SUMMARY =
   'Security-hardened release signed with a verified private key, strict HTTPS-only transport, and bundled FFmpeg native audio decoding.\n' +
@@ -28,8 +29,8 @@ const FALLBACK_RELEASES = [
     name: 'SonicView v1.2.1',
     published_at: '2026-12-08T00:00:00Z',
     body: DEFAULT_RELEASE_SUMMARY,
-    apkUrl: GITHUB_RELEASES_PAGE,
-    apkSizeMb: '9.9 MB',
+    apkUrl: LATEST_RELEASE_DOWNLOAD,
+    apkSizeMb: '9.98 MB',
     isFallback: true
   }
 ];
@@ -53,29 +54,25 @@ export default function Website({ onLaunchApp }) {
 
   useEffect(() => {
     let active = true;
-    fetch(GITHUB_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
+    // Query same-origin CDN manifest first (1M+ scalable, zero GitHub REST rate limits)
+    fetch(STATIC_UPDATE_MANIFEST, { headers: { Accept: 'application/json' } })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!active || !Array.isArray(data) || data.length === 0) return;
-        const mapped = data.map((rel) => {
-          const apkAsset = (rel.assets || []).find((a) =>
-            a.name?.toLowerCase().endsWith('.apk')
-          );
-          return {
-            id: rel.id || rel.tag_name,
-            tag_name: rel.tag_name || 'Release',
-            name: rel.name || rel.tag_name || 'SonicView Release',
-            published_at: rel.published_at || rel.created_at,
+        if (!active || !data || !data.versionName) return;
+        const ver = String(data.versionName).replace(/^v/i, '');
+        setReleases([
+          {
+            id: `v${ver}-manifest`,
+            tag_name: `v${ver}`,
+            name: data.releaseName || `SonicView v${ver}`,
+            published_at: data.publishedAt || '2026-12-10T00:00:00Z',
             body: DEFAULT_RELEASE_SUMMARY,
-            apkUrl: apkAsset?.browser_download_url || rel.html_url || GITHUB_RELEASES_PAGE,
-            apkSizeMb: apkAsset?.size
-              ? `${(apkAsset.size / (1024 * 1024)).toFixed(1)} MB`
-              : null,
-            htmlUrl: rel.html_url || GITHUB_RELEASES_PAGE,
+            apkUrl: data.apkUrl || LATEST_RELEASE_DOWNLOAD,
+            apkSizeMb: data.apkSizeMb ? (/mb$/i.test(String(data.apkSizeMb)) ? String(data.apkSizeMb) : `${data.apkSizeMb} MB`) : '9.98 MB',
+            htmlUrl: data.releaseUrl || GITHUB_RELEASES_PAGE,
             isFallback: false
-          };
-        });
-        setReleases(mapped);
+          }
+        ]);
       })
       .catch(() => {})
       .finally(() => {

@@ -107,9 +107,23 @@ public final class BotGuardSession {
     private volatile String cachedVisitorId = "";
     private volatile String cachedSessionToken = "";
 
-    private volatile CountDownLatch initLatch;
-    private volatile String challengeResponseStr;
-    private volatile String initErrorMsg;
+    private volatile AttemptState currentAttempt;
+
+    private static final class AttemptState {
+        final CountDownLatch pageReady = new CountDownLatch(1);
+        final CountDownLatch challengeLatch = new CountDownLatch(1);
+        final CountDownLatch minterLatch = new CountDownLatch(1);
+        volatile String challengeResponse;
+        volatile String errorMsg;
+        volatile boolean dead = false;
+
+        void abort() {
+            dead = true;
+            pageReady.countDown();
+            challengeLatch.countDown();
+            minterLatch.countDown();
+        }
+    }
 
     private static final class PendingMint {
         final CountDownLatch latch = new CountDownLatch(1);
@@ -175,31 +189,29 @@ public final class BotGuardSession {
                 if (challengeCfg == null) return false;
 
                 // 2. Load offscreen WebView and run BotGuard challenge
-                CountDownLatch pageReady = new CountDownLatch(1);
-                initLatch = new CountDownLatch(1);
-                challengeResponseStr = null;
-                initErrorMsg = null;
+                final AttemptState attempt = new AttemptState();
+                currentAttempt = attempt;
 
                 mainHandler.post(() -> {
                     try {
-                        WebView wv = createOffscreenWebView(pageReady);
+                        WebView wv = createOffscreenWebView(attempt);
                         webView = wv;
                         wv.loadDataWithBaseURL("https://www.youtube.com", RUNNER_HTML, "text/html", "UTF-8", null);
                     } catch (Throwable t) {
-                        initErrorMsg = t.getMessage();
-                        pageReady.countDown();
+                        attempt.errorMsg = t.getMessage();
+                        attempt.pageReady.countDown();
                     }
                 });
 
-                if (!pageReady.await(10, TimeUnit.SECONDS) || dead || initErrorMsg != null) {
+                if (!attempt.pageReady.await(6, TimeUnit.SECONDS) || dead || attempt.dead || attempt.errorMsg != null) {
                     resetSessionInternal();
                     return false;
                 }
 
                 final String cfgJson = challengeCfg.toString();
                 mainHandler.post(() -> {
-                    if (webView == null || dead) {
-                        initLatch.countDown();
+                    if (webView == null || dead || attempt.dead) {
+                        attempt.challengeLatch.countDown();
                         return;
                     }
                     String js = "(function(){try{svRunChallenge(" + cfgJson + ").then(function(r){" +
@@ -209,13 +221,13 @@ public final class BotGuardSession {
                     webView.evaluateJavascript(js, null);
                 });
 
-                if (!initLatch.await(15, TimeUnit.SECONDS) || challengeResponseStr == null || initErrorMsg != null) {
+                if (!attempt.challengeLatch.await(8, TimeUnit.SECONDS) || attempt.challengeResponse == null || attempt.errorMsg != null) {
                     resetSessionInternal();
                     return false;
                 }
 
                 // 3. Exchange challenge result for integrity token via jnn/v1/GenerateIT
-                String genBody = "[\"" + CHALLENGE_CLIENT_ID + "\",\"" + escapeJson(challengeResponseStr) + "\"]";
+                String genBody = "[\"" + CHALLENGE_CLIENT_ID + "\",\"" + escapeJson(attempt.challengeResponse) + "\"]";
                 String genRaw = postJnn(CHALLENGE_EXCHANGE_URL, genBody);
                 if (genRaw == null) {
                     resetSessionInternal();
@@ -227,14 +239,10 @@ public final class BotGuardSession {
                 long ttlSec = genArr.optLong(1, 3600L);
                 byte[] itBytes = decodeUrlBase64(itB64);
 
-                CountDownLatch minterLatch = new CountDownLatch(1);
-                initLatch = minterLatch;
-                initErrorMsg = null;
-
                 final String u8Expr = toJsUint8Array(itBytes);
                 mainHandler.post(() -> {
-                    if (webView == null || dead) {
-                        minterLatch.countDown();
+                    if (webView == null || dead || attempt.dead) {
+                        attempt.minterLatch.countDown();
                         return;
                     }
                     String js = "(function(){try{svInitMinter(" + u8Expr + ").then(function(){" +
@@ -244,7 +252,7 @@ public final class BotGuardSession {
                     webView.evaluateJavascript(js, null);
                 });
 
-                if (!minterLatch.await(10, TimeUnit.SECONDS) || initErrorMsg != null || dead) {
+                if (!attempt.minterLatch.await(6, TimeUnit.SECONDS) || attempt.errorMsg != null || dead || attempt.dead) {
                     resetSessionInternal();
                     return false;
                 }
@@ -290,7 +298,7 @@ public final class BotGuardSession {
         });
 
         try {
-            if (!pending.latch.await(8, TimeUnit.SECONDS)) {
+            if (!pending.latch.await(5, TimeUnit.SECONDS)) {
                 pendingMints.remove(key);
                 dead = true;
                 return null;
@@ -316,6 +324,11 @@ public final class BotGuardSession {
         expiresAtMs = 0L;
         cachedVisitorId = "";
         cachedSessionToken = "";
+        AttemptState prevAttempt = currentAttempt;
+        currentAttempt = null;
+        if (prevAttempt != null) {
+            prevAttempt.abort();
+        }
         for (PendingMint pm : pendingMints.values()) {
             pm.error = "reset";
             pm.latch.countDown();
@@ -341,7 +354,7 @@ public final class BotGuardSession {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private WebView createOffscreenWebView(CountDownLatch pageReady) {
+    private WebView createOffscreenWebView(final AttemptState attempt) {
         WebView wv = new WebView(appContext);
         WebSettings settings = wv.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -349,18 +362,17 @@ public final class BotGuardSession {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setUserAgentString(WEB_UA);
-        wv.addJavascriptInterface(new JsCallbackBridge(), BRIDGE_NAME);
+        wv.addJavascriptInterface(new JsCallbackBridge(attempt), BRIDGE_NAME);
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
-                pageReady.countDown();
+                attempt.pageReady.countDown();
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 dead = true;
-                pageReady.countDown();
-                if (initLatch != null) initLatch.countDown();
+                attempt.abort();
                 return true;
             }
         });
@@ -368,21 +380,28 @@ public final class BotGuardSession {
     }
 
     private final class JsCallbackBridge {
+        private final AttemptState attempt;
+
+        JsCallbackBridge(AttemptState attempt) {
+            this.attempt = attempt;
+        }
+
         @JavascriptInterface
         public void onChallengeDone(String resp) {
-            challengeResponseStr = resp;
-            if (initLatch != null) initLatch.countDown();
+            attempt.challengeResponse = resp;
+            attempt.challengeLatch.countDown();
         }
 
         @JavascriptInterface
         public void onMinterReady() {
-            if (initLatch != null) initLatch.countDown();
+            attempt.minterLatch.countDown();
         }
 
         @JavascriptInterface
         public void onInitFail(String err) {
-            initErrorMsg = err != null ? err : "init error";
-            if (initLatch != null) initLatch.countDown();
+            attempt.errorMsg = err != null ? err : "init error";
+            attempt.challengeLatch.countDown();
+            attempt.minterLatch.countDown();
         }
 
         @JavascriptInterface

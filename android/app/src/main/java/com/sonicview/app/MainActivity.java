@@ -26,24 +26,44 @@ import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import okhttp3.ConnectionPool;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final String OFFICIAL_CERT_SHA256 = "5af61e2b5ed99686678cdd1dda15b32034451827b1b4aa8b9d8344d6ece214cb";
+    private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
     private static MainActivity instance;
     private boolean isServiceBound = false;
     private volatile boolean isDownloadingUpdate = false;
     private volatile String pendingVerifiedApkPath = null;
-    private final ExecutorService asyncBridgeExecutor = Executors.newCachedThreadPool();
+    private final ExecutorService asyncBridgeExecutor = new ThreadPoolExecutor(
+        4,
+        10,
+        30L,
+        TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(128),
+        new ThreadPoolExecutor.AbortPolicy()
+    );
+    private OkHttpClient bridgeHttpClient;
     private ActivityResultLauncher<Intent> ytLoginLauncher;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
@@ -66,6 +86,17 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         instance = this;
+
+        bridgeHttpClient = new OkHttpClient.Builder()
+            .connectionPool(new ConnectionPool(8, 60, TimeUnit.SECONDS))
+            .pingInterval(15, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build();
 
         ytLoginLauncher = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(),
@@ -212,6 +243,20 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void submitAsyncBridgeTask(String requestId, Runnable task) {
+        try {
+            asyncBridgeExecutor.execute(task);
+        } catch (RejectedExecutionException rex) {
+            try {
+                JSONObject wrapper = new JSONObject();
+                wrapper.put("ok", false);
+                wrapper.put("status", 503);
+                wrapper.put("error", "Native bridge overloaded, please retry.");
+                sendAsyncBridgeResult(requestId, wrapper.toString());
+            } catch (Exception ignored) {}
+        }
+    }
+
     private void emitUpdateState(String state, int progress, String message) {
         try {
             JSONObject obj = new JSONObject();
@@ -220,6 +265,44 @@ public class MainActivity extends BridgeActivity {
             if (message != null) obj.put("message", message);
             sendUpdateEvent(obj);
         } catch (Exception ignored) {}
+    }
+
+    private static boolean isAllowedBridgeHttpUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            URL u = new URL(rawUrl);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+            return "music.youtube.com".equals(host)
+                || "youtubei.googleapis.com".equals(host)
+                || "suggestqueries.google.com".equals(host)
+                || "lrclib.net".equals(host)
+                || "api.lyrics.ovh".equals(host)
+                || "api.github.com".equals(host)
+                || "raw.githubusercontent.com".equals(host)
+                || host.endsWith(".vercel.app");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String fileSha256Hex(File file) {
+        try (InputStream in = new FileInputStream(file)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                md.update(buf, 0, n);
+            }
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format(Locale.US, "%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private static boolean isAllowedGithubUpdateUrl(String rawUrl, boolean requireRepoPrefix) {
@@ -426,6 +509,78 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void httpRequestAsync(String requestId, String method, String url, String headersJson, String bodyStr) {
+            submitAsyncBridgeTask(requestId, () -> {
+                JSONObject wrapper = new JSONObject();
+                try {
+                    if (!isAllowedBridgeHttpUrl(url)) {
+                        wrapper.put("ok", false);
+                        wrapper.put("status", 403);
+                        wrapper.put("error", "Blocked host");
+                        sendAsyncBridgeResult(requestId, wrapper.toString());
+                        return;
+                    }
+                    String upperMethod = (method != null && !method.trim().isEmpty())
+                        ? method.trim().toUpperCase(Locale.US)
+                        : "GET";
+                    Request.Builder rb = new Request.Builder().url(url);
+
+                    String contentType = "application/json; charset=utf-8";
+                    if (headersJson != null && !headersJson.trim().isEmpty()) {
+                        JSONObject hObj = new JSONObject(headersJson);
+                        Iterator<String> keys = hObj.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            String v = hObj.optString(k, "");
+                            if (!k.isEmpty() && !v.isEmpty()) {
+                                if ("Content-Type".equalsIgnoreCase(k)) contentType = v;
+                                rb.header(k, v);
+                            }
+                        }
+                    }
+
+                    URL parsed = new URL(url);
+                    String host = parsed.getHost() != null ? parsed.getHost().toLowerCase(Locale.US) : "";
+                    if ("music.youtube.com".equals(host)) {
+                        rb.header("Origin", "https://music.youtube.com");
+                        rb.header("Referer", "https://music.youtube.com/");
+                        String cookie = YtAccountManager.getInstance(getApplicationContext()).getStoredCookie();
+                        if (cookie != null) {
+                            String auth = YtAccountManager.computeSapisidHash(cookie, "https://music.youtube.com");
+                            if (auth != null) {
+                                rb.header("Cookie", cookie);
+                                rb.header("Authorization", auth);
+                                rb.header("X-Origin", "https://music.youtube.com");
+                            }
+                        }
+                    }
+
+                    if ("POST".equals(upperMethod) || "PUT".equals(upperMethod) || "PATCH".equals(upperMethod)) {
+                        MediaType mt = MediaType.parse(contentType);
+                        rb.method(upperMethod, RequestBody.create(bodyStr != null ? bodyStr : "", mt != null ? mt : JSON_MEDIA_TYPE));
+                    } else {
+                        rb.method(upperMethod, null);
+                    }
+
+                    try (Response resp = bridgeHttpClient.newCall(rb.build()).execute()) {
+                        int code = resp.code();
+                        String respBody = resp.body() != null ? resp.body().string() : "";
+                        wrapper.put("ok", resp.isSuccessful());
+                        wrapper.put("status", code);
+                        wrapper.put("body", respBody);
+                    }
+                } catch (Throwable t) {
+                    try {
+                        wrapper.put("ok", false);
+                        wrapper.put("status", 0);
+                        wrapper.put("error", t.getMessage() != null ? t.getMessage() : "HTTP error");
+                    } catch (Exception ignored) {}
+                }
+                sendAsyncBridgeResult(requestId, wrapper.toString());
+            });
+        }
+
+        @JavascriptInterface
         public void updateClientConfig(String configJson) {
             runOnUiThread(() -> {
                 try {
@@ -469,7 +624,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void fetchNativeUserPlaylistsAsync(String requestId) {
-            asyncBridgeExecutor.execute(() -> {
+            submitAsyncBridgeTask(requestId, () -> {
                 JSONObject wrapper = new JSONObject();
                 try {
                     JSONArray playlists = YtAccountManager.getInstance(getApplicationContext()).fetchUserPlaylists();
@@ -487,7 +642,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void fetchNativePlaylistTracksAsync(String requestId, String playlistId) {
-            asyncBridgeExecutor.execute(() -> {
+            submitAsyncBridgeTask(requestId, () -> {
                 JSONObject wrapper = new JSONObject();
                 try {
                     JSONArray tracks = YtAccountManager.getInstance(getApplicationContext()).fetchPlaylistTracks(playlistId);
@@ -505,7 +660,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void downloadOfflineTrackAsync(String requestId, String videoId, String quality, String title, String artist, String art) {
-            asyncBridgeExecutor.execute(() -> {
+            submitAsyncBridgeTask(requestId, () -> {
                 JSONObject result = new JSONObject();
                 try {
                     SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
@@ -711,16 +866,22 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void downloadAndInstallUpdate(String apkUrl) {
+            downloadAndInstallUpdateWithHash(apkUrl, "");
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdateWithHash(String apkUrl, String expectedSha256) {
             if (isDownloadingUpdate) return;
             if (!isAllowedGithubUpdateUrl(apkUrl, true)) {
                 emitUpdateState("error", -1, "Blocked untrusted update source.");
                 return;
             }
+            final String cleanExpectedHash = expectedSha256 != null ? expectedSha256.trim().toLowerCase(Locale.US) : "";
             isDownloadingUpdate = true;
             new Thread(() -> {
                 HttpURLConnection conn = null;
                 try {
-                    emitUpdateState("downloading", 0, "Connecting to GitHub Releases...");
+                    emitUpdateState("downloading", 0, "Connecting to release server...");
                     String currentUrl = apkUrl;
                     for (int hop = 0; hop < 6; hop++) {
                         if (!isAllowedGithubUpdateUrl(currentUrl, hop == 0)) {
@@ -769,6 +930,16 @@ public class MainActivity extends BridgeActivity {
                                     emitUpdateState("downloading", pct, "Downloading official APK (" + pct + "%)...");
                                 }
                             }
+                        }
+                    }
+
+                    if (cleanExpectedHash.length() == 64) {
+                        emitUpdateState("verifying", 100, "Verifying SHA-256 checksum...");
+                        String actualHash = fileSha256Hex(outFile);
+                        if (!cleanExpectedHash.equals(actualHash)) {
+                            outFile.delete();
+                            emitUpdateState("error", -1, "Checksum mismatch! Blocked corrupted update.");
+                            return;
                         }
                     }
 

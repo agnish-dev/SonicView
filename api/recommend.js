@@ -14,7 +14,7 @@ export default async function handler(req, res) {
     if ((!tracks || tracks.length === 0) && (title || artist)) {
       tracks = await searchYtmSongs(`${title} ${artist}`.trim());
     }
-    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', 'public, s-maxage=900, stale-while-revalidate=3600');
     return res.status(200).json(tracks || []);
   } catch (err) {
     console.error('Vercel /api/recommend error:', err);

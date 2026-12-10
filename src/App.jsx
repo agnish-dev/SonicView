@@ -12,7 +12,7 @@ import Library from './Library.jsx';
 import Settings from './Settings.jsx';
 import GoogleAuthModal from './components/GoogleAuthModal.jsx';
 import DNACanvas from './components/DNACanvas.jsx';
-import { fetchLyricsClient, buildWordTimings } from './utils/lyrics.js';
+import { fetchLyricsClient, buildWordTimings, romanizeText } from './utils/lyrics.js';
 import { checkOfficialUpdate, startNativeApkUpdate } from './utils/updater.js';
 import { 
   getStoredUser, 
@@ -71,7 +71,7 @@ import {
   removeRecentSearch,
   clearRecentSearches
 } from './utils/db.js';
-import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient } from './utils/ytClient.js';
+import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient, syncRemoteClientConfig, getDynamicClientConfig } from './utils/ytClient.js';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 import { callNativeAsync } from './utils/nativeBridge.js';
 
@@ -353,7 +353,7 @@ const formatTime = (time) => {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 };
 
-function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek }) {
+function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll = true, romanize = false }) {
   const containerRef = useRef(null);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [displayMs, setDisplayMs] = useState(() => (currentTime || 0) * 1000);
@@ -410,18 +410,19 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek }) {
   }, [displayMs, timedLines, activeIndex]);
 
   useEffect(() => {
-    if (activeIndex !== -1 && containerRef.current) {
+    if (autoScroll && activeIndex !== -1 && containerRef.current) {
       const activeEl = containerRef.current.querySelector('.lyric-line.active');
       if (activeEl) {
         activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
-  }, [activeIndex]);
+  }, [activeIndex, autoScroll]);
 
   if (!lyricsData) return <div className="lyrics-text">Lyrics are not available for this track.</div>;
 
   if (!lyricsData.hasTimestamps) {
-    return <div className="lyrics-text">{lyricsData.lyrics}</div>;
+    const plainText = romanize ? romanizeText(lyricsData.lyrics) : lyricsData.lyrics;
+    return <div className="lyrics-text">{plainText}</div>;
   }
 
   return (
@@ -448,19 +449,20 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek }) {
                   const pct = isCurrent
                     ? Math.max(0, Math.min(100, ((displayMs - w.startMs) / Math.max(1, w.endMs - w.startMs)) * 100))
                     : (isSung ? 100 : 0);
+                  const wText = romanize ? romanizeText(w.text) : w.text;
                   return (
                     <span
                       key={wIdx}
                       className={`lyric-word ${isSung ? 'word-sung' : isCurrent ? 'word-current' : 'word-upcoming'}`}
                       style={isCurrent ? { '--word-progress': `${pct.toFixed(1)}%` } : undefined}
                     >
-                      {w.text}{wIdx < words.length - 1 ? ' ' : ''}
+                      {wText}{wIdx < words.length - 1 ? ' ' : ''}
                     </span>
                   );
                 })}
               </span>
             ) : (
-              line.line || '♪'
+              (romanize ? romanizeText(line.line) : line.line) || '♪'
             )}
           </div>
         );
@@ -652,7 +654,17 @@ function App({ onCloseWeb } = {}) {
   const [currentUser, setCurrentUser] = useState(() => getStoredUser());
   const [isDiscoveryMode, setIsDiscoveryMode] = useState(false);
   const [isDiscoveryLoading, setIsDiscoveryLoading] = useState(false);
-  const [isAutoplayEnabled, setIsAutoplayEnabled] = useState(true);
+  // App Settings (Theme, Audio Engine, Regional Content, Lyrics, Storage)
+  const [appSettings, setAppSettings] = useState(() => {
+    const s = getAppSettings();
+    if (typeof window !== 'undefined') {
+      applyThemeToDOM(s);
+    }
+    return s;
+  });
+
+  const [isAutoplayEnabled, setIsAutoplayEnabled] = useState(() => appSettings.continuousAutoplay !== false);
+  const [offlineSaveState, setOfflineSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
 
   useEffect(() => {
     handleOAuthRedirectHash();
@@ -668,14 +680,16 @@ function App({ onCloseWeb } = {}) {
     };
   }, []);
 
-  // App Settings (Theme, Audio Engine, Regional Content, Lyrics, Storage)
-  const [appSettings, setAppSettings] = useState(() => {
-    const s = getAppSettings();
-    if (typeof window !== 'undefined') {
-      applyThemeToDOM(s);
-    }
-    return s;
-  });
+  const handleLanguageChange = (langVal) => {
+    if (!langVal) return;
+    const aliasMap = { 'K-Pop': 'Korean', 'J-Pop': 'Japanese' };
+    const mappedLang = aliasMap[langVal] || langVal;
+    const nextRegion = INDIAN_LANGUAGES.includes(mappedLang) ? 'Indian' : 'Global';
+    setActiveRegion(nextRegion);
+    setActiveLanguage(mappedLang);
+    invalidateFeedCache();
+    loadPersonalizedFeed();
+  };
 
   const handleUpdateSetting = (key, val) => {
     const updated = { ...appSettings, [key]: val };
@@ -688,9 +702,19 @@ function App({ onCloseWeb } = {}) {
     }
     if (key === 'audioQuality') {
       setAudioQuality(val === 'low' ? 'standard' : val === 'lossless' ? 'high' : 'good');
+      handleQualityChange(val);
     }
     if (key === 'crossfade') {
       handleCrossfadeChange(val);
+    }
+    if (key === 'loudnessNormalization') {
+      const nextEq = { ...eqConfig, normalization: Boolean(val) };
+      setEqConfig(nextEq);
+      saveEQConfig(nextEq);
+      applyEQToNodes(nextEq);
+    }
+    if (key === 'continuousAutoplay') {
+      setIsAutoplayEnabled(Boolean(val));
     }
   };
   const [isShuffle, setIsShuffle] = useState(() => localStorage.getItem('sonicview_shuffle') === 'true');
@@ -899,6 +923,7 @@ function App({ onCloseWeb } = {}) {
     const updated = { ...eqConfig, crossfade: Number(sec) };
     setEqConfig(updated);
     saveEQConfig(updated);
+    applyEQToNodes(updated);
   };
 
   const handleQualityChange = (q) => {
@@ -1685,6 +1710,7 @@ function App({ onCloseWeb } = {}) {
         initWebAudioEQ(audioRef.current);
       } catch (e) {}
     }
+    setOfflineSaveState('idle');
     setStreamUrl(null);
     setCurrentTime(0);
     setDuration(0);
@@ -2132,6 +2158,16 @@ function App({ onCloseWeb } = {}) {
     return () => clearInterval(timer);
   }, [isPlaying, currentPlayingTrack]);
 
+  // Push initial dynamic InnerTube config to native layer & refresh in background
+  useEffect(() => {
+    if (typeof window !== 'undefined' && typeof window.AndroidAudio?.updateClientConfig === 'function') {
+      try {
+        window.AndroidAudio.updateClientConfig(JSON.stringify(getDynamicClientConfig()));
+      } catch {}
+    }
+    syncRemoteClientConfig().catch(() => {});
+  }, []);
+
   // Silent startup check for verified official SonicView app updates (native Android only)
   useEffect(() => {
     if (!window.AndroidAudio?.downloadAndInstallUpdate) return;
@@ -2354,24 +2390,33 @@ function App({ onCloseWeb } = {}) {
     const trimmedVal = val.trim();
     latestSearchQueryRef.current = trimmedVal;
 
-    // 1. Ultra-fast autocomplete suggestion chips (65ms debounce)
-    suggestTimeout.current = setTimeout(() => {
-      const sugCtrl = new AbortController();
-      suggestAbortRef.current = sugCtrl;
-      fetchSearchSuggestionsClient(trimmedVal, { signal: sugCtrl.signal }).then(directSuggestions => {
-        if (!sugCtrl.signal.aborted && latestSearchQueryRef.current === trimmedVal) {
-          if (directSuggestions && directSuggestions.length > 0) {
-            setSuggestions(directSuggestions);
-            setShowSuggestions(true);
-          }
-        }
-      }).catch(() => {});
-    }, 65);
+    const isWebClient = typeof window !== 'undefined' && !window.AndroidAudio && !window.Capacitor?.isNativePlatform?.();
+    const suggestDelay = isWebClient ? 180 : 65;
+    const searchDelay = isWebClient ? 320 : 180;
 
-    // 2. Full catalog search (180ms debounce so fast multi-letter typing jumps straight to final prefix)
+    // 1. Autocomplete suggestion chips (only when enabled in Settings)
+    if (appSettings.searchSuggestions !== false) {
+      suggestTimeout.current = setTimeout(() => {
+        const sugCtrl = new AbortController();
+        suggestAbortRef.current = sugCtrl;
+        fetchSearchSuggestionsClient(trimmedVal, { signal: sugCtrl.signal }).then(directSuggestions => {
+          if (!sugCtrl.signal.aborted && latestSearchQueryRef.current === trimmedVal) {
+            if (directSuggestions && directSuggestions.length > 0) {
+              setSuggestions(directSuggestions);
+              setShowSuggestions(true);
+            }
+          }
+        }).catch(() => {});
+      }, suggestDelay);
+    } else {
+      setSuggestions([]);
+      setShowSuggestions(false);
+    }
+
+    // 2. Full catalog search (debounced so rapid typing jumps straight to final prefix)
     searchTimeout.current = setTimeout(() => {
       executeLiveSearch(val);
-    }, 180);
+    }, searchDelay);
   };
 
   const handleSearchSubmit = async (e) => {
@@ -2433,7 +2478,7 @@ function App({ onCloseWeb } = {}) {
       handlePlayTrack(list[idx + 1], list);
     } else if (repeatMode === 'all' && list.length > 0) {
       handlePlayTrack(list[0], list);
-    } else {
+    } else if (isAutoplayEnabled) {
       // Endless Radio: Fetch SonicView recommendations for current track
       getSonicViewRecommendations({
         seedTrack: currentPlayingTrack,
@@ -2463,6 +2508,8 @@ function App({ onCloseWeb } = {}) {
           handlePlayTrack(nextDiscTrack, updated);
         }
       });
+    } else {
+      setIsPlaying(false);
     }
   };
 
@@ -2738,7 +2785,9 @@ function App({ onCloseWeb } = {}) {
                 <button
                   type="button"
                   onClick={() => {
-                    if (availableUpdate.apkUrl) startNativeApkUpdate(availableUpdate.apkUrl);
+                    if (availableUpdate.apkUrl) {
+                      startNativeApkUpdate(availableUpdate.apkUrl, availableUpdate.sha256 || '');
+                    }
                   }}
                   disabled={inAppUpdateState?.state === 'downloading' || inAppUpdateState?.state === 'verifying'}
                   className="sonicview-chip"
@@ -3902,7 +3951,7 @@ function App({ onCloseWeb } = {}) {
 
             {/* Interactive 3D Soundwave & DNA Helix */}
             <div style={{ borderRadius: '20px', overflow: 'hidden', background: 'rgba(0,0,0,0.4)', height: '320px', marginBottom: '1.5rem', border: '1px solid rgba(255,255,255,0.06)' }}>
-              <DNACanvas accentColor={appSettings.accentColor} />
+              <DNACanvas accentColor={appSettings.accentColor} visualizerStyle={appSettings.visualizerStyle || 'dna'} />
             </div>
 
             <div className="sonicview-list-item" style={{ padding: '1.25rem', borderRadius: '20px', background: 'rgba(255,255,255,0.05)', marginBottom: '2rem' }}>
@@ -4061,9 +4110,9 @@ function App({ onCloseWeb } = {}) {
           onPause={() => setIsPlaying(false)}
           onError={(e) => {
             if (!streamUrl || audioRef.current?.src?.startsWith('data:')) return;
-            console.warn("Audio element playback error, falling back to proxy stream:", e);
-            if (streamUrl && !streamUrl.includes('/api/proxy_stream') && !streamUrl.startsWith('blob:')) {
-              const api = getApiBase();
+            const api = getApiBase();
+            if (isReachableBackend(api) && streamUrl && !streamUrl.includes('/api/proxy_stream') && !streamUrl.startsWith('blob:')) {
+              console.warn("Audio element playback error, falling back to proxy stream:", e);
               const proxied = `${api || ''}/api/proxy_stream?url=${encodeURIComponent(streamUrl)}`;
               setStreamUrl(proxied);
               if (audioRef.current) {
@@ -4185,7 +4234,7 @@ function App({ onCloseWeb } = {}) {
             </button>
 
             <span className="sonicview-badge-mini full-player-hq-badge">
-              HQ AUDIO • 256 KBPS
+              {appSettings.audioQuality === 'low' ? 'DATA SAVER • 96K' : appSettings.audioQuality === 'normal' ? 'STANDARD • 160K' : 'HQ AUDIO'}
             </span>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
@@ -4546,11 +4595,11 @@ function App({ onCloseWeb } = {}) {
                 {/* Action Buttons: Download & DNA */}
                 <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '8px', alignItems: 'center', marginTop: '1.1rem', width: '100%', padding: '0 0.5rem' }}>
                   <button 
+                    disabled={offlineSaveState === 'saving'}
                     onClick={async (e) => {
                       e.stopPropagation();
-                      const btn = e.currentTarget;
-                      const oldHtml = btn.innerHTML;
-                      btn.innerHTML = '⏳ Saving...';
+                      if (offlineSaveState === 'saving') return;
+                      setOfflineSaveState('saving');
                       try {
                         if (typeof window !== 'undefined' && typeof window.AndroidAudio?.downloadOfflineTrackAsync === 'function') {
                           const nativeRes = await callNativeAsync(
@@ -4571,7 +4620,7 @@ function App({ onCloseWeb } = {}) {
                             audioUri: nativeRes.audioUri,
                             artDataUrl: nativeRes.artDataUrl || currentPlayingTrack.art || ''
                           });
-                          btn.innerHTML = '✅ Saved';
+                          setOfflineSaveState('saved');
                           return;
                         }
 
@@ -4584,7 +4633,7 @@ function App({ onCloseWeb } = {}) {
                           try {
                             const directRes = await fetch(resolvedUrl);
                             if (directRes.ok) blob = await directRes.blob();
-                          } catch (e) {}
+                          } catch {}
                         }
                         const base = getApiBase();
                         if (!blob && resolvedUrl && isReachableBackend(base)) {
@@ -4601,16 +4650,26 @@ function App({ onCloseWeb } = {}) {
                         }
                         const imgBlob = imgRes && imgRes.ok ? await imgRes.blob() : null;
                         await saveTrackToDB(currentPlayingTrack, blob, imgBlob);
-                        btn.innerHTML = '✅ Saved';
-                      } catch (err) {
-                        btn.innerHTML = '❌';
-                        setTimeout(() => { btn.innerHTML = oldHtml; }, 2000);
+                        setOfflineSaveState('saved');
+                      } catch {
+                        setOfflineSaveState('error');
+                        setTimeout(() => setOfflineSaveState('idle'), 2000);
                       }
                     }}
                     className="sonicview-chip"
                     style={{ gap: '6px', fontSize: '0.82rem' }}
                   >
-                    <Download size={14} /> Download Offline
+                    {offlineSaveState === 'saving' ? (
+                      '⏳ Saving...'
+                    ) : offlineSaveState === 'saved' ? (
+                      '✅ Saved'
+                    ) : offlineSaveState === 'error' ? (
+                      '❌ Failed'
+                    ) : (
+                      <>
+                        <Download size={14} /> Download Offline
+                      </>
+                    )}
                   </button>
 
                   <button 
@@ -4698,7 +4757,14 @@ function App({ onCloseWeb } = {}) {
                       Syncing real-time lyrics<span className="blinking-dots">...</span>
                     </div>
                   ) : (
-                    <SyncedLyrics lyricsData={currentLyrics} currentTime={currentTime} isPlaying={isPlaying} onSeek={handleSeek} />
+                    <SyncedLyrics
+                      lyricsData={currentLyrics}
+                      currentTime={currentTime}
+                      isPlaying={isPlaying}
+                      onSeek={handleSeek}
+                      autoScroll={appSettings.autoScrollLyrics !== false}
+                      romanize={Boolean(appSettings.romanizeLyrics)}
+                    />
                   )}
                 </div>
               )}
@@ -4757,7 +4823,7 @@ function App({ onCloseWeb } = {}) {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                         <button 
-                          onClick={() => setIsAutoplayEnabled(!isAutoplayEnabled)} 
+                          onClick={() => handleUpdateSetting('continuousAutoplay', !isAutoplayEnabled)} 
                           className={`sonicview-chip ${isAutoplayEnabled ? 'active' : ''}`}
                           style={{ fontSize: '0.75rem', padding: '3px 10px', gap: '5px' }}
                           title="Toggle Autoplay Similar Songs"
@@ -4831,7 +4897,7 @@ function App({ onCloseWeb } = {}) {
               {fullPlayerTab === 'dna' && (
                 <div className="full-player-dna-tab" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem', paddingRight: '4px' }}>
                   <div style={{ borderRadius: '16px', overflow: 'hidden', background: 'rgba(0,0,0,0.3)', height: '260px', position: 'relative' }}>
-                    <DNACanvas accentColor={appSettings.accentColor} />
+                    <DNACanvas accentColor={appSettings.accentColor} visualizerStyle={appSettings.visualizerStyle || 'dna'} />
                   </div>
 
                   {analysisResult ? (
@@ -4884,10 +4950,10 @@ function App({ onCloseWeb } = {}) {
                           Stats for Nerds
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.8rem', color: 'rgba(255,255,255,0.7)' }}>
-                          <div>Bitrate: <strong style={{ color: '#fff' }}>256 kbps AAC</strong></div>
-                          <div>Engine: <strong style={{ color: '#fff' }}>ExoPlayer Media3</strong></div>
-                          <div>Sample Rate: <strong style={{ color: '#fff' }}>48.0 kHz</strong></div>
-                          <div>Buffer Latency: <strong style={{ color: '#fff' }}>500ms Low-Latency</strong></div>
+                          <div>Quality Tier: <strong style={{ color: '#fff' }}>{(appSettings.audioQuality || 'high').toUpperCase()}</strong></div>
+                          <div>Engine: <strong style={{ color: '#fff' }}>{window.AndroidAudio ? (nativeDebugStatus ? nativeDebugStatus.split('|')[0].trim() : 'ExoPlayer Media3') : 'HTML5 / WebAudio'}</strong></div>
+                          <div>Playback Speed: <strong style={{ color: '#fff' }}>{playbackSpeed}x</strong></div>
+                          <div>Normalization: <strong style={{ color: '#fff' }}>{appSettings.loudnessNormalization ? 'Active' : 'Off'}</strong></div>
                         </div>
                       </div>
                     </div>

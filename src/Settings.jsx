@@ -24,16 +24,17 @@ import {
 import { 
   ACCENT_COLORS,
   REGION_OPTIONS, 
+  buildBackupPayload,
+  restoreBackupPayload,
   exportLibraryBackup, 
   importLibraryBackup 
 } from './utils/settings.js';
 import { 
   getStoredUser, 
   signOutGoogle, 
-  hasValidGoogleClientId,
-  getGoogleClientId,
-  handleGoogleCredentialResponse,
-  launchGoogleOAuthTab
+  canUseGoogleDriveBackup,
+  backupToGoogleDrive,
+  restoreFromGoogleDrive
 } from './utils/auth.js';
 import GoogleAuthModal from './components/GoogleAuthModal.jsx';
 import {
@@ -55,6 +56,7 @@ export default function Settings({
   const [installedInfo] = useState(() => getInstalledAppInfo());
   const [updateCheckState, setUpdateCheckState] = useState({ status: 'idle', info: null, error: null });
   const [nativeUpdateStatus, setNativeUpdateStatus] = useState(null);
+  const [driveSyncBusy, setDriveSyncBusy] = useState(false);
   const fileInputRef = useRef(null);
 
   const showToast = (msg) => {
@@ -101,7 +103,7 @@ export default function Settings({
   const handleCheckUpdates = async () => {
     setUpdateCheckState({ status: 'checking', info: null, error: null });
     try {
-      const info = await checkOfficialUpdate();
+      const info = await checkOfficialUpdate({ force: true });
       setUpdateCheckState({ status: info.hasUpdate ? 'available' : 'latest', info, error: null });
       if (!info.hasUpdate) {
         showToast(`You're on the latest version (v${info.currentVersion})`);
@@ -115,7 +117,8 @@ export default function Settings({
   const handleInstallOfficialUpdate = () => {
     const apkUrl = updateCheckState.info?.apkUrl;
     if (!apkUrl) return;
-    if (!startNativeApkUpdate(apkUrl)) {
+    const sha256 = updateCheckState.info?.sha256 || '';
+    if (!startNativeApkUpdate(apkUrl, sha256)) {
       window.open(apkUrl, '_blank', 'noopener,noreferrer');
     }
   };
@@ -166,6 +169,34 @@ export default function Settings({
       if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err) {
       showToast('Invalid backup file.');
+    }
+  };
+
+  const handleDriveBackup = async () => {
+    if (driveSyncBusy) return;
+    setDriveSyncBusy(true);
+    try {
+      await backupToGoogleDrive(buildBackupPayload());
+      showToast('Backed up library & Music DNA to Google Drive!');
+    } catch (err) {
+      showToast(err?.message || 'Google Drive backup failed.');
+    } finally {
+      setDriveSyncBusy(false);
+    }
+  };
+
+  const handleDriveRestore = async () => {
+    if (driveSyncBusy) return;
+    setDriveSyncBusy(true);
+    try {
+      const payload = await restoreFromGoogleDrive();
+      restoreBackupPayload(payload);
+      showToast('Restored library & Music DNA from Google Drive!');
+      if (onRefreshData) onRefreshData();
+    } catch (err) {
+      showToast(err?.message || 'Google Drive restore failed.');
+    } finally {
+      setDriveSyncBusy(false);
     }
   };
 
@@ -270,13 +301,15 @@ export default function Settings({
                   </button>
                 </div>
 
-                {/* Cloud Sync Status */}
+                {/* Storage & Sync Status */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', background: 'rgba(255,255,255,0.02)', borderRadius: '12px', marginBottom: '1rem' }}>
                   <div style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.7)' }}>
-                    Favorites & History Synced to Account
+                    {currentUser.authProvider === 'ytmusic_native'
+                      ? 'YouTube Music session active on-device (playlists & taste saved locally)'
+                      : 'Google identity active (use Drive or JSON backup below to sync devices)'}
                   </div>
                   <span className="sonicview-badge-mini" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981' }}>
-                    Active & Protected
+                    Connected
                   </span>
                 </div>
               </div>
@@ -621,13 +654,13 @@ export default function Settings({
               </button>
             </div>
 
-            {/* Export & Import Backup */}
+            {/* Export & Import Backup + Optional Google Drive Sync */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
               <div>
                 <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Backup & Restore Library</div>
-                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>Export all favorites, history and settings to a JSON file</div>
+                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>Export/restore playlists, favorites, stats, history &amp; settings</div>
               </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button 
                   onClick={handleExportBackup}
                   className="sonicview-shelf-action-btn"
@@ -641,6 +674,28 @@ export default function Settings({
                 >
                   <Upload size={13} /> Import JSON
                 </button>
+                {canUseGoogleDriveBackup() && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDriveBackup}
+                      disabled={driveSyncBusy}
+                      className="sonicview-shelf-action-btn"
+                      style={{ background: 'rgba(16, 185, 129, 0.16)', borderColor: 'rgba(16, 185, 129, 0.35)', color: '#34d399' }}
+                    >
+                      <Upload size={13} /> {driveSyncBusy ? 'Syncing...' : 'Drive Backup'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDriveRestore}
+                      disabled={driveSyncBusy}
+                      className="sonicview-shelf-action-btn"
+                      style={{ background: 'rgba(56, 189, 248, 0.14)', borderColor: 'rgba(56, 189, 248, 0.35)', color: '#38bdf8' }}
+                    >
+                      <Download size={13} /> Drive Restore
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -736,9 +791,11 @@ export default function Settings({
               <span className="sonicview-badge-mini" style={{ background: 'rgba(0, 229, 255, 0.15)', color: '#00e5ff' }}>
                 <ShieldCheck size={12} style={{ marginRight: '4px' }} /> Signature-Locked Updates
               </span>
-              <span className="sonicview-badge-mini">
-                Package: 9.94 MB
-              </span>
+              {updateCheckState.info?.apkSizeMb && (
+                <span className="sonicview-badge-mini">
+                  Release: {updateCheckState.info.apkSizeMb}
+                </span>
+              )}
               <span className="sonicview-badge-mini">
                 Media3 + FFmpeg
               </span>

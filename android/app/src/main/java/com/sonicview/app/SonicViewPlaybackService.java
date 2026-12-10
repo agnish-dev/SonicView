@@ -225,6 +225,16 @@ public class SonicViewPlaybackService extends Service {
     private android.media.audiofx.Equalizer nativeEqualizer;
     private android.media.audiofx.BassBoost nativeBassBoost;
     private android.media.audiofx.Virtualizer nativeVirtualizer;
+    private android.media.audiofx.LoudnessEnhancer nativeLoudnessEnhancer;
+    private volatile String lastEqConfigJson = null;
+    private volatile boolean eqEnabled = true;
+    private volatile boolean normalizationEnabled = true;
+    private volatile double crossfadeSec = 0.0;
+    private volatile float currentFadeVolume = 1.0f;
+
+    private interface CancelCheck {
+        boolean isCancelled();
+    }
 
     private final Runnable stateSyncRunnable = new Runnable() {
         @Override
@@ -251,6 +261,27 @@ public class SonicViewPlaybackService extends Service {
             cachedDurationMs = dur > 0 ? dur : 0;
             cachedIsPlaying = player.isPlaying();
             cachedIsBuffering = player.getPlaybackState() == Player.STATE_BUFFERING;
+
+            // Gentle volume crossfade ramp (fade-in start & fade-out tail) when enabled
+            double cfSec = crossfadeSec;
+            if (cfSec > 0.5 && cachedIsPlaying && dur > (long) (cfSec * 1000.0) + 3000L && pos >= 0) {
+                long fadeInMs = (long) Math.min(2000.0, cfSec * 500.0);
+                long fadeOutMs = (long) (cfSec * 1000.0);
+                long remMs = dur - pos;
+                float targetVol = 1.0f;
+                if (pos < fadeInMs && fadeInMs > 0) {
+                    targetVol = Math.min(1.0f, Math.max(0.08f, (float) pos / (float) fadeInMs));
+                } else if (remMs > 0 && remMs < fadeOutMs && fadeOutMs > 0) {
+                    targetVol = Math.max(0.05f, (float) remMs / (float) fadeOutMs);
+                }
+                if (Math.abs(targetVol - currentFadeVolume) >= 0.02f) {
+                    currentFadeVolume = targetVol;
+                    player.setVolume(targetVol);
+                }
+            } else if (Math.abs(currentFadeVolume - 1.0f) >= 0.01f) {
+                currentFadeVolume = 1.0f;
+                player.setVolume(1.0f);
+            }
         } catch (Exception ignored) {}
     }
 
@@ -264,46 +295,87 @@ public class SonicViewPlaybackService extends Service {
         try {
             if (nativeEqualizer == null) {
                 nativeEqualizer = new android.media.audiofx.Equalizer(0, audioSessionId);
-                nativeEqualizer.setEnabled(true);
+                nativeEqualizer.setEnabled(eqEnabled);
             }
             if (nativeBassBoost == null) {
                 nativeBassBoost = new android.media.audiofx.BassBoost(0, audioSessionId);
-                nativeBassBoost.setEnabled(true);
+                nativeBassBoost.setEnabled(eqEnabled);
             }
             if (nativeVirtualizer == null) {
                 nativeVirtualizer = new android.media.audiofx.Virtualizer(0, audioSessionId);
-                nativeVirtualizer.setEnabled(true);
+                nativeVirtualizer.setEnabled(eqEnabled);
+            }
+            if (nativeLoudnessEnhancer == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                nativeLoudnessEnhancer = new android.media.audiofx.LoudnessEnhancer(audioSessionId);
+                nativeLoudnessEnhancer.setEnabled(normalizationEnabled);
+                if (normalizationEnabled) {
+                    nativeLoudnessEnhancer.setTargetGain(250);
+                }
+            }
+            String pendingEq = lastEqConfigJson;
+            if (pendingEq != null && !pendingEq.isEmpty()) {
+                applyEqualizerConfig(pendingEq);
             }
         } catch (Throwable ignored) {}
     }
 
     public void applyEqualizerConfig(String configJson) {
+        if (configJson == null || configJson.isEmpty()) return;
+        lastEqConfigJson = configJson;
         try {
             JSONObject obj = new JSONObject(configJson);
             boolean enabled = obj.optBoolean("enabled", true);
+            eqEnabled = enabled;
+            normalizationEnabled = obj.optBoolean("normalization", true);
+            if (obj.has("crossfade")) {
+                crossfadeSec = Math.max(0.0, Math.min(12.0, obj.optDouble("crossfade", 0.0)));
+            }
+
             if (nativeEqualizer != null) {
                 nativeEqualizer.setEnabled(enabled);
                 JSONArray gains = obj.optJSONArray("gains");
-                if (gains != null) {
+                if (gains != null && gains.length() > 0) {
+                    final double[] uiFreqs = {32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0};
                     short numBands = nativeEqualizer.getNumberOfBands();
                     short minLevel = nativeEqualizer.getBandLevelRange()[0];
                     short maxLevel = nativeEqualizer.getBandLevelRange()[1];
-                    for (short i = 0; i < numBands && i < gains.length(); i++) {
-                        int gainDb = gains.optInt(i, 0);
-                        short mB = (short) Math.max(minLevel, Math.min(maxLevel, gainDb * 100));
-                        nativeEqualizer.setBandLevel(i, mB);
+                    int gainCount = Math.min(gains.length(), uiFreqs.length);
+                    for (short b = 0; b < numBands; b++) {
+                        double bandHz = Math.max(20.0, nativeEqualizer.getCenterFreq(b) / 1000.0);
+                        double gainDb = 0.0;
+                        if (bandHz <= uiFreqs[0]) {
+                            gainDb = gains.optDouble(0, 0.0);
+                        } else if (bandHz >= uiFreqs[gainCount - 1]) {
+                            gainDb = gains.optDouble(gainCount - 1, 0.0);
+                        } else {
+                            for (int k = 0; k < gainCount - 1; k++) {
+                                if (bandHz >= uiFreqs[k] && bandHz <= uiFreqs[k + 1]) {
+                                    double ratio = Math.log(bandHz / uiFreqs[k]) / Math.log(uiFreqs[k + 1] / uiFreqs[k]);
+                                    double g0 = gains.optDouble(k, 0.0);
+                                    double g1 = gains.optDouble(k + 1, 0.0);
+                                    gainDb = g0 + (g1 - g0) * ratio;
+                                    break;
+                                }
+                            }
+                        }
+                        short mB = (short) Math.max(minLevel, Math.min(maxLevel, Math.round(gainDb * 100.0)));
+                        nativeEqualizer.setBandLevel(b, mB);
                     }
                 }
             }
             if (nativeBassBoost != null) {
                 nativeBassBoost.setEnabled(enabled);
                 int boost = obj.optInt("bassBoost", 0);
-                nativeBassBoost.setStrength((short) (boost * 10));
+                nativeBassBoost.setStrength((short) Math.max(0, Math.min(1000, boost * 10)));
             }
             if (nativeVirtualizer != null) {
                 nativeVirtualizer.setEnabled(enabled);
                 int virt = obj.optInt("virtualizer", 0);
-                nativeVirtualizer.setStrength((short) (virt * 10));
+                nativeVirtualizer.setStrength((short) Math.max(0, Math.min(1000, virt * 10)));
+            }
+            if (nativeLoudnessEnhancer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                nativeLoudnessEnhancer.setEnabled(normalizationEnabled);
+                nativeLoudnessEnhancer.setTargetGain(normalizationEnabled ? 250 : 0);
             }
         } catch (Throwable ignored) {}
     }
@@ -1439,9 +1511,11 @@ public class SonicViewPlaybackService extends Service {
         return null;
     }
 
-    private ResolvedStream resolveInnerTubeStreamNative(String videoId, String quality) {
+    private ResolvedStream resolveInnerTubeStreamNative(String videoId, String quality, CancelCheck cancelCheck) {
+        if (cancelCheck != null && cancelCheck.isCancelled()) return null;
         String vd = getVisitorDataNative();
         try {
+            if (cancelCheck != null && cancelCheck.isCancelled()) return null;
             // 1. ANDROID_VR
             JSONObject vrClient = new JSONObject()
                 .put("clientName", "ANDROID_VR")
@@ -1540,6 +1614,7 @@ public class SonicViewPlaybackService extends Service {
             }
 
             // 4. WEB_REMIX & MWEB with on-device BotGuard PoToken + in-process JS cipher/n-param solver
+            if (cancelCheck != null && cancelCheck.isCancelled()) return null;
             if (botGuardSession != null && !vd.isEmpty()) {
                 BotGuardSession.TokenPair tokens = botGuardSession.mintTokens(videoId, vd);
                 if (tokens != null && tokens.sessionToken != null && !tokens.sessionToken.isEmpty()) {
@@ -1631,16 +1706,22 @@ public class SonicViewPlaybackService extends Service {
     }
 
     private ResolvedStream resolveStreamNative(String videoId, String quality, String title, String artist) {
+        return resolveStreamNative(videoId, quality, title, artist, null);
+    }
+
+    private ResolvedStream resolveStreamNative(String videoId, String quality, String title, String artist, CancelCheck cancelCheck) {
         if (videoId == null || videoId.isEmpty() || videoId.startsWith("local_") || videoId.startsWith("jiosaavn:")) {
             return null;
         }
+        if (cancelCheck != null && cancelCheck.isCancelled()) return null;
         // 1. Direct InnerTube API first (fast pooled JSON + PoToken, keeps HTML extraction off hot path)
-        ResolvedStream it = resolveInnerTubeStreamNative(videoId, quality);
+        ResolvedStream it = resolveInnerTubeStreamNative(videoId, quality, cancelCheck);
         if (it != null) {
             rememberStreamUserAgent(it);
             return it;
         }
 
+        if (cancelCheck != null && cancelCheck.isCancelled()) return null;
         // 2. Hardened On-Device Failsafe (NewPipeExtractor on exact clicked videoId)
         ResolvedStream np = resolveNewPipeStreamNative(videoId, quality);
         if (np != null) {
@@ -1648,6 +1729,7 @@ public class SonicViewPlaybackService extends Service {
             return np;
         }
 
+        if (cancelCheck != null && cancelCheck.isCancelled()) return null;
         // 3. Final Matched CDN Fallback (JioSaavn AAC 320k) - ONLY when exact videoId extractors fail,
         // and strictly verified by artist + track title/variant matching.
         String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
@@ -1716,7 +1798,7 @@ public class SonicViewPlaybackService extends Service {
             PreloadedStream pre = (videoId != null) ? preloadedStreams.get(videoId) : null;
             ResolvedStream resolved = (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 25 * 60 * 1000L)
                 ? pre.stream
-                : resolveStreamNative(videoId, quality, title, artist);
+                : resolveStreamNative(videoId, quality, title, artist, () -> playSeq.get() != mySeq);
             if (playSeq.get() != mySeq) return;
             if (resolved != null && resolved.url != null && !resolved.url.isEmpty()) {
                 lastError = "";
@@ -1762,11 +1844,9 @@ public class SonicViewPlaybackService extends Service {
             idx = currentQueueIndex;
         }
         if (idx >= 0 && !nativeQueue.isEmpty()) {
-            for (int offset = 1; offset <= 2; offset++) {
-                int nextIdx = idx + offset;
-                if (nextIdx < nativeQueue.size()) {
-                    targets.add(nativeQueue.get(nextIdx));
-                }
+            int nextIdx = idx + 1;
+            if (nextIdx < nativeQueue.size()) {
+                targets.add(nativeQueue.get(nextIdx));
             }
         }
         if (nextVideoId != null && !nextVideoId.isEmpty()) {
@@ -1800,7 +1880,8 @@ public class SonicViewPlaybackService extends Service {
             PreloadedStream existing = preloadedStreams.get(track.id);
             ResolvedStream resolved = (existing != null && (System.currentTimeMillis() - existing.resolvedAtMs) < 25 * 60 * 1000L)
                 ? existing.stream
-                : resolveStreamNative(track.id, track.quality, track.title, track.artist);
+                : resolveStreamNative(track.id, track.quality, track.title, track.artist,
+                    () -> prefetchEpoch.get() != myEpoch || userPausedOrStopped);
 
             if (resolved == null || resolved.url == null || resolved.url.isEmpty()) return;
             if (prefetchEpoch.get() != myEpoch) return;
@@ -1822,7 +1903,7 @@ public class SonicViewPlaybackService extends Service {
                     dataSpec,
                     null,
                     (requestLength, bytesCached, newBytesCached) -> {
-                        if (prefetchEpoch.get() != myEpoch || bytesCached >= 8L * 1024L * 1024L) {
+                        if (prefetchEpoch.get() != myEpoch || bytesCached >= 4L * 1024L * 1024L) {
                             if (holder[0] != null) holder[0].cancel();
                         }
                     }
@@ -2045,6 +2126,8 @@ public class SonicViewPlaybackService extends Service {
 
             cachedIsPlaying = true;
             cachedPositionMs = 0;
+            currentFadeVolume = crossfadeSec > 0.5 ? 0.08f : 1.0f;
+            player.setVolume(currentFadeVolume);
             acquireLocks();
             promoteToForeground(true);
             player.setMediaItem(mediaItem);
@@ -2215,6 +2298,10 @@ public class SonicViewPlaybackService extends Service {
         if (nativeVirtualizer != null) {
             try { nativeVirtualizer.release(); } catch (Exception ignored) {}
             nativeVirtualizer = null;
+        }
+        if (nativeLoudnessEnhancer != null) {
+            try { nativeLoudnessEnhancer.release(); } catch (Exception ignored) {}
+            nativeLoudnessEnhancer = null;
         }
         if (mediaSession != null) {
             try { mediaSession.release(); } catch (Exception ignored) {}

@@ -1,5 +1,130 @@
 import { getCachedLyricsFromDB, saveLyricsToDB } from './db.js';
 import { fetchYTMusicLyricsClient } from './ytClient.js';
+import { nativeHttpFetch } from './nativeBridge.js';
+
+const _inFlightLyrics = new Map();
+const _notFoundCache = new Map();
+const NOT_FOUND_TTL_MS = 10 * 60 * 1000;
+const IDB_NOT_FOUND_TTL_MS = 6 * 60 * 60 * 1000;
+const BASE_LRCLIB_COOLDOWN_MS = 5 * 60 * 1000;
+let _lrclibCooldownUntil = 0;
+let _lrclibCooldownMultiplier = 1;
+
+function _isLrclibCoolingDown() {
+  return Date.now() < _lrclibCooldownUntil;
+}
+
+async function _lrclibFetchJson(url, timeoutMs = 4000) {
+  if (_isLrclibCoolingDown()) return null;
+  const res = await nativeHttpFetch(url, {
+    headers: {
+      'User-Agent': 'SonicView/1.2.1',
+      Accept: 'application/json'
+    },
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (res.status === 429 || res.status >= 500) {
+    const waitMs = Math.min(20 * 60 * 1000, BASE_LRCLIB_COOLDOWN_MS * _lrclibCooldownMultiplier);
+    _lrclibCooldownUntil = Date.now() + waitMs;
+    _lrclibCooldownMultiplier = Math.min(4, _lrclibCooldownMultiplier * 2);
+    return null;
+  }
+  if (!res.ok) return null;
+  _lrclibCooldownMultiplier = 1;
+  return res.json();
+}
+
+async function _fetchLyricsOvhPlain(artist, title) {
+  if (!artist || !title) return null;
+  try {
+    const url = `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`;
+    const res = await nativeHttpFetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(3500)
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const text = typeof data?.lyrics === 'string' ? data.lyrics.trim() : '';
+    if (text && text.split('\n').length > 2) {
+      return { hasTimestamps: false, lyrics: text, source: 'lyrics_ovh' };
+    }
+  } catch {}
+  return null;
+}
+
+const HANGUL_INITIALS = ['g','kk','n','d','tt','r','m','b','pp','s','ss','','j','jj','ch','k','t','p','h'];
+const HANGUL_MEDIALS = ['a','ae','ya','yae','eo','e','yeo','ye','o','wa','wae','oe','yo','u','wo','we','wi','yu','eu','ui','i'];
+const HANGUL_FINALS = ['','k','k','ks','n','nj','nh','t','l','lk','lm','lb','ls','lt','lp','lh','m','p','ps','t','t','ng','t','t','k','t','p','h'];
+
+const KANA_MAP = {
+  'あ':'a','い':'i','う':'u','え':'e','お':'o','か':'ka','き':'ki','く':'ku','け':'ke','こ':'ko',
+  'さ':'sa','し':'shi','す':'su','せ':'se','そ':'so','た':'ta','ち':'chi','つ':'tsu','て':'te','と':'to',
+  'な':'na','に':'ni','ぬ':'nu','ね':'ne','の':'no','は':'ha','ひ':'hi','ふ':'fu','へ':'he','ほ':'ho',
+  'ま':'ma','み':'mi','む':'mu','め':'me','も':'mo','や':'ya','ゆ':'yu','よ':'yo',
+  'ら':'ra','り':'ri','る':'ru','れ':'re','ろ':'ro','わ':'wa','を':'wo','ん':'n',
+  'が':'ga','ぎ':'gi','ぐ':'gu','げ':'ge','ご':'go','ざ':'za','じ':'ji','ず':'zu','ぜ':'ze','ぞ':'zo',
+  'だ':'da','ぢ':'ji','づ':'zu','で':'de','ど':'do','ば':'ba','び':'bi','ぶ':'bu','べ':'be','ぼ':'bo',
+  'ぱ':'pa','ぴ':'pi','ぷ':'pu','ぺ':'pe','ぽ':'po',
+  'ア':'a','イ':'i','ウ':'u','エ':'e','オ':'o','カ':'ka','キ':'ki','ク':'ku','ケ':'ke','コ':'ko',
+  'サ':'sa','シ':'shi','ス':'su','セ':'se','ソ':'so','タ':'ta','チ':'chi','ツ':'tsu','テ':'te','ト':'to',
+  'ナ':'na','ニ':'ni','ヌ':'nu','ネ':'ne','ノ':'no','ハ':'ha','ヒ':'hi','フ':'fu','ヘ':'he','ホ':'ho',
+  'マ':'ma','ミ':'mi','ム':'mu','メ':'me','モ':'mo','ヤ':'ya','ユ':'yu','ヨ':'yo',
+  'ラ':'ra','リ':'ri','ル':'ru','レ':'re','ロ':'ro','ワ':'wa','ヲ':'wo','ン':'n',
+  'ガ':'ga','ギ':'gi','グ':'gu','ゲ':'ge','ゴ':'go','ザ':'za','ジ':'ji','ズ':'zu','ゼ':'ze','ゾ':'zo',
+  'ダ':'da','ヂ':'ji','ヅ':'zu','デ':'de','ド':'do','バ':'ba','ビ':'bi','ブ':'bu','ベ':'be','ボ':'bo',
+  'パ':'pa','ピ':'pi','プ':'pu','ペ':'pe','ポ':'po','ー':'-'
+};
+
+const CYRILLIC_MAP = {
+  'а':'a','б':'b','в':'v','г':'g','д':'d','е':'e','ё':'yo','ж':'zh','з':'z','и':'i','й':'y',
+  'к':'k','л':'l','м':'m','н':'n','о':'o','п':'p','р':'r','с':'s','т':'t','у':'u','ф':'f',
+  'х':'kh','ц':'ts','ч':'ch','ш':'sh','щ':'shch','ъ':'','ы':'y','ь':'','э':'e','ю':'yu','я':'ya'
+};
+
+const DEVANAGARI_CONSONANTS = {
+  'क':'k','ख':'kh','ग':'g','घ':'gh','ङ':'ng','च':'ch','छ':'chh','ज':'j','झ':'jh','ञ':'ny',
+  'ट':'t','ठ':'th','ड':'d','ढ':'dh','ण':'n','त':'t','थ':'th','द':'d','ध':'dh','न':'n',
+  'प':'p','फ':'ph','ब':'b','भ':'bh','म':'m','य':'y','र':'r','ल':'l','व':'v','श':'sh',
+  'ष':'sh','स':'s','ह':'h','क़':'q','ख़':'kh','ग़':'gh','ज़':'z','ड़':'r','ढ़':'rh','फ़':'f'
+};
+const DEVANAGARI_VOWELS = {
+  'अ':'a','आ':'aa','इ':'i','ई':'ee','उ':'u','ऊ':'oo','ऋ':'ri','ए':'e','ऐ':'ai','ओ':'o','औ':'au',
+  'ा':'aa','ि':'i','ी':'ee','ु':'u','ू':'oo','ृ':'ri','े':'e','ै':'ai','ो':'o','ौ':'au',
+  'ं':'n','ँ':'n','ः':'h','्':''
+};
+
+export function romanizeText(text) {
+  if (!text || typeof text !== 'string') return text || '';
+  if (!/[\u0900-\u097F\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF]/.test(text)) {
+    return text;
+  }
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const code = ch.charCodeAt(0);
+    if (code >= 0xAC00 && code <= 0xD7A3) {
+      const syl = code - 0xAC00;
+      const ini = Math.floor(syl / 588);
+      const med = Math.floor((syl % 588) / 28);
+      const fin = syl % 28;
+      out += HANGUL_INITIALS[ini] + HANGUL_MEDIALS[med] + HANGUL_FINALS[fin];
+    } else if (KANA_MAP[ch] !== undefined) {
+      out += KANA_MAP[ch];
+    } else if (CYRILLIC_MAP[ch.toLowerCase()] !== undefined) {
+      const rom = CYRILLIC_MAP[ch.toLowerCase()];
+      out += ch === ch.toUpperCase() && rom ? rom[0].toUpperCase() + rom.slice(1) : rom;
+    } else if (DEVANAGARI_CONSONANTS[ch]) {
+      const next = text[i + 1];
+      const hasMatraOrVirama = next && DEVANAGARI_VOWELS[next] !== undefined;
+      out += DEVANAGARI_CONSONANTS[ch] + (hasMatraOrVirama ? '' : 'a');
+    } else if (DEVANAGARI_VOWELS[ch] !== undefined) {
+      out += DEVANAGARI_VOWELS[ch];
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
 
 const WORD_TAG_REGEX = /<(\d+):(\d+\.?\d*)>/g;
 const LINE_TAG_REGEX = /\[(\d+):(\d+\.?\d*)\]/g;
@@ -168,43 +293,85 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
 
   // 0. Instant IndexedDB Local Lyrics Cache (0 network calls on replay, 1M+ scalable)
   const cached = await getCachedLyricsFromDB(cacheKey);
-  if (cached && cached.lyrics) {
-    return { hasTimestamps: Boolean(cached.hasTimestamps), lyrics: cached.lyrics };
+  if (cached) {
+    if (cached.notFound) {
+      if (typeof cached.cachedAt === 'number' && (Date.now() - cached.cachedAt) < IDB_NOT_FOUND_TTL_MS) {
+        return { hasTimestamps: false, lyrics: "Lyrics not available for this track." };
+      }
+    } else if (cached.lyrics) {
+      return { hasTimestamps: Boolean(cached.hasTimestamps), lyrics: cached.lyrics };
+    }
   }
 
-  // 1. Direct LRCLIB exact match attempt (100% client-side, zero backend load)
-  try {
-    let getUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`;
-    if (durationSec > 0) {
-      getUrl += `&duration=${durationSec}`;
+  // 0.5 Negative cache for tracks recently confirmed unavailable (10-min TTL)
+  const negExpiresAt = _notFoundCache.get(cacheKey);
+  if (typeof negExpiresAt === 'number') {
+    if (Date.now() < negExpiresAt) {
+      return { hasTimestamps: false, lyrics: "Lyrics not available for this track." };
     }
-    const res = await fetch(getUrl, { signal: AbortSignal.timeout(4000) });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.syncedLyrics) {
-        const parsed = parseLrc(data.syncedLyrics);
-        if (parsed.length > 2) {
-          const out = { hasTimestamps: true, lyrics: parsed, source: 'lrclib' };
+    _notFoundCache.delete(cacheKey);
+  }
+
+  // Deduplicate simultaneous calls for the same track
+  if (_inFlightLyrics.has(cacheKey)) {
+    return _inFlightLyrics.get(cacheKey);
+  }
+
+  const work = (async () => {
+    let ytPlainFallback = null;
+
+    // 1. Primary: On-Device YouTube Music Official Lyrics Tab (Google CDN scale, zero 3rd-party rate limits)
+    if (trackId) {
+      try {
+        const ytLyrics = await fetchYTMusicLyricsClient(trackId);
+        if (ytLyrics && ytLyrics.lyrics) {
+          if (ytLyrics.hasTimestamps) {
+            saveLyricsToDB(cacheKey, ytLyrics).catch(() => {});
+            return ytLyrics;
+          }
+          ytPlainFallback = ytLyrics;
+        }
+      } catch {
+        // Continue to LRCLIB exact match
+      }
+    }
+
+    // 2. Direct LRCLIB exact match attempt (pooled native HTTP + escalating 429/5xx circuit breaker)
+    try {
+      let getUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`;
+      if (durationSec > 0) {
+        getUrl += `&duration=${durationSec}`;
+      }
+      const data = await _lrclibFetchJson(getUrl, 4000);
+      if (data) {
+        if (data.syncedLyrics) {
+          const parsed = parseLrc(data.syncedLyrics);
+          if (parsed.length > 2) {
+            const out = { hasTimestamps: true, lyrics: parsed, source: 'lrclib' };
+            saveLyricsToDB(cacheKey, out).catch(() => {});
+            return out;
+          }
+        }
+        if (!ytPlainFallback && data.plainLyrics && data.plainLyrics.trim().split('\n').length > 2) {
+          const out = { hasTimestamps: false, lyrics: data.plainLyrics, source: 'lrclib' };
           saveLyricsToDB(cacheKey, out).catch(() => {});
           return out;
         }
       }
-      if (data.plainLyrics && data.plainLyrics.trim().split('\n').length > 2) {
-        const out = { hasTimestamps: false, lyrics: data.plainLyrics, source: 'lrclib' };
-        saveLyricsToDB(cacheKey, out).catch(() => {});
-        return out;
-      }
+    } catch {
+      // Continue
     }
-  } catch (err) {
-    // Continue to search attempt
-  }
 
-  // 2. Direct LRCLIB search fallback (100% client-side)
-  try {
-    const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`)}`;
-    const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(4000) });
-    if (searchRes.ok) {
-      const results = await searchRes.json();
+    // Return official YouTube Music plain lyrics immediately instead of hammering lrclib /api/search
+    if (ytPlainFallback) {
+      saveLyricsToDB(cacheKey, ytPlainFallback).catch(() => {});
+      return ytPlainFallback;
+    }
+
+    // 3. Direct LRCLIB search fallback (only when YTMusic & exact LRCLIB both missed)
+    try {
+      const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`)}`;
+      const results = await _lrclibFetchJson(searchUrl, 4000);
       if (Array.isArray(results) && results.length > 0) {
         // Filter out junk/probe entries
         const validResults = results.filter(
@@ -237,50 +404,59 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
           }
         }
       }
-    }
-  } catch (err) {
-    // Continue to on-device YouTube Music backup lyrics
-  }
-
-  // 3. On-Device Backup Lyrics via YouTube Music Official Lyrics Tab (Zero backend load)
-  if (trackId) {
-    try {
-      const ytLyrics = await fetchYTMusicLyricsClient(trackId);
-      if (ytLyrics && ytLyrics.lyrics) {
-        saveLyricsToDB(cacheKey, ytLyrics).catch(() => {});
-        return ytLyrics;
-      }
     } catch {
-      // Continue to optional backend fallback
+      // Continue to secondary plain lyrics provider
     }
-  }
 
-  // 4. Desktop browser CORS fallback to backend /api/lyrics (strictly skipped on native Android)
-  const isNative = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.AndroidAudio);
-  const isDeadLocalhost = isNative || !apiBase || apiBase.includes('localhost') || apiBase.includes('127.0.0.1');
-  if (!isNative && !isDeadLocalhost) {
-    try {
-      const durationParam = duration ? `&duration=${encodeURIComponent(duration)}` : '';
-      const idParam = trackId ? `video_id=${encodeURIComponent(trackId)}&` : '';
-      const fetchFn = (typeof maybeDurationOrCustomFetch === 'function')
-        ? maybeDurationOrCustomFetch
-        : (typeof maybeDuration === 'function' ? maybeDuration : fetch);
+    // 4. Secondary Plain Lyrics Fallback (reduces reliance on lrclib during rate-limit windows)
+    const ovhLyrics = await _fetchLyricsOvhPlain(cleanArtist, cleanTitle);
+    if (ovhLyrics) {
+      saveLyricsToDB(cacheKey, ovhLyrics).catch(() => {});
+      return ovhLyrics;
+    }
 
-      const backendRes = await fetchFn(
-        `${apiBase}/api/lyrics?${idParam}title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(cleanArtist)}${durationParam}`,
-        { headers: { "ngrok-skip-browser-warning": "69420" } }
-      );
-      if (backendRes.ok) {
-        const data = await backendRes.json();
-        if (data && data.lyrics && data.lyrics !== "Lyrics not available for this track.") {
-          saveLyricsToDB(cacheKey, data).catch(() => {});
+    // 5. Desktop browser CORS fallback to backend /api/lyrics (strictly skipped on native Android)
+    const isNative = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.AndroidAudio);
+    const isDeadLocalhost = isNative || !apiBase || apiBase.includes('localhost') || apiBase.includes('127.0.0.1');
+    if (!isNative && !isDeadLocalhost) {
+      try {
+        const durationParam = duration ? `&duration=${encodeURIComponent(duration)}` : '';
+        const idParam = trackId ? `video_id=${encodeURIComponent(trackId)}&` : '';
+        const fetchFn = (typeof maybeDurationOrCustomFetch === 'function')
+          ? maybeDurationOrCustomFetch
+          : (typeof maybeDuration === 'function' ? maybeDuration : fetch);
+
+        const backendRes = await fetchFn(
+          `${apiBase}/api/lyrics?${idParam}title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(cleanArtist)}${durationParam}`,
+          { headers: { "ngrok-skip-browser-warning": "69420" } }
+        );
+        if (backendRes.ok) {
+          const data = await backendRes.json();
+          if (data && data.lyrics && data.lyrics !== "Lyrics not available for this track.") {
+            saveLyricsToDB(cacheKey, data).catch(() => {});
+          }
+          return data;
         }
-        return data;
+      } catch (err) {
+        console.warn("Backend lyrics fallback error:", err);
       }
-    } catch (err) {
-      console.warn("Backend lyrics fallback error:", err);
     }
-  }
 
-  return { hasTimestamps: false, lyrics: "Lyrics not available for this track." };
+    if (!_isLrclibCoolingDown()) {
+      _notFoundCache.set(cacheKey, Date.now() + NOT_FOUND_TTL_MS);
+      if (_notFoundCache.size > 500) {
+        const oldestKey = _notFoundCache.keys().next().value;
+        if (oldestKey) _notFoundCache.delete(oldestKey);
+      }
+      saveLyricsToDB(cacheKey, { hasTimestamps: false, lyrics: null, notFound: true, source: 'none' }).catch(() => {});
+    }
+    return { hasTimestamps: false, lyrics: "Lyrics not available for this track." };
+  })();
+
+  _inFlightLyrics.set(cacheKey, work);
+  try {
+    return await work;
+  } finally {
+    _inFlightLyrics.delete(cacheKey);
+  }
 }

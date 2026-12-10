@@ -57,6 +57,46 @@ import {
   Headphones
 } from 'lucide-react';
 
+function BlobTrackArt({ track }) {
+  const [blobUrl, setBlobUrl] = useState(null);
+
+  useEffect(() => {
+    if (!track?.imageBlob) {
+      setBlobUrl(null);
+      return;
+    }
+    let created = null;
+    try {
+      created = URL.createObjectURL(track.imageBlob);
+      setBlobUrl(created);
+    } catch {
+      setBlobUrl(null);
+    }
+    return () => {
+      if (created) {
+        try { URL.revokeObjectURL(created); } catch {}
+      }
+    };
+  }, [track?.id, track?.imageBlob]);
+
+  const imgUrl = blobUrl || track?.art;
+  if (!imgUrl) {
+    return (
+      <div className="sonicview-list-art-placeholder">
+        <Music2 size={22} color="var(--accent-color)" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={imgUrl}
+      alt={track.title}
+      className="sonicview-list-art"
+      onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
+    />
+  );
+}
+
 export default function Library({ 
   onPlayTrack, 
   onGoHome, 
@@ -407,13 +447,29 @@ export default function Library({
     );
   }, [currentList, searchQuery]);
 
+  const activePlaybackBlobRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (activePlaybackBlobRef.current) {
+        try { URL.revokeObjectURL(activePlaybackBlobRef.current); } catch {}
+        activePlaybackBlobRef.current = null;
+      }
+    };
+  }, []);
+
   const preparePlayableTrack = (track) => {
     if (!track) return track;
     if (track.isLocal && track.fileBlob) {
+      const url = URL.createObjectURL(track.fileBlob);
+      if (activePlaybackBlobRef.current && activePlaybackBlobRef.current !== url) {
+        try { URL.revokeObjectURL(activePlaybackBlobRef.current); } catch {}
+      }
+      activePlaybackBlobRef.current = url;
       return {
         ...track,
         isOffline: true,
-        audioUrl: URL.createObjectURL(track.fileBlob)
+        audioUrl: url
       };
     }
     if (track.nativeAudioUri) {
@@ -424,10 +480,15 @@ export default function Library({
       };
     }
     if (track.audioBlob) {
+      const url = URL.createObjectURL(track.audioBlob);
+      if (activePlaybackBlobRef.current && activePlaybackBlobRef.current !== url) {
+        try { URL.revokeObjectURL(activePlaybackBlobRef.current); } catch {}
+      }
+      activePlaybackBlobRef.current = url;
       return {
         ...track,
         isOffline: true,
-        audioUrl: URL.createObjectURL(track.audioBlob)
+        audioUrl: url
       };
     }
     return track;
@@ -1050,15 +1111,6 @@ export default function Library({
         ) : (
           <div className="sonicview-list-view">
             {filteredList.map((track, idx) => {
-              let imgUrl = track.art;
-              if (track.imageBlob) {
-                try {
-                  imgUrl = URL.createObjectURL(track.imageBlob);
-                } catch (e) {
-                  imgUrl = track.art;
-                }
-              }
-
               const isFav = isFavorite(track.id);
 
               return (
@@ -1070,18 +1122,7 @@ export default function Library({
                   className="sonicview-list-item"
                 >
                   <div className="sonicview-list-art-box">
-                    {imgUrl ? (
-                      <img 
-                        src={imgUrl} 
-                        alt={track.title} 
-                        className="sonicview-list-art" 
-                        onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
-                      />
-                    ) : (
-                      <div className="sonicview-list-art-placeholder">
-                        <Music2 size={22} color="var(--accent-color)" />
-                      </div>
-                    )}
+                    <BlobTrackArt track={track} />
                     <div className="sonicview-list-play-overlay">
                       <Play size={16} fill="white" />
                     </div>
@@ -1251,7 +1292,7 @@ export default function Library({
             {/* TAB 1: FROM MY GOOGLE ACCOUNT */}
             {importTab === 'google' && !fetchedPreview && (
               <div style={{ marginBottom: '1.25rem' }}>
-                {!getStoredAccessToken() ? (
+                {!hasGoogleAuthSession() ? (
                   <div style={{
                     background: 'rgba(255,255,255,0.03)',
                     border: '1px solid rgba(255,255,255,0.08)',

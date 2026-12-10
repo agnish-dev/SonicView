@@ -1,14 +1,28 @@
 const DB_NAME = 'SonicViewDB';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_NAME = 'offline_tracks';
 const LOCAL_STORE = 'local_tracks';
 const LYRICS_STORE = 'lyrics_cache';
+const KV_STORE = 'kv_store';
+
+let _dbPromise = null;
 
 export const initDB = () => {
-  return new Promise((resolve, reject) => {
+  if (_dbPromise) return _dbPromise;
+  _dbPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => {
+      _dbPromise = null;
+      reject(request.error);
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        _dbPromise = null;
+      };
+      resolve(db);
+    };
     request.onupgradeneeded = (e) => {
       const db = e.target.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -20,9 +34,96 @@ export const initDB = () => {
       if (!db.objectStoreNames.contains(LYRICS_STORE)) {
         db.createObjectStore(LYRICS_STORE, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(KV_STORE)) {
+        db.createObjectStore(KV_STORE, { keyPath: 'key' });
+      }
     };
   });
+  return _dbPromise;
 };
+
+const _kvMemoryCache = new Map();
+let _kvHydrated = false;
+
+const durableSetItem = (key, valueObj) => {
+  try {
+    _kvMemoryCache.set(key, valueObj);
+  } catch {}
+  try {
+    localStorage.setItem(key, JSON.stringify(valueObj));
+  } catch {
+    // Fallback cleanly to IndexedDB if localStorage 5MB quota is exceeded
+  }
+  initDB()
+    .then((db) => {
+      const tx = db.transaction(KV_STORE, 'readwrite');
+      tx.objectStore(KV_STORE).put({ key, value: valueObj, updatedAt: Date.now() });
+    })
+    .catch(() => {});
+};
+
+const durableGetItem = (key, fallback = null) => {
+  if (_kvMemoryCache.has(key)) {
+    return _kvMemoryCache.get(key);
+  }
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      _kvMemoryCache.set(key, parsed);
+      return parsed;
+    }
+  } catch {}
+  return fallback;
+};
+
+const durableRemoveItem = (key) => {
+  _kvMemoryCache.delete(key);
+  try {
+    localStorage.removeItem(key);
+  } catch {}
+  initDB()
+    .then((db) => {
+      const tx = db.transaction(KV_STORE, 'readwrite');
+      tx.objectStore(KV_STORE).delete(key);
+    })
+    .catch(() => {});
+};
+
+export const hydrateStorageFromIDB = async () => {
+  if (_kvHydrated || typeof indexedDB === 'undefined') return;
+  _kvHydrated = true;
+  try {
+    const db = await initDB();
+    const rows = await new Promise((resolve) => {
+      const tx = db.transaction(KV_STORE, 'readonly');
+      const req = tx.objectStore(KV_STORE).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+    let updatedPlaylists = false;
+    let updatedStats = false;
+    for (const row of rows) {
+      if (!row?.key || row.value === undefined) continue;
+      if (!localStorage.getItem(row.key)) {
+        _kvMemoryCache.set(row.key, row.value);
+        try {
+          localStorage.setItem(row.key, JSON.stringify(row.value));
+        } catch {}
+        if (row.key === 'sonicview_user_playlists') updatedPlaylists = true;
+        if (row.key === 'sonicview_listening_stats') updatedStats = true;
+      }
+    }
+    if (typeof window !== 'undefined') {
+      if (updatedPlaylists) window.dispatchEvent(new CustomEvent('sonicview_playlists_updated'));
+      if (updatedStats) window.dispatchEvent(new CustomEvent('sonicview_stats_updated'));
+    }
+  } catch {}
+};
+
+if (typeof window !== 'undefined') {
+  hydrateStorageFromIDB().catch(() => {});
+}
 
 export const getCachedLyricsFromDB = async (cacheKey) => {
   if (!cacheKey) return null;
@@ -51,6 +152,7 @@ export const saveLyricsToDB = async (cacheKey, lyricsData) => {
         id: cacheKey,
         hasTimestamps: Boolean(lyricsData.hasTimestamps),
         lyrics: lyricsData.lyrics,
+        notFound: Boolean(lyricsData.notFound),
         source: lyricsData.source || 'cache',
         cachedAt: Date.now()
       });
@@ -179,7 +281,7 @@ const saveListeningStatsRaw = (stats) => {
       trackEntries.sort((a, b) => (b[1]?.seconds || 0) - (a[1]?.seconds || 0));
       stats.trackSeconds = Object.fromEntries(trackEntries.slice(0, 150));
     }
-    localStorage.setItem(LISTENING_STATS_KEY, JSON.stringify(stats));
+    durableSetItem(LISTENING_STATS_KEY, stats);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('sonicview_stats_updated'));
     }
@@ -342,30 +444,18 @@ export const getListeningStatsSummary = () => {
 };
 
 export const getTrackFeedback = () => {
-  try {
-    const raw = localStorage.getItem(TRACK_FEEDBACK_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
+  const val = durableGetItem(TRACK_FEEDBACK_KEY, {});
+  return val && typeof val === 'object' ? val : {};
 };
 
 export const getRecentHistory = () => {
-  try {
-    const raw = localStorage.getItem(RECENT_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  const val = durableGetItem(RECENT_KEY, []);
+  return Array.isArray(val) ? val : [];
 };
 
 export const getArtistStats = () => {
-  try {
-    const raw = localStorage.getItem(ARTIST_STATS_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
+  const val = durableGetItem(ARTIST_STATS_KEY, {});
+  return val && typeof val === 'object' ? val : {};
 };
 
 export const getUserTasteProfile = () => {
@@ -472,7 +562,7 @@ export const recordListeningEvent = (track) => {
     };
 
     recents.unshift(updatedTrack);
-    localStorage.setItem(RECENT_KEY, JSON.stringify(recents.slice(0, 50)));
+    durableSetItem(RECENT_KEY, recents.slice(0, 50));
 
     // Track artist stats
     const cleanArtist = (track.artist || 'Unknown Artist').split(/[,&/]/)[0].trim();
@@ -491,7 +581,10 @@ export const recordListeningEvent = (track) => {
     artistStats[cleanArtist].affinity = (artistStats[cleanArtist].affinity || 0) + 1.0;
     artistStats[cleanArtist].lastPlayed = Date.now();
     if (track.art) artistStats[cleanArtist].art = track.art;
-    localStorage.setItem(ARTIST_STATS_KEY, JSON.stringify(artistStats));
+    const boundedArtistEntries = Object.entries(artistStats)
+      .sort((a, b) => (b[1]?.affinity || 0) - (a[1]?.affinity || 0))
+      .slice(0, 250);
+    durableSetItem(ARTIST_STATS_KEY, Object.fromEntries(boundedArtistEntries));
 
     // Compute updated taste profile
     const topArtists = Object.entries(artistStats)
@@ -512,7 +605,7 @@ export const recordListeningEvent = (track) => {
       totalPlays: recents.reduce((sum, t) => sum + (t.playCount || 1), 0)
     };
 
-    localStorage.setItem(TASTE_PROFILE_KEY, JSON.stringify(tasteProfile));
+    durableSetItem(TASTE_PROFILE_KEY, tasteProfile);
 
     try {
       const stats = getListeningStatsRaw();
@@ -574,7 +667,10 @@ export const recordPlaybackFeedback = ({ track, dwellSeconds = 0, totalDuration 
     tStat.lastUpdated = Date.now();
     tStat.disliked = tStat.skips >= 3 && tStat.completions === 0;
     trackFeedback[track.id] = tStat;
-    localStorage.setItem(TRACK_FEEDBACK_KEY, JSON.stringify(trackFeedback));
+    const boundedFeedbackEntries = Object.entries(trackFeedback)
+      .sort((a, b) => (b[1]?.lastUpdated || 0) - (a[1]?.lastUpdated || 0))
+      .slice(0, 400);
+    durableSetItem(TRACK_FEEDBACK_KEY, Object.fromEntries(boundedFeedbackEntries));
 
     // 2. Update Artist-Level Affinity (Skip Penalty vs Completion Boost)
     const cleanArtist = (track.artist || 'Unknown Artist').split(/[,&/]/)[0].trim();
@@ -592,7 +688,7 @@ export const recordPlaybackFeedback = ({ track, dwellSeconds = 0, totalDuration 
     aStat.lastPlayed = Date.now();
     if (track.art) aStat.art = track.art;
     artistStats[cleanArtist] = aStat;
-    localStorage.setItem(ARTIST_STATS_KEY, JSON.stringify(artistStats));
+    durableSetItem(ARTIST_STATS_KEY, artistStats);
 
     try {
       if (isCompleted || isQuickSkip) {
@@ -612,11 +708,11 @@ export const recordPlaybackFeedback = ({ track, dwellSeconds = 0, totalDuration 
 
 export const clearListeningHistory = () => {
   try {
-    localStorage.removeItem(RECENT_KEY);
-    localStorage.removeItem(ARTIST_STATS_KEY);
-    localStorage.removeItem(TASTE_PROFILE_KEY);
-    localStorage.removeItem(TRACK_FEEDBACK_KEY);
-    localStorage.removeItem(LISTENING_STATS_KEY);
+    durableRemoveItem(RECENT_KEY);
+    durableRemoveItem(ARTIST_STATS_KEY);
+    durableRemoveItem(TASTE_PROFILE_KEY);
+    durableRemoveItem(TRACK_FEEDBACK_KEY);
+    durableRemoveItem(LISTENING_STATS_KEY);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('sonicview_stats_updated'));
     }
@@ -628,12 +724,8 @@ export const clearListeningHistory = () => {
 const FAVORITES_KEY = 'sonicview_favorites';
 
 export const getFavorites = () => {
-  try {
-    const raw = localStorage.getItem(FAVORITES_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  const val = durableGetItem(FAVORITES_KEY, []);
+  return Array.isArray(val) ? val : [];
 };
 
 export const isFavorite = (trackId) => {
@@ -656,7 +748,7 @@ export const addFavorite = (track) => {
         addedAt: Date.now()
       };
       favs.unshift(item);
-      localStorage.setItem(FAVORITES_KEY, JSON.stringify(favs));
+      durableSetItem(FAVORITES_KEY, favs);
     }
     return favs;
   } catch {
@@ -669,7 +761,7 @@ export const removeFavorite = (trackId) => {
   try {
     let favs = getFavorites();
     favs = favs.filter(t => t.id !== trackId);
-    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favs));
+    durableSetItem(FAVORITES_KEY, favs);
     return favs;
   } catch {
     return getFavorites();
@@ -760,12 +852,8 @@ export const deleteLocalTrack = async (id) => {
 const PLAYLISTS_KEY = 'sonicview_user_playlists';
 
 export const getUserPlaylists = () => {
-  try {
-    const raw = localStorage.getItem(PLAYLISTS_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  const val = durableGetItem(PLAYLISTS_KEY, []);
+  return Array.isArray(val) ? val : [];
 };
 
 export const saveUserPlaylist = (playlist) => {
@@ -789,7 +877,7 @@ export const saveUserPlaylist = (playlist) => {
     } else {
       lists.unshift(item);
     }
-    localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(lists));
+    durableSetItem(PLAYLISTS_KEY, lists);
     return lists;
   } catch (err) {
     console.error('Failed to save playlist', err);
@@ -801,7 +889,7 @@ export const deleteUserPlaylist = (playlistId) => {
   try {
     let lists = getUserPlaylists();
     lists = lists.filter(p => p.id !== playlistId);
-    localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(lists));
+    durableSetItem(PLAYLISTS_KEY, lists);
     return lists;
   } catch {
     return getUserPlaylists();
@@ -826,7 +914,7 @@ export const addMultipleFavorites = (tracks) => {
         });
       }
     }
-    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favs));
+    durableSetItem(FAVORITES_KEY, favs);
     return favs;
   } catch {
     return getFavorites();
@@ -857,7 +945,10 @@ export const syncPlaylistWithTasteProfile = (tracks) => {
         artistStats[cleanArtist].art = t.art;
       }
     }
-    localStorage.setItem(ARTIST_STATS_KEY, JSON.stringify(artistStats));
+    const boundedStats = Object.entries(artistStats)
+      .sort((a, b) => (b[1]?.affinity || 0) - (a[1]?.affinity || 0))
+      .slice(0, 250);
+    durableSetItem(ARTIST_STATS_KEY, Object.fromEntries(boundedStats));
 
     // Recompute taste profile
     const topArtists = Object.entries(artistStats)
@@ -878,7 +969,7 @@ export const syncPlaylistWithTasteProfile = (tracks) => {
       hasHistory: true,
       totalPlays: recents.reduce((sum, t) => sum + (t.playCount || 1), 0) + tracks.length
     };
-    localStorage.setItem(TASTE_PROFILE_KEY, JSON.stringify(tasteProfile));
+    durableSetItem(TASTE_PROFILE_KEY, tasteProfile);
     
     // Invalidate sonicview recommendation cache so it regenerates freshly with new tastes
     localStorage.removeItem('sonicview_cached_feed_v5');
@@ -894,13 +985,8 @@ const SEARCH_HISTORY_KEY = 'sonicview_recent_searches';
 const MAX_RECENT_SEARCHES = 25;
 
 export const getRecentSearches = () => {
-  try {
-    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = durableGetItem(SEARCH_HISTORY_KEY, []);
+  return Array.isArray(parsed) ? parsed : [];
 };
 
 export const addRecentSearch = (entry) => {
@@ -945,7 +1031,7 @@ export const addRecentSearch = (entry) => {
     if (list.length > MAX_RECENT_SEARCHES) {
       list = list.slice(0, MAX_RECENT_SEARCHES);
     }
-    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list));
+    durableSetItem(SEARCH_HISTORY_KEY, list);
     return list;
   } catch (err) {
     console.error('Failed to save recent search', err);
@@ -959,7 +1045,7 @@ export const removeRecentSearch = (idOrQuery) => {
     const list = getRecentSearches().filter(item =>
       item.id !== idOrQuery && (item.query || '').toLowerCase() !== target
     );
-    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list));
+    durableSetItem(SEARCH_HISTORY_KEY, list);
     return list;
   } catch {
     return getRecentSearches();
@@ -968,10 +1054,13 @@ export const removeRecentSearch = (idOrQuery) => {
 
 export const clearRecentSearches = () => {
   try {
-    localStorage.removeItem(SEARCH_HISTORY_KEY);
+    durableRemoveItem(SEARCH_HISTORY_KEY);
   } catch {}
   return [];
 };
+
+export const getDurableJson = durableGetItem;
+export const setDurableJson = durableSetItem;
 
 
 

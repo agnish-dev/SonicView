@@ -1,5 +1,6 @@
 // src/utils/ytClient.js
 // Standalone direct client for YouTube Music InnerTube API (Zero Server Needed)
+import { nativeHttpFetch } from './nativeBridge.js';
 
 const INNERTUBE_API_BASE = 'https://music.youtube.com/youtubei/v1';
 const YT_INNERTUBE_PLAYER = 'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false';
@@ -28,24 +29,45 @@ export function getDynamicClientConfig() {
   return DEFAULT_CLIENT_CONFIG;
 }
 
+const RAW_REMOTE_CONFIG_URL = 'https://raw.githubusercontent.com/agnish-dev/SonicView/main/public/remote-config.json';
+
 export async function syncRemoteClientConfig() {
   try {
-    const remoteUrl = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_REMOTE_CONFIG_URL) ||
-      (typeof localStorage !== 'undefined' && localStorage.getItem('sonicview_remote_config_url'));
-    if (!remoteUrl) return;
     const cached = getDynamicClientConfig();
     if (cached.updatedAt && (Date.now() - cached.updatedAt < 12 * 3600 * 1000)) return;
-    const res = await fetch(remoteUrl, { signal: AbortSignal.timeout(3000) });
-    if (res.ok) {
-      const cfg = await res.json();
-      if (cfg && typeof cfg === 'object') {
-        const merged = { ...cfg, updatedAt: Date.now() };
-        localStorage.setItem(REMOTE_CONFIG_STORAGE_KEY, JSON.stringify(merged));
-        if (typeof window !== 'undefined' && typeof window.AndroidAudio?.updateClientConfig === 'function') {
-          try {
-            window.AndroidAudio.updateClientConfig(JSON.stringify(merged));
-          } catch {}
+
+    const isNative = Boolean(
+      typeof window !== 'undefined' && (window.AndroidAudio || window.Capacitor?.isNativePlatform?.())
+    );
+    const urls = [
+      typeof import.meta !== 'undefined' ? import.meta.env?.VITE_REMOTE_CONFIG_URL : '',
+      typeof localStorage !== 'undefined' ? localStorage.getItem('sonicview_remote_config_url') : '',
+      !isNative ? '/remote-config.json' : '',
+      RAW_REMOTE_CONFIG_URL
+    ].filter(Boolean);
+
+    for (const remoteUrl of urls) {
+      try {
+        const res = await nativeHttpFetch(remoteUrl, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(4000)
+        });
+        if (!res.ok) continue;
+        const cfg = await res.json();
+        if (cfg && typeof cfg === 'object') {
+          const merged = { ...cfg, updatedAt: Date.now() };
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(REMOTE_CONFIG_STORAGE_KEY, JSON.stringify(merged));
+          }
+          if (typeof window !== 'undefined' && typeof window.AndroidAudio?.updateClientConfig === 'function') {
+            try {
+              window.AndroidAudio.updateClientConfig(JSON.stringify(merged));
+            } catch {}
+          }
+          return;
         }
+      } catch {
+        // Try next remote config mirror
       }
     }
   } catch {}
@@ -357,133 +379,24 @@ function createCombinedSignal(callerSignal, timeoutMs = 6000) {
   return { signal: controller.signal, cleanup: () => clearTimeout(timer) };
 }
 
-function cleanYearMatchText(text) {
-  return (text || '')
-    .toLowerCase()
-    .replace(/\(.*?\)|\[.*?\]/g, ' ')
-    .replace(/\b(feat|ft|featuring)\b.*/g, ' ')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function findBestITunesYear(track, itunesItems) {
-  if (!track || !Array.isArray(itunesItems) || itunesItems.length === 0) return '';
-  const tFull = cleanTokens(track.title);
-  const tCore = cleanTokens(cleanYearMatchText(track.title));
-  const aTokens = cleanTokens(track.artist).filter(w => w.length >= 2 && w !== 'unknown' && w !== 'artist');
-  if (tCore.length === 0 && tFull.length === 0) return '';
-
-  let bestYear = '';
-  let bestScore = -1;
-
-  for (const item of itunesItems) {
-    const yr = (item.releaseDate || '').slice(0, 4);
-    if (!/^(19\d{2}|20\d{2})$/.test(yr)) continue;
-
-    const cFull = cleanTokens(item.trackName || '');
-    const cCore = cleanTokens(cleanYearMatchText(item.trackName || ''));
-    const cArt = cleanTokens(item.artistName || '');
-    if (cCore.length === 0 && cFull.length === 0) continue;
-
-    const refT = tCore.length > 0 ? tCore : tFull;
-    const candT = cCore.length > 0 ? cCore : cFull;
-    const hits = refT.filter(w => candT.includes(w)).length;
-    const ov = hits / refT.length;
-    const revOv = hits / candT.length;
-    if (ov < 0.65) continue;
-
-    const fullHits = tFull.filter(w => cFull.includes(w)).length;
-    const fullOv = tFull.length > 0 ? fullHits / tFull.length : ov;
-
-    const artHits = aTokens.filter(w => cArt.includes(w) || (item.artistName || '').toLowerCase().includes(w)).length;
-    if (aTokens.length > 0 && artHits === 0 && (ov < 0.9 || revOv < 0.85)) continue;
-
-    // Penalize mismatched variants (e.g. matching "Acoustic" track to non-acoustic release)
-    const tLower = (track.title || '').toLowerCase();
-    const cLower = (item.trackName || '').toLowerCase();
-    const variantWords = ['acoustic', 'remix', 'lofi', 'live', 'instrumental', 'unplugged'];
-    let variantPenalty = 0;
-    for (const vw of variantWords) {
-      if (tLower.includes(vw) !== cLower.includes(vw)) variantPenalty += 45;
-    }
-
-    const score = ov * 100 + revOv * 30 + fullOv * 40 + artHits * 35 - variantPenalty;
-    if (score > bestScore && score >= 85) {
-      bestScore = score;
-      bestYear = yr;
-    }
-  }
-  return bestYear;
-}
-
 /**
- * Enriches search results with official release years via iTunes Search API (CORS-safe, cached)
+ * Enriches search results from already-cached / InnerTube release years (0 external iTunes rate-limit hits)
  */
-export async function enrichSearchYearsClient(tracks, query, options = {}) {
+export async function enrichSearchYearsClient(tracks, _query, _options = {}) {
   if (!Array.isArray(tracks) || tracks.length === 0) return tracks;
-  const callerSignal = options?.signal;
 
-  const fetchITunes = async (term) => {
-    if (!term) return [];
-    const { signal, cleanup } = createCombinedSignal(callerSignal, 2200);
-    try {
-      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=25`;
-      const res = await fetch(url, { signal });
-      if (!res.ok) return [];
-      const data = await res.json();
-      return Array.isArray(data?.results) ? data.results : [];
-    } catch {
-      return [];
-    } finally {
-      cleanup();
+  return tracks.map(t => {
+    if (t.year) {
+      _releaseYearCache.set(t.id, t.year);
+      if (t.title) {
+        _releaseYearCache.set(`${t.title.toLowerCase()}|${(t.artist || '').toLowerCase()}`, t.year);
+      }
+      return t;
     }
-  };
-
-  // Apply already-cached years immediately
-  let out = tracks.map(t => {
-    if (t.year) return t;
-    const cached = _releaseYearCache.get(t.id) || _releaseYearCache.get(`${(t.title || '').toLowerCase()}|${(t.artist || '').toLowerCase()}`);
+    const cached = _releaseYearCache.get(t.id) ||
+      _releaseYearCache.get(`${(t.title || '').toLowerCase()}|${(t.artist || '').toLowerCase()}`);
     return cached ? { ...t, year: cached } : t;
   });
-
-  if (out.every(t => t.year)) return out;
-
-  const batchItems = await fetchITunes(query);
-  if (callerSignal?.aborted) return tracks;
-
-  out = out.map(t => {
-    if (t.year) return t;
-    const yr = findBestITunesYear(t, batchItems);
-    if (yr) {
-      _releaseYearCache.set(t.id, yr);
-      _releaseYearCache.set(`${(t.title || '').toLowerCase()}|${(t.artist || '').toLowerCase()}`, yr);
-      return { ...t, year: yr };
-    }
-    return t;
-  });
-
-  // For top unmatched tracks (e.g., different artist feature), run lightweight targeted lookups
-  const missingIndices = [];
-  for (let i = 0; i < out.length && missingIndices.length < 5; i++) {
-    if (!out[i].year && out[i].title) missingIndices.push(i);
-  }
-  if (missingIndices.length > 0 && !callerSignal?.aborted) {
-    await Promise.all(missingIndices.map(async (idx) => {
-      const tr = out[idx];
-      const cleanT = cleanYearMatchText(tr.title) || tr.title;
-      const art = (tr.artist && !tr.artist.toLowerCase().includes('unknown')) ? tr.artist : '';
-      const items = await fetchITunes(`${cleanT} ${art}`.trim());
-      const yr = findBestITunesYear(tr, items);
-      if (yr) {
-        _releaseYearCache.set(tr.id, yr);
-        _releaseYearCache.set(`${(tr.title || '').toLowerCase()}|${(tr.artist || '').toLowerCase()}`, yr);
-        out[idx] = { ...tr, year: yr };
-      }
-    }));
-  }
-
-  return out;
 }
 
 /**
@@ -512,7 +425,7 @@ export async function searchYouTubeMusic(query, options = {}) {
       const fetchInnerTubeSongs = async (searchText) => {
         const { signal, cleanup } = createCombinedSignal(callerSignal, 6000);
         try {
-          const res = await fetch(`${INNERTUBE_API_BASE}/search?prettyPrint=false`, {
+          const res = await nativeHttpFetch(`${INNERTUBE_API_BASE}/search?prettyPrint=false`, {
             method: 'POST',
             signal,
             headers: {
@@ -645,7 +558,7 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
 
   try {
     const url = `${INNERTUBE_API_BASE}/next?prettyPrint=false`;
-    const res = await fetch(url, {
+    const res = await nativeHttpFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -759,7 +672,7 @@ export async function fetchSearchSuggestionsClient(query, options = {}) {
   const { signal, cleanup } = createCombinedSignal(callerSignal, 2000);
   try {
     const url = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(trimmed)}`;
-    const res = await fetch(url, { signal });
+    const res = await nativeHttpFetch(url, { signal });
     if (res.ok) {
       const data = await res.json();
       const sugs = Array.isArray(data[1]) ? data[1].slice(0, 8) : [];
@@ -839,7 +752,7 @@ async function getYouTubeVisitorData() {
   const controller = new AbortController();
   const timer = setTimeout(() => { try { controller.abort(); } catch {} }, 2500);
   try {
-    const res = await fetch(YT_INNERTUBE_VISITOR, {
+    const res = await nativeHttpFetch(YT_INNERTUBE_VISITOR, {
       method: 'POST',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json' },
@@ -931,7 +844,7 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3500);
     try {
-      const res = await fetch(YT_INNERTUBE_PLAYER, {
+      const res = await nativeHttpFetch(YT_INNERTUBE_PLAYER, {
         method: 'POST',
         signal: controller.signal,
         headers: {
@@ -999,7 +912,7 @@ export async function fetchYTMusicLyricsClient(videoId) {
   }
 
   try {
-    const nextRes = await fetch(`${INNERTUBE_API_BASE}/next?prettyPrint=false`, {
+    const nextRes = await nativeHttpFetch(`${INNERTUBE_API_BASE}/next?prettyPrint=false`, {
       method: 'POST',
       signal: AbortSignal.timeout(4500),
       headers: {
@@ -1022,7 +935,7 @@ export async function fetchYTMusicLyricsClient(videoId) {
     const browseId = lyricsTab?.tabRenderer?.endpoint?.browseEndpoint?.browseId;
     if (!browseId) return null;
 
-    const browseRes = await fetch(`${INNERTUBE_API_BASE}/browse?prettyPrint=false`, {
+    const browseRes = await nativeHttpFetch(`${INNERTUBE_API_BASE}/browse?prettyPrint=false`, {
       method: 'POST',
       signal: AbortSignal.timeout(4500),
       headers: {
@@ -1179,7 +1092,7 @@ export async function fetchPlaylistClient(playlistIdOrUrl, apiBase = '') {
 
   for (const bid of browseIds) {
     try {
-      const res = await fetch(`${INNERTUBE_API_BASE}/browse?prettyPrint=false`, {
+      const res = await nativeHttpFetch(`${INNERTUBE_API_BASE}/browse?prettyPrint=false`, {
         method: 'POST',
         signal: AbortSignal.timeout(6000),
         headers: {

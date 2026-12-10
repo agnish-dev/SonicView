@@ -3,6 +3,8 @@ import glob
 import asyncio
 import httpx
 import syncedlyrics
+import tempfile
+from collections import OrderedDict
 from typing import Optional, List
 import sys
 
@@ -51,6 +53,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True, "service": "sonicview-backend"}
 
 @app.get("/download-apk")
 async def download_apk():
@@ -119,11 +125,14 @@ async def fetch_acoustic_graph_candidates(title: str, artist: str, limit: int = 
     seen = set()
     
     try:
-        async with httpx.AsyncClient(headers=headers, timeout=6.0) as client:
+        client = _get_shared_http_client()
+        if True:
             # 1. Resolve seed node in primary collaborative music graph
             catalog_res = await client.get(
                 _CATALOG_GRAPH_EP,
-                params={"term": search_term, "entity": "song", "limit": 1}
+                params={"term": search_term, "entity": "song", "limit": 1},
+                headers=headers,
+                timeout=6.0,
             )
             if catalog_res.status_code != 200:
                 return []
@@ -138,7 +147,7 @@ async def fetch_acoustic_graph_candidates(title: str, artist: str, limit: int = 
             # 2. Traverse collaborative neighbor cluster
             if node_url:
                 try:
-                    resp = await client.get(node_url, follow_redirects=True)
+                    resp = await client.get(node_url, headers=headers, timeout=6.0, follow_redirects=True)
                     if resp.status_code == 200:
                         scripts = re.findall(r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>', resp.text, re.DOTALL)
                         if scripts:
@@ -158,10 +167,10 @@ async def fetch_acoustic_graph_candidates(title: str, artist: str, limit: int = 
                 except Exception as e:
                     print(f"Collaborative node traverse error: {e}")
                     
-            # 3. If neighbor count < 12, expand via related artist cluster
+                    # 3. If neighbor count < 12, expand via related artist cluster
             if len(candidates) < 12 and cluster_url:
                 try:
-                    resp = await client.get(cluster_url, follow_redirects=True)
+                    resp = await client.get(cluster_url, headers=headers, timeout=6.0, follow_redirects=True)
                     if resp.status_code == 200:
                         scripts = re.findall(r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>', resp.text, re.DOTALL)
                         if scripts:
@@ -303,24 +312,24 @@ async def get_piped_stream(video_id: str) -> str:
         "https://api.piped.privacydev.net"
     ]
     
-    async with httpx.AsyncClient() as client:
-        for instance in instances:
-            try:
-                url = f"{instance}/streams/{video_id}"
-                # Piped APIs sometimes require a User-Agent to bypass Cloudflare
-                headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-                res = await client.get(url, headers=headers, timeout=5.0)
-                if res.status_code == 200:
-                    data = res.json()
-                    audio_streams = data.get("audioStreams", [])
-                    if audio_streams:
-                        m4a_stream = next((s for s in audio_streams if s.get("mimeType", "").startswith("audio/mp4")), None)
-                        if m4a_stream:
-                            return m4a_stream.get("url", "")
-                        return audio_streams[0].get("url", "")
-            except Exception as e:
-                print(f"Piped API error on {instance}: {e}")
-                continue
+    client = _get_shared_http_client()
+    for instance in instances:
+        try:
+            url = f"{instance}/streams/{video_id}"
+            # Piped APIs sometimes require a User-Agent to bypass Cloudflare
+            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+            res = await client.get(url, headers=headers, timeout=5.0)
+            if res.status_code == 200:
+                data = res.json()
+                audio_streams = data.get("audioStreams", [])
+                if audio_streams:
+                    m4a_stream = next((s for s in audio_streams if s.get("mimeType", "").startswith("audio/mp4")), None)
+                    if m4a_stream:
+                        return m4a_stream.get("url", "")
+                    return audio_streams[0].get("url", "")
+        except Exception as e:
+            print(f"Piped API error on {instance}: {e}")
+            continue
                 
     return ""
 
@@ -350,13 +359,106 @@ FAMOUS_ARTISTS = {
     'shankar ehsaan loy', 'mithoon', 'anuv jain', 'prateek kuhad', 'karan aujla', 'shubh'
 }
 
+class TTLCache:
+    """Bounded LRU + TTL in-memory cache safe against thundering-herd flushes."""
+    def __init__(self, maxsize: int = 400, ttl: int = 900):
+        self._data: OrderedDict = OrderedDict()
+        self._maxsize = maxsize
+        self._ttl = ttl
+
+    def get(self, key: str):
+        item = self._data.get(key)
+        if not item:
+            return None
+        ts, val = item
+        if time.time() - ts >= self._ttl:
+            self._data.pop(key, None)
+            return None
+        self._data.move_to_end(key)
+        return val
+
+    def set(self, key: str, val):
+        self._data[key] = (time.time(), val)
+        self._data.move_to_end(key)
+        while len(self._data) > self._maxsize:
+            self._data.popitem(last=False)
+
+
+async def _coalesce_inflight(inflight_map: dict, key: str, loader):
+    task = inflight_map.get(key)
+    if task and not task.done():
+        return await asyncio.shield(task)
+    task = asyncio.create_task(loader())
+    inflight_map[key] = task
+    task.add_done_callback(lambda t: inflight_map.pop(key, None) if inflight_map.get(key) is t else None)
+    return await asyncio.shield(task)
+
+
 _SEARCH_CACHE = {}
 _SUGGEST_CACHE = {}
 _INFLIGHT_SEARCH = {}
 _INFLIGHT_SUGGEST = {}
+_REGIONAL_CACHE = TTLCache(maxsize=100, ttl=1800)
+_INFLIGHT_REGIONAL = {}
+_PLAYLIST_CACHE = TTLCache(maxsize=250, ttl=900)
+_INFLIGHT_PLAYLIST = {}
+_LYRICS_CACHE = TTLCache(maxsize=1000, ttl=86400)
+_INFLIGHT_LYRICS = {}
+_RECOMMEND_CACHE = TTLCache(maxsize=500, ttl=900)
+_INFLIGHT_RECOMMEND = {}
+_INFLIGHT_STREAM = {}
+_ANALYZE_CACHE = TTLCache(maxsize=300, ttl=86400)
+_INFLIGHT_ANALYZE = {}
+
 _YT_ASYNC_CLIENT = None
 _YT_INNERTUBE_HEADERS = None
 _YT_CONTEXT = None
+_SHARED_HTTP_CLIENT: Optional[httpx.AsyncClient] = None
+_STREAM_PROXY_CLIENT: Optional[httpx.AsyncClient] = None
+_YDL_SEMAPHORE: Optional[asyncio.Semaphore] = None
+_YDL_SEM_LOOP = None
+_ANALYZE_SEMAPHORE: Optional[asyncio.Semaphore] = None
+_ANALYZE_SEM_LOOP = None
+
+
+def _get_shared_http_client() -> httpx.AsyncClient:
+    global _SHARED_HTTP_CLIENT
+    if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
+        _SHARED_HTTP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0, connect=6.0),
+            limits=httpx.Limits(max_connections=120, max_keepalive_connections=40),
+            follow_redirects=True,
+        )
+    return _SHARED_HTTP_CLIENT
+
+
+def _get_stream_proxy_client() -> httpx.AsyncClient:
+    global _STREAM_PROXY_CLIENT
+    if _STREAM_PROXY_CLIENT is None or _STREAM_PROXY_CLIENT.is_closed:
+        _STREAM_PROXY_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(120.0, connect=10.0, read=None),
+            limits=httpx.Limits(max_connections=120, max_keepalive_connections=40),
+            follow_redirects=True,
+        )
+    return _STREAM_PROXY_CLIENT
+
+
+def _get_ydl_semaphore() -> asyncio.Semaphore:
+    global _YDL_SEMAPHORE, _YDL_SEM_LOOP
+    loop = asyncio.get_running_loop()
+    if _YDL_SEMAPHORE is None or _YDL_SEM_LOOP is not loop:
+        _YDL_SEMAPHORE = asyncio.Semaphore(12)
+        _YDL_SEM_LOOP = loop
+    return _YDL_SEMAPHORE
+
+
+def _get_analyze_semaphore() -> asyncio.Semaphore:
+    global _ANALYZE_SEMAPHORE, _ANALYZE_SEM_LOOP
+    loop = asyncio.get_running_loop()
+    if _ANALYZE_SEMAPHORE is None or _ANALYZE_SEM_LOOP is not loop:
+        _ANALYZE_SEMAPHORE = asyncio.Semaphore(4)
+        _ANALYZE_SEM_LOOP = loop
+    return _ANALYZE_SEMAPHORE
 
 async def _get_yt_async():
     global _YT_ASYNC_CLIENT, _YT_INNERTUBE_HEADERS, _YT_CONTEXT
@@ -395,10 +497,26 @@ async def _get_yt_async():
 @app.on_event("startup")
 async def _warmup_yt_search_pool():
     try:
+        _get_shared_http_client()
+        _get_stream_proxy_client()
         client, headers, _ = await _get_yt_async()
         await client.head("https://music.youtube.com/", headers={"user-agent": headers.get("user-agent", "Mozilla/5.0")})
     except Exception:
         pass
+
+
+@app.on_event("shutdown")
+async def _shutdown_http_pools():
+    global _YT_ASYNC_CLIENT, _SHARED_HTTP_CLIENT, _STREAM_PROXY_CLIENT
+    for c in (_YT_ASYNC_CLIENT, _SHARED_HTTP_CLIENT, _STREAM_PROXY_CLIENT):
+        if c is not None and not c.is_closed:
+            try:
+                await c.aclose()
+            except Exception:
+                pass
+    _YT_ASYNC_CLIENT = None
+    _SHARED_HTTP_CLIENT = None
+    _STREAM_PROXY_CLIENT = None
 
 
 async def _yt_suggest_async(q_clean: str) -> list:
@@ -424,8 +542,8 @@ async def _yt_suggest_async(q_clean: str) -> list:
                 return []
             sugs_raw = parse_search_suggestions(res.json(), True)
             sugs = [s.get("text") for s in (sugs_raw or []) if isinstance(s, dict) and s.get("text")][:8]
-            if len(_SUGGEST_CACHE) >= 400:
-                _SUGGEST_CACHE.clear()
+            while len(_SUGGEST_CACHE) >= 400:
+                _SUGGEST_CACHE.pop(next(iter(_SUGGEST_CACHE)), None)
             _SUGGEST_CACHE[key] = {"ts": time.time(), "data": sugs}
             return sugs
         except Exception:
@@ -685,8 +803,8 @@ async def search(q: str):
         if formatted_tracks:
             formatted_tracks[0]["isTopHit"] = True
 
-        if len(_SEARCH_CACHE) >= 400:
-            _SEARCH_CACHE.clear()
+        while len(_SEARCH_CACHE) >= 400:
+            _SEARCH_CACHE.pop(next(iter(_SEARCH_CACHE)), None)
         if formatted_tracks:
             _SEARCH_CACHE[q_lower] = {"ts": now, "data": formatted_tracks}
         return formatted_tracks
@@ -716,15 +834,17 @@ YTMUSIC_OFFICIAL_CHARTS = {
 
 @app.get("/api/regional-top")
 async def regional_top(language: str):
-    try:
-        lang_key = language.lower().strip()
-        loop = asyncio.get_event_loop()
+    lang_key = language.lower().strip()
+    cached = _REGIONAL_CACHE.get(lang_key)
+    if cached is not None:
+        return cached
 
+    async def _load_regional():
         # 1. First priority: Check official YouTube Music curated chart playlists
         if lang_key in YTMUSIC_OFFICIAL_CHARTS:
             playlist_id = YTMUSIC_OFFICIAL_CHARTS[lang_key]
             try:
-                pl = await loop.run_in_executor(None, lambda: ytmusic.get_playlist(playlist_id, limit=30))
+                pl = await asyncio.to_thread(ytmusic.get_playlist, playlist_id, limit=30)
                 tracks = pl.get("tracks", [])
                 if tracks:
                     formatted = []
@@ -734,7 +854,9 @@ async def regional_top(language: str):
                             track_item["genre"] = language
                             formatted.append(track_item)
                     if formatted:
-                        return formatted[:25]
+                        res = formatted[:25]
+                        _REGIONAL_CACHE.set(lang_key, res)
+                        return res
             except Exception as e:
                 print(f"Official chart fetch failed for {language}: {e}")
 
@@ -745,7 +867,7 @@ async def regional_top(language: str):
         elif lang_key == "pakistani":
             search_query = "Top Pakistani Coke Studio Songs"
 
-        raw_songs = await loop.run_in_executor(None, lambda: ytmusic.search(search_query, filter="songs"))
+        raw_songs = await asyncio.to_thread(ytmusic.search, search_query, filter="songs")
 
         formatted = []
         seen = set()
@@ -757,7 +879,13 @@ async def regional_top(language: str):
                 track_item["genre"] = language
                 formatted.append(track_item)
 
-        return formatted[:25]
+        res = formatted[:25]
+        if res:
+            _REGIONAL_CACHE.set(lang_key, res)
+        return res
+
+    try:
+        return await _coalesce_inflight(_INFLIGHT_REGIONAL, lang_key, _load_regional)
     except Exception as e:
         print(f"Regional Top Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -781,112 +909,124 @@ async def get_playlist_endpoint(id: str, limit: int = 100):
     if not playlist_id:
         raise HTTPException(status_code=400, detail="Missing or invalid playlist ID")
 
-    loop = asyncio.get_event_loop()
-    
-    # 1. Try ytmusic.get_playlist
-    try:
-        pl_data = await loop.run_in_executor(None, lambda: ytmusic.get_playlist(playlist_id, limit=limit))
-        if pl_data and "tracks" in pl_data:
-            formatted_tracks = []
-            for t in pl_data.get("tracks", []):
-                if t.get("videoId"):
-                    formatted_tracks.append(format_track(t))
-            
-            thumbnails = pl_data.get("thumbnails") or []
-            art = thumbnails[-1]["url"] if thumbnails else (formatted_tracks[0]["art"] if formatted_tracks else "")
-            
-            author_val = pl_data.get("author")
-            author_str = author_val.get("name", "YouTube Music") if isinstance(author_val, dict) else str(author_val or "YouTube Music")
-            
-            return {
-                "id": playlist_id,
-                "title": pl_data.get("title", "YouTube Playlist"),
-                "description": pl_data.get("description", ""),
-                "item_count": len(formatted_tracks),
-                "art": art,
-                "author": author_str,
-                "tracks": formatted_tracks
-            }
-    except Exception as e:
-        print(f"ytmusic.get_playlist failed for {playlist_id}: {e}")
+    cache_key = f"{playlist_id}:{limit}"
+    cached = _PLAYLIST_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
-    # 2. Try ytmusic.get_album if it might be an album / browse ID (e.g. OLAK5uy...)
-    if playlist_id.startswith("OLAK") or playlist_id.startswith("MPRE"):
+    async def _load_playlist():
+        # 1. Try ytmusic.get_playlist
         try:
-            album_data = await loop.run_in_executor(None, lambda: ytmusic.get_album(playlist_id))
-            if album_data and "tracks" in album_data:
+            pl_data = await asyncio.to_thread(ytmusic.get_playlist, playlist_id, limit=limit)
+            if pl_data and "tracks" in pl_data:
                 formatted_tracks = []
-                for t in album_data.get("tracks", []):
+                for t in pl_data.get("tracks", []):
                     if t.get("videoId"):
                         formatted_tracks.append(format_track(t))
-                thumbnails = album_data.get("thumbnails") or []
+                
+                thumbnails = pl_data.get("thumbnails") or []
                 art = thumbnails[-1]["url"] if thumbnails else (formatted_tracks[0]["art"] if formatted_tracks else "")
-                artists = album_data.get("artists") or [{"name": "Unknown Artist"}]
-                return {
+                
+                author_val = pl_data.get("author")
+                author_str = author_val.get("name", "YouTube Music") if isinstance(author_val, dict) else str(author_val or "YouTube Music")
+                
+                payload = {
                     "id": playlist_id,
-                    "title": album_data.get("title", "Album"),
-                    "description": album_data.get("description", ""),
+                    "title": pl_data.get("title", "YouTube Playlist"),
+                    "description": pl_data.get("description", ""),
                     "item_count": len(formatted_tracks),
                     "art": art,
-                    "author": artists[0].get("name", "Unknown Artist") if isinstance(artists[0], dict) else str(artists[0]),
+                    "author": author_str,
                     "tracks": formatted_tracks
                 }
+                _PLAYLIST_CACHE.set(cache_key, payload)
+                return payload
         except Exception as e:
-            print(f"ytmusic.get_album failed for {playlist_id}: {e}")
+            print(f"ytmusic.get_playlist failed for {playlist_id}: {e}")
 
-    # 3. Fallback to yt-dlp flat extraction
-    try:
-        def _extract_ytdlp():
-            ydl_opts = {
-                'extract_flat': True,
-                'quiet': True,
-                'skip_download': True,
-                'ignoreerrors': True
-            }
-            if os.path.exists('cookies.txt'):
-                ydl_opts['cookiefile'] = 'cookies.txt'
-            target_url = id if id.startswith("http") else f"https://www.youtube.com/playlist?list={playlist_id}"
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(target_url, download=False)
-                if not info:
-                    return None
-                entries = info.get('entries', []) or []
-                tracks = []
-                for e in entries:
-                    if not e or not e.get('id'):
-                        continue
-                    vid = e.get('id')
-                    duration_s = e.get('duration') or 0
-                    dur_str = f"{int(duration_s) // 60}:{int(duration_s) % 60:02d}" if duration_s else "0:00"
-                    thumbnails = e.get('thumbnails') or []
-                    art = thumbnails[-1]['url'] if thumbnails else f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-                    tracks.append({
-                        "id": vid,
-                        "title": e.get('title', 'Unknown Title'),
-                        "artist": e.get('uploader') or e.get('channel') or "Unknown Artist",
-                        "duration": dur_str,
+        # 2. Try ytmusic.get_album if it might be an album / browse ID (e.g. OLAK5uy...)
+        if playlist_id.startswith("OLAK") or playlist_id.startswith("MPRE"):
+            try:
+                album_data = await asyncio.to_thread(ytmusic.get_album, playlist_id)
+                if album_data and "tracks" in album_data:
+                    formatted_tracks = []
+                    for t in album_data.get("tracks", []):
+                        if t.get("videoId"):
+                            formatted_tracks.append(format_track(t))
+                    thumbnails = album_data.get("thumbnails") or []
+                    art = thumbnails[-1]["url"] if thumbnails else (formatted_tracks[0]["art"] if formatted_tracks else "")
+                    artists = album_data.get("artists") or [{"name": "Unknown Artist"}]
+                    payload = {
+                        "id": playlist_id,
+                        "title": album_data.get("title", "Album"),
+                        "description": album_data.get("description", ""),
+                        "item_count": len(formatted_tracks),
                         "art": art,
-                        "genre": "",
-                        "preview_url": ""
-                    })
-                    if len(tracks) >= limit:
-                        break
-                return {
-                    "id": playlist_id,
-                    "title": info.get('title', 'YouTube Playlist'),
-                    "description": info.get('description', ''),
-                    "item_count": len(tracks),
-                    "art": tracks[0]['art'] if tracks else '',
-                    "author": info.get('uploader') or "YouTube",
-                    "tracks": tracks
-                }
-        result = await loop.run_in_executor(None, _extract_ytdlp)
-        if result and result.get("tracks"):
-            return result
-    except Exception as e:
-        print(f"yt-dlp playlist extraction failed for {playlist_id}: {e}")
+                        "author": artists[0].get("name", "Unknown Artist") if isinstance(artists[0], dict) else str(artists[0]),
+                        "tracks": formatted_tracks
+                    }
+                    _PLAYLIST_CACHE.set(cache_key, payload)
+                    return payload
+            except Exception as e:
+                print(f"ytmusic.get_album failed for {playlist_id}: {e}")
 
-    raise HTTPException(status_code=404, detail=f"Could not load playlist for '{playlist_id}'. Please check if the playlist is public or unlisted.")
+        # 3. Fallback to yt-dlp flat extraction
+        try:
+            def _extract_ytdlp():
+                ydl_opts = {
+                    'extract_flat': True,
+                    'quiet': True,
+                    'skip_download': True,
+                    'ignoreerrors': True
+                }
+                if os.path.exists('cookies.txt'):
+                    ydl_opts['cookiefile'] = 'cookies.txt'
+                target_url = id if id.startswith("http") else f"https://www.youtube.com/playlist?list={playlist_id}"
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(target_url, download=False)
+                    if not info:
+                        return None
+                    entries = info.get('entries', []) or []
+                    tracks = []
+                    for e in entries:
+                        if not e or not e.get('id'):
+                            continue
+                        vid = e.get('id')
+                        duration_s = e.get('duration') or 0
+                        dur_str = f"{int(duration_s) // 60}:{int(duration_s) % 60:02d}" if duration_s else "0:00"
+                        thumbnails = e.get('thumbnails') or []
+                        art = thumbnails[-1]['url'] if thumbnails else f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                        tracks.append({
+                            "id": vid,
+                            "title": e.get('title', 'Unknown Title'),
+                            "artist": e.get('uploader') or e.get('channel') or "Unknown Artist",
+                            "duration": dur_str,
+                            "art": art,
+                            "genre": "",
+                            "preview_url": ""
+                        })
+                        if len(tracks) >= limit:
+                            break
+                    return {
+                        "id": playlist_id,
+                        "title": info.get('title', 'YouTube Playlist'),
+                        "description": info.get('description', ''),
+                        "item_count": len(tracks),
+                        "art": tracks[0]['art'] if tracks else '',
+                        "author": info.get('uploader') or "YouTube",
+                        "tracks": tracks
+                    }
+            async with _get_ydl_semaphore():
+                result = await asyncio.to_thread(_extract_ytdlp)
+            if result and result.get("tracks"):
+                _PLAYLIST_CACHE.set(cache_key, result)
+                return result
+        except Exception as e:
+            print(f"yt-dlp playlist extraction failed for {playlist_id}: {e}")
+
+        raise HTTPException(status_code=404, detail=f"Could not load playlist for '{playlist_id}'. Please check if the playlist is public or unlisted.")
+
+    return await _coalesce_inflight(_INFLIGHT_PLAYLIST, cache_key, _load_playlist)
 
 _STREAM_CACHE = {}
 
@@ -918,7 +1058,7 @@ async def proxy_stream(request: Request, url: str):
     elif request.method == "HEAD":
         headers["Range"] = "bytes=0-1"
 
-    client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0, read=None))
+    client = _get_stream_proxy_client()
     # Upstream CDN drops raw HEAD requests; always send GET with Range upstream
     req = client.build_request("GET", url, headers=headers)
     r = await client.send(req, stream=True, follow_redirects=True)
@@ -935,7 +1075,6 @@ async def proxy_stream(request: Request, url: str):
 
     if request.method == "HEAD":
         await r.aclose()
-        await client.aclose()
         return Response(status_code=200, headers=resp_headers)
 
     async def stream_generator():
@@ -944,7 +1083,6 @@ async def proxy_stream(request: Request, url: str):
                 yield chunk
         finally:
             await r.aclose()
-            await client.aclose()
 
     return StreamingResponse(
         stream_generator(),
@@ -954,7 +1092,6 @@ async def proxy_stream(request: Request, url: str):
 
 @app.get("/api/stream")
 async def get_stream(video_id: str, title: Optional[str] = None, artist: Optional[str] = None, quality: str = "high"):
-    import time
     try:
         now = time.time()
         # 0. Check in-memory stream cache (valid for 2 hours)
@@ -970,39 +1107,52 @@ async def get_stream(video_id: str, title: Optional[str] = None, artist: Optiona
                     "skip_segments": cached.get("skip_segments", [])
                 }
 
+        stream_key = f"{video_id}:{quality}"
+        return await _coalesce_inflight(
+            _INFLIGHT_STREAM,
+            stream_key,
+            lambda: _resolve_stream_uncached(video_id, title, artist, quality),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, artist: Optional[str] = None, quality: str = "high"):
+    try:
+        client = _get_shared_http_client()
         if video_id.startswith("jiosaavn:"):
             real_id = video_id.split(":", 1)[1]
             url = f"https://www.jiosaavn.com/api.php?__call=song.getDetails&pids={real_id}&_format=json&_marker=0&ctx=android"
-            async with httpx.AsyncClient() as client:
-                res = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10.0)
-                if res.status_code == 200:
-                    data = res.json()
-                    song_info = data.get(real_id, {})
-                    enc_url = song_info.get("encrypted_media_url")
-                    if enc_url:
-                        s_url = decrypt_jiosaavn_url(enc_url, quality=quality)
-                        return {
-                            "stream_url": s_url, 
-                            "proxy_url": f"/api/proxy_stream?url={urllib.parse.quote(s_url)}", 
-                            "skip_segments": []
-                        }
+            res = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10.0)
+            if res.status_code == 200:
+                data = res.json()
+                song_info = data.get(real_id, {})
+                enc_url = song_info.get("encrypted_media_url")
+                if enc_url:
+                    s_url = decrypt_jiosaavn_url(enc_url, quality=quality)
+                    return {
+                        "stream_url": s_url, 
+                        "proxy_url": f"/api/proxy_stream?url={urllib.parse.quote(s_url)}", 
+                        "skip_segments": []
+                    }
             raise Exception("Failed to extract JioSaavn stream URL.")
 
         # Concurrent SponsorBlock fetch & yt-dlp extraction
         async def fetch_sponsor_segments():
             try:
-                async with httpx.AsyncClient() as client:
-                    res = await client.get(
-                        "https://sponsor.ajay.app/api/skipSegments",
-                        params={
-                            "videoID": video_id,
-                            "categories": '["sponsor","intro","outro","interaction","selfpromo","music_offtopic"]'
-                        },
-                        timeout=1.0
-                    )
-                    if res.status_code == 200:
-                        data = res.json()
-                        return [item["segment"] for item in data if "segment" in item]
+                res = await client.get(
+                    "https://sponsor.ajay.app/api/skipSegments",
+                    params={
+                        "videoID": video_id,
+                        "categories": '["sponsor","intro","outro","interaction","selfpromo","music_offtopic"]'
+                    },
+                    timeout=1.0
+                )
+                if res.status_code == 200:
+                    data = res.json()
+                    return [item["segment"] for item in data if "segment" in item]
             except Exception:
                 pass
             return []
@@ -1013,13 +1163,17 @@ async def get_stream(video_id: str, title: Optional[str] = None, artist: Optiona
         skip_segments = []
 
         try:
-            loop = asyncio.get_event_loop()
-            def do_extract():
-                return _GLOBAL_YDL.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+            async def do_extract():
+                async with _get_ydl_semaphore():
+                    return await asyncio.to_thread(
+                        _GLOBAL_YDL.extract_info,
+                        f"https://www.youtube.com/watch?v={video_id}",
+                        download=False,
+                    )
             
             # Run extraction and SponsorBlock simultaneously
             results = await asyncio.gather(
-                loop.run_in_executor(None, do_extract),
+                do_extract(),
                 fetch_sponsor_segments(),
                 return_exceptions=True
             )
@@ -1059,10 +1213,12 @@ async def get_stream(video_id: str, title: Optional[str] = None, artist: Optiona
             try:
                 search_query = f"ytsearch1:{title or ''} {artist or ''} audio".strip()
                 print(f"Fallback searching yt-dlp with query: {search_query}")
-                search_info = await loop.run_in_executor(
-                    None, 
-                    lambda: _GLOBAL_YDL.extract_info(search_query, download=False)
-                )
+                async with _get_ydl_semaphore():
+                    search_info = await asyncio.to_thread(
+                        _GLOBAL_YDL.extract_info,
+                        search_query,
+                        download=False,
+                    )
                 if search_info and 'entries' in search_info and len(search_info['entries']) > 0:
                     info = search_info['entries'][0]
                     url = info.get('url')
@@ -1157,17 +1313,19 @@ def parse_lrc(lrc_text):
 
 @app.get("/api/lyrics")
 async def get_lyrics(video_id: str, title: str, artist: str, duration: Optional[str] = None):
-    try:
-        # Clean title by removing anything in parentheses or brackets (e.g. "(From Movie)", "[Official Video]")
-        import re
-        clean_title = re.sub(r'\(.*?\)|\[.*?\]', '', title).strip()
+    import re
+    clean_title = re.sub(r'\(.*?\)|\[.*?\]', '', title).strip()
+    cache_key = f"{video_id}:{clean_title.lower()}:{artist.lower()}:{duration or ''}"
+    cached = _LYRICS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
+    async def _load_lyrics():
+        client = _get_shared_http_client()
         # 1. Primary Source: Exact match via Lrclib using duration (prevents fetching incorrect versions)
         lrc_text = None
         if duration:
             try:
-                import requests
-                # Convert duration from HH:MM:SS or MM:SS to total seconds
                 parts = str(duration).split(':')
                 if len(parts) == 3:
                     total_seconds = int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
@@ -1175,13 +1333,14 @@ async def get_lyrics(video_id: str, title: str, artist: str, duration: Optional[
                     total_seconds = int(parts[0]) * 60 + int(parts[1])
                 else:
                     total_seconds = int(duration)
-                
-                # Fetch search results from Lrclib
-                lrclib_url = "https://lrclib.net/api/search"
-                lrclib_res = requests.get(lrclib_url, params={"q": f"{clean_title} {artist}"}, timeout=15)
+
+                lrclib_res = await client.get(
+                    "https://lrclib.net/api/search",
+                    params={"q": f"{clean_title} {artist}"},
+                    timeout=10.0,
+                )
                 if lrclib_res.status_code == 200:
                     results = lrclib_res.json()
-                    # Find the first result that is within 3 seconds of our target duration
                     for res in results:
                         if res.get("duration") and abs(res["duration"] - total_seconds) <= 3:
                             if res.get("syncedLyrics"):
@@ -1193,36 +1352,41 @@ async def get_lyrics(video_id: str, title: str, artist: str, duration: Optional[
         # 2. Secondary Source: syncedlyrics (searches Musixmatch, Megalobiz, etc. for synced timestamps)
         if not lrc_text:
             try:
-                # Enforce strict sequential priority
-                for provider in ["Lrclib", "Musixmatch", "Megalobiz"]:
-                    lrc_text = await asyncio.to_thread(
-                        syncedlyrics.search, 
-                        f"{clean_title} {artist}", 
-                        providers=[provider]
-                    )
-                    if lrc_text:
-                        break
+                async with _get_ydl_semaphore():
+                    for provider in ["Lrclib", "Musixmatch", "Megalobiz"]:
+                        lrc_text = await asyncio.to_thread(
+                            syncedlyrics.search,
+                            f"{clean_title} {artist}",
+                            providers=[provider],
+                        )
+                        if lrc_text:
+                            break
             except Exception as e:
                 print(f"syncedlyrics fetch error: {e}")
-                pass
 
         if lrc_text:
             parsed_lyrics = parse_lrc(lrc_text)
-            return {"hasTimestamps": True, "lyrics": parsed_lyrics}
+            payload = {"hasTimestamps": True, "lyrics": parsed_lyrics}
+            _LYRICS_CACHE.set(cache_key, payload)
+            return payload
 
-        # 2. Fallback Source: YouTube Music (plain text, very reliable)
+        # 3. Fallback Source: YouTube Music (non-blocking thread pool)
         try:
-            watch_playlist = ytmusic.get_watch_playlist(videoId=video_id)
-            if "lyrics" in watch_playlist and watch_playlist["lyrics"]:
+            watch_playlist = await asyncio.to_thread(ytmusic.get_watch_playlist, videoId=video_id)
+            if isinstance(watch_playlist, dict) and watch_playlist.get("lyrics"):
                 lyrics_id = watch_playlist["lyrics"]
-                lyrics_data = ytmusic.get_lyrics(lyrics_id)
+                lyrics_data = await asyncio.to_thread(ytmusic.get_lyrics, lyrics_id)
                 if lyrics_data and "lyrics" in lyrics_data:
-                    return {"hasTimestamps": False, "lyrics": lyrics_data["lyrics"]}
+                    payload = {"hasTimestamps": False, "lyrics": lyrics_data["lyrics"]}
+                    _LYRICS_CACHE.set(cache_key, payload)
+                    return payload
         except Exception as e:
             print(f"YTMusic lyrics error: {e}")
-            pass
-            
+
         return {"hasTimestamps": False, "lyrics": "Lyrics not available for this track."}
+
+    try:
+        return await _coalesce_inflight(_INFLIGHT_LYRICS, cache_key, _load_lyrics)
     except Exception as e:
         print(f"Lyrics fetch error: {e}")
         return {"hasTimestamps": False, "lyrics": "Lyrics not available for this track."}
@@ -1245,13 +1409,18 @@ def is_same_song_title(t1: str, t2: str) -> bool:
 
 @app.get("/api/recommend")
 async def get_recommendations(seed: str, target_year: int = None, title: str = "Unknown", artist: str = "Unknown", dna: str = "Unknown"):
-    try:
+    clean_seed = seed.strip() if seed else ""
+    rec_key = f"{clean_seed}:{target_year or ''}:{title.strip().lower()}:{artist.strip().lower()}:{dna.strip().lower()}"
+    cached = _RECOMMEND_CACHE.get(rec_key)
+    if cached is not None:
+        return cached
+
+    async def _load_recommendations():
         tracks = []
         seen_ids = set()
         seen_titles = set()
         exclude_terms = ["mashup", "remix", "mixtape", "non stop", "nonstop", "megamix"]
 
-        clean_seed = seed.strip() if seed else ""
         seed_is_video_id = bool(re.match(r'^[A-Za-z0-9_-]{10,12}$', clean_seed))
 
         # 1. Primary Recommendation Source: Native YouTube Music Watch Radio
@@ -1281,8 +1450,12 @@ async def get_recommendations(seed: str, target_year: int = None, title: str = "
         # 2. Secondary Source: Resolve track if title & artist are provided
         if len(tracks) < 15 and title and title != "Unknown":
             try:
-                loop = asyncio.get_event_loop()
-                s_res = await loop.run_in_executor(None, lambda: ytmusic.search(f"{clean_music_text(title)} {clean_music_text(artist)}", filter="songs", limit=1))
+                s_res = await asyncio.to_thread(
+                    ytmusic.search,
+                    f"{clean_music_text(title)} {clean_music_text(artist)}",
+                    filter="songs",
+                    limit=1,
+                )
                 if s_res and s_res[0].get("videoId"):
                     seed_vid = s_res[0]["videoId"]
                     seen_ids.add(seed_vid)
@@ -1335,7 +1508,9 @@ async def get_recommendations(seed: str, target_year: int = None, title: str = "
 
         # For standard radio / up-next queues, return instant high-quality recommendations (<800ms)
         if len(tracks) > 0 and dna == "Unknown":
-            return tracks[:25]
+            result = tracks[:25]
+            _RECOMMEND_CACHE.set(rec_key, result)
+            return result
                         
         if len(tracks) > 0:
             try:
@@ -1430,113 +1605,131 @@ CANDIDATE SONGS:
                 
                 response_json = json.loads(completion.choices[0].message.content.strip())
                 recs = response_json.get("recommendations", [])
-                
-                # Map back to original tracks
+
+                # Map back to original tracks (copy dict so cached track objects are never mutated in place)
                 best_matches = []
                 for rec in recs:
                     track_id_str = str(rec.get("id"))
                     if track_id_str.isdigit() and int(track_id_str) < len(tracks):
-                        t = tracks[int(track_id_str)]
+                        t = dict(tracks[int(track_id_str)])
                         t["_similarity_score"] = rec.get("similarity_score")
                         t["_reason"] = rec.get("reason")
                         best_matches.append(t)
-                
+
                 if best_matches:
-                    return best_matches[:20]
+                    result = best_matches[:20]
+                    _RECOMMEND_CACHE.set(rec_key, result)
+                    return result
             except Exception as e:
                 print(f"AI Recommendation error: {e}")
                 pass # Fallback to standard tracking if LLM fails
                 
-        return tracks[:20]
+        result = tracks[:20]
+        if result:
+            _RECOMMEND_CACHE.set(rec_key, result)
+        return result
+
+    try:
+        return await _coalesce_inflight(_INFLIGHT_RECOMMEND, rec_key, _load_recommendations)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/analyze")
 async def analyze_track(track: TrackRequest):
-    temp_file = f"temp_{track.id}.m4a"
-    try:
-        if track.id.startswith("jiosaavn:"):
-            real_id = track.id.split(":", 1)[1]
-            url = f"https://www.jiosaavn.com/api.php?__call=song.getDetails&pids={real_id}&_format=json&_marker=0&ctx=android"
-            async with httpx.AsyncClient() as client:
-                res = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10.0)
-                if res.status_code == 200:
-                    data = res.json()
-                    song_info = data.get(real_id, {})
-                    enc_url = song_info.get("encrypted_media_url")
-                    if enc_url:
-                        stream_url = decrypt_jiosaavn_url(enc_url, quality="standard")
-                        response = await client.get(stream_url, timeout=30.0)
-                        if response.status_code == 200:
-                            with open(temp_file, "wb") as f:
-                                f.write(response.content)
-            if not os.path.exists(temp_file):
-                raise Exception("Failed to download JioSaavn track for analysis.")
-        else:
-            # 1. Download audio via yt-dlp
-            import imageio_ffmpeg
-            ffmpeg_path = imageio_ffmpeg.get_ffmpeg_exe()
+    cached = _ANALYZE_CACHE.get(track.id)
+    if cached is not None:
+        return cached
 
-            ydl_opts = {
-                'format': 'bestaudio[ext=m4a]/bestaudio/best',
-                'outtmpl': temp_file,
-                'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'm4a'}],
-                'quiet': True,
-                'no_warnings': True,
-                'ffmpeg_location': ffmpeg_path,
-                'extractor_args': {'youtube': {'player_client': ['android']}},
-            }
-            if os.path.exists('cookies.txt'):
-                ydl_opts['cookiefile'] = 'cookies.txt'
-            
-            try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    ydl.download([f"https://www.youtube.com/watch?v={track.id}"])
-            except Exception as e:
-                print(f"yt-dlp download failed: {e}")
-                
-                stream_url = await get_piped_stream(track.id)
-                if stream_url:
-                    async with httpx.AsyncClient() as client:
-                        response = await client.get(stream_url, timeout=30.0)
-                        if response.status_code == 200:
-                            with open(temp_file, "wb") as f:
-                                f.write(response.content)
-            
-        # Check if the file exists (yt-dlp might append .m4a based on postprocessor)
-        actual_file = temp_file
-        if not os.path.exists(temp_file):
-            matches = glob.glob(f"temp_{track.id}*")
-            if matches:
-                actual_file = matches[0]
-            else:
-                raise Exception("Downloaded audio file not found")
+    async def _run_analyze():
+        async with _get_analyze_semaphore():
+            with tempfile.TemporaryDirectory(prefix="sonicview_analyze_") as tmp_dir:
+                safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", track.id)
+                temp_file = os.path.join(tmp_dir, f"{safe_id}.m4a")
+                client = _get_shared_http_client()
 
-        # 2. Transcribe with Whisper
-        with open(actual_file, "rb") as file:
-            transcription = await groq_client.audio.transcriptions.create(
-                file=(actual_file, file.read()),
-                model="whisper-large-v3",
-                response_format="verbose_json"
-            )
-            
-        detected_language = getattr(transcription, "language", "unknown")
-        
-        # 2.5 Fetch exact release date from metadata catalog
-        catalog_date_hint = "Unknown"
-        try:
-            async with httpx.AsyncClient() as client:
-                catalog_resp = await client.get(
-                    _CATALOG_GRAPH_EP,
-                    params={"term": f"{track.title} {track.artist}", "entity": "song", "limit": 1},
-                    timeout=5.0
+                if track.id.startswith("jiosaavn:"):
+                    real_id = track.id.split(":", 1)[1]
+                    url = f"https://www.jiosaavn.com/api.php?__call=song.getDetails&pids={real_id}&_format=json&_marker=0&ctx=android"
+                    res = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10.0)
+                    if res.status_code == 200:
+                        data = res.json()
+                        song_info = data.get(real_id, {})
+                        enc_url = song_info.get("encrypted_media_url")
+                        if enc_url:
+                            stream_url = decrypt_jiosaavn_url(enc_url, quality="standard")
+                            response = await client.get(stream_url, timeout=30.0)
+                            if response.status_code == 200:
+                                with open(temp_file, "wb") as f:
+                                    f.write(response.content)
+                    if not os.path.exists(temp_file):
+                        raise Exception("Failed to download JioSaavn track for analysis.")
+                else:
+                    # 1. Download audio via yt-dlp off the asyncio event loop
+                    ydl_opts = {
+                        'format': 'bestaudio[ext=m4a]/bestaudio/best',
+                        'outtmpl': temp_file,
+                        'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'm4a'}],
+                        'quiet': True,
+                        'no_warnings': True,
+                        'ffmpeg_location': ffmpeg_path,
+                        'extractor_args': {'youtube': {'player_client': ['android']}},
+                    }
+                    if os.path.exists('cookies.txt'):
+                        ydl_opts['cookiefile'] = 'cookies.txt'
+
+                    def _download_ydl():
+                        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                            ydl.download([f"https://www.youtube.com/watch?v={track.id}"])
+
+                    try:
+                        await asyncio.to_thread(_download_ydl)
+                    except Exception as e:
+                        print(f"yt-dlp download failed: {e}")
+
+                        stream_url = await get_piped_stream(track.id)
+                        if stream_url:
+                            response = await client.get(stream_url, timeout=30.0)
+                            if response.status_code == 200:
+                                with open(temp_file, "wb") as f:
+                                    f.write(response.content)
+
+                # Check if the file exists (yt-dlp might append .m4a based on postprocessor)
+                actual_file = temp_file
+                if not os.path.exists(temp_file):
+                    matches = glob.glob(os.path.join(tmp_dir, f"{safe_id}*"))
+                    if matches:
+                        actual_file = matches[0]
+                    else:
+                        raise Exception("Downloaded audio file not found")
+
+                # 2. Transcribe with Whisper
+                with open(actual_file, "rb") as file:
+                    audio_bytes = file.read()
+                transcription = await groq_client.audio.transcriptions.create(
+                    file=(os.path.basename(actual_file), audio_bytes),
+                    model="whisper-large-v3",
+                    response_format="verbose_json"
                 )
-                if catalog_resp.status_code == 200:
-                    results = catalog_resp.json().get("results", [])
-                    if results and "releaseDate" in results[0]:
-                        catalog_date_hint = results[0]["releaseDate"].split("T")[0] # e.g. 2005-12-10
-        except Exception:
-            pass
+
+                detected_language = getattr(transcription, "language", "unknown")
+                transcript_text = getattr(transcription, "text", "") or ""
+
+                # 2.5 Fetch exact release date from metadata catalog
+                catalog_date_hint = "Unknown"
+                try:
+                    catalog_resp = await client.get(
+                        _CATALOG_GRAPH_EP,
+                        params={"term": f"{track.title} {track.artist}", "entity": "song", "limit": 1},
+                        timeout=5.0
+                    )
+                    if catalog_resp.status_code == 200:
+                        results = catalog_resp.json().get("results", [])
+                        if results and "releaseDate" in results[0]:
+                            catalog_date_hint = results[0]["releaseDate"].split("T")[0]
+                except Exception:
+                    pass
 
         # 3. Analyze with AI
         system_prompt = f"""You are a dual-purpose AI for a music-analysis system:
@@ -1616,7 +1809,7 @@ Return ONLY a valid JSON object with the following structure:
                 },
                 {
                     "role": "user", 
-                    "content": f"Title Hint: {track.title}\nArtist Hint: {track.artist}\nExact Release Date: {catalog_date_hint}\nWhisper Detected Language: {detected_language}\nFull Transcript:\n{transcription.text}"
+                    "content": f"Title Hint: {track.title}\nArtist Hint: {track.artist}\nExact Release Date: {catalog_date_hint}\nWhisper Detected Language: {detected_language}\nFull Transcript:\n{transcript_text}"
                 }
             ],
             response_format={"type": "json_object"}
@@ -1624,12 +1817,7 @@ Return ONLY a valid JSON object with the following structure:
         
         import json
         analysis_result = json.loads(completion.choices[0].message.content.strip())
-        
-        # 4. Clean up
-        if os.path.exists(actual_file):
-            os.remove(actual_file)
             
-        import re
         release_year = analysis_result.get("release_year")
         if isinstance(release_year, str):
             digits = re.findall(r'\d{4}', release_year)
@@ -1649,7 +1837,7 @@ Return ONLY a valid JSON object with the following structure:
         else:
             final_lang = analysis_result.get("primary_language", detected_language)
 
-        return {
+        payload = {
             "language": final_lang,
             "language_confidence": analysis_result.get("language_confidence", 100),
             "status": status,
@@ -1677,12 +1865,16 @@ Return ONLY a valid JSON object with the following structure:
             "timeline_range": timeline_range,
             "recommendation_seed": track.id
         }
+        _ANALYZE_CACHE.set(track.id, payload)
+        return payload
 
+    try:
+        return await _coalesce_inflight(_INFLIGHT_ANALYZE, track.id, _run_analyze)
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
         traceback.print_exc()
-        if os.path.exists(temp_file):
-            os.remove(temp_file)
         raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":

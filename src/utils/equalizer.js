@@ -94,6 +94,7 @@ let audioCtx = null;
 let sourceNode = null;
 let eqFilters = [];
 let bassBoostNode = null;
+let compressorNode = null;
 let stereoWidenerNode = null;
 let connectedElement = null;
 
@@ -145,11 +146,19 @@ export function initWebAudioEQ(audioElement) {
     bassBoostNode.frequency.value = 80;
     bassBoostNode.gain.value = 0;
 
-    // Stereo Widener (Virtualizer) via ChannelSplitter / Inverted Delay
+    // Loudness Normalization Compressor (-14 LUFS gentle leveling)
+    compressorNode = audioCtx.createDynamicsCompressor();
+    compressorNode.threshold.value = -16;
+    compressorNode.knee.value = 18;
+    compressorNode.ratio.value = 3;
+    compressorNode.attack.value = 0.005;
+    compressorNode.release.value = 0.25;
+
+    // Output Gain Node
     stereoWidenerNode = audioCtx.createGain();
     stereoWidenerNode.gain.value = 1.0;
 
-    // Connect source -> eqFilters[0..9] -> bassBoost -> widener -> destination
+    // Connect source -> eqFilters[0..9] -> bassBoost -> compressor -> outputGain -> destination
     sourceNode = audioCtx.createMediaElementSource(audioElement);
 
     let prevNode = sourceNode;
@@ -159,7 +168,8 @@ export function initWebAudioEQ(audioElement) {
     });
 
     prevNode.connect(bassBoostNode);
-    bassBoostNode.connect(stereoWidenerNode);
+    bassBoostNode.connect(compressorNode);
+    compressorNode.connect(stereoWidenerNode);
     stereoWidenerNode.connect(audioCtx.destination);
 
     // Apply saved config
@@ -186,6 +196,12 @@ export function applyEQToNodes(config) {
       const boostDb = isEnabled ? ((config.bassBoost || 0) / 100) * 12 : 0;
       bassBoostNode.gain.setTargetAtTime(boostDb, audioCtx?.currentTime || 0, 0.05);
     }
+
+    if (compressorNode) {
+      const normEnabled = config.normalization !== false;
+      compressorNode.ratio.setTargetAtTime(normEnabled ? 3 : 1, audioCtx?.currentTime || 0, 0.05);
+      compressorNode.threshold.setTargetAtTime(normEnabled ? -16 : 0, audioCtx?.currentTime || 0, 0.05);
+    }
   }
 
   // Also notify native Android Audio bridge if running in APK
@@ -194,7 +210,7 @@ export function applyEQToNodes(config) {
       if (typeof window.AndroidAudio.setEqualizerConfig === 'function') {
         window.AndroidAudio.setEqualizerConfig(JSON.stringify(config));
       }
-    } catch (e) {
+    } catch {
       // Native call fallback
     }
   }

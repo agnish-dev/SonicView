@@ -127,19 +127,85 @@ export function applyThemeToDOM(settings) {
   document.body.style.backgroundAttachment = 'scroll';
 }
 
+import {
+  getDurableJson,
+  setDurableJson,
+  getFavorites,
+  getRecentHistory,
+  getArtistStats,
+  getTrackFeedback,
+  getListeningStatsRaw,
+  getUserPlaylists,
+  getRecentSearches
+} from './db.js';
+
+export function buildBackupPayload() {
+  return {
+    app: 'SonicView',
+    version: '2.0.0',
+    exportedAt: new Date().toISOString(),
+    favorites: getFavorites(),
+    recentTracks: getRecentHistory(),
+    tasteProfile: getDurableJson('sonicview_taste_profile', {}),
+    artistStats: getArtistStats(),
+    trackFeedback: getTrackFeedback(),
+    listeningStats: getListeningStatsRaw(),
+    userPlaylists: getUserPlaylists(),
+    recentSearches: getRecentSearches(),
+    settings: getAppSettings(),
+    eqConfig: JSON.parse(localStorage.getItem('sonicview_eq_config') || '{}'),
+  };
+}
+
+export function restoreBackupPayload(data) {
+  if (!data || typeof data !== 'object') {
+    throw new Error('Invalid backup payload');
+  }
+  if (Array.isArray(data.favorites)) {
+    setDurableJson('sonicview_favorites', data.favorites);
+  }
+  const recents = Array.isArray(data.recentTracks) ? data.recentTracks : (Array.isArray(data.history) ? data.history : null);
+  if (recents) {
+    setDurableJson('sonicview_recent_tracks', recents);
+  }
+  if (data.tasteProfile && typeof data.tasteProfile === 'object') {
+    setDurableJson('sonicview_taste_profile', data.tasteProfile);
+  }
+  if (data.artistStats && typeof data.artistStats === 'object') {
+    setDurableJson('sonicview_artist_stats', data.artistStats);
+  }
+  if (data.trackFeedback && typeof data.trackFeedback === 'object') {
+    setDurableJson('sonicview_track_feedback', data.trackFeedback);
+  }
+  if (data.listeningStats && typeof data.listeningStats === 'object') {
+    setDurableJson('sonicview_listening_stats', data.listeningStats);
+  }
+  if (Array.isArray(data.userPlaylists)) {
+    setDurableJson('sonicview_user_playlists', data.userPlaylists);
+  }
+  if (Array.isArray(data.recentSearches)) {
+    setDurableJson('sonicview_recent_searches', data.recentSearches);
+  }
+  if (data.settings && typeof data.settings === 'object') {
+    saveAppSettings(data.settings);
+    applyThemeToDOM(data.settings);
+  }
+  if (data.eqConfig && typeof data.eqConfig === 'object') {
+    localStorage.setItem('sonicview_eq_config', JSON.stringify(data.eqConfig));
+  }
+  try {
+    localStorage.removeItem('sonicview_cached_feed_v5');
+  } catch {}
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('sonicview_playlists_updated'));
+    window.dispatchEvent(new CustomEvent('sonicview_stats_updated'));
+  }
+  return data;
+}
+
 export function exportLibraryBackup() {
   try {
-    const backup = {
-      app: 'SonicView',
-      version: '1.0.0',
-      exportedAt: new Date().toISOString(),
-      favorites: JSON.parse(localStorage.getItem('sonicview_favorites') || '[]'),
-      history: JSON.parse(localStorage.getItem('sonicview_recent_history') || '[]'),
-      tasteProfile: JSON.parse(localStorage.getItem('sonicview_user_taste') || '{}'),
-      settings: getAppSettings(),
-      eqConfig: JSON.parse(localStorage.getItem('sonicview_eq_config') || '{}'),
-    };
-
+    const backup = buildBackupPayload();
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -163,23 +229,7 @@ export async function importLibraryBackup(file) {
     reader.onload = (e) => {
       try {
         const data = JSON.parse(e.target.result);
-        if (data.favorites && Array.isArray(data.favorites)) {
-          localStorage.setItem('sonicview_favorites', JSON.stringify(data.favorites));
-        }
-        if (data.history && Array.isArray(data.history)) {
-          localStorage.setItem('sonicview_recent_history', JSON.stringify(data.history));
-        }
-        if (data.tasteProfile && typeof data.tasteProfile === 'object') {
-          localStorage.setItem('sonicview_user_taste', JSON.stringify(data.tasteProfile));
-        }
-        if (data.settings && typeof data.settings === 'object') {
-          saveAppSettings(data.settings);
-          applyThemeToDOM(data.settings);
-        }
-        if (data.eqConfig && typeof data.eqConfig === 'object') {
-          localStorage.setItem('sonicview_eq_config', JSON.stringify(data.eqConfig));
-        }
-        resolve(data);
+        resolve(restoreBackupPayload(data));
       } catch (err) {
         reject(err);
       }

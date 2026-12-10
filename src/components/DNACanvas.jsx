@@ -151,7 +151,7 @@ function DNAModel({ accent = "#00e5ff", ...props }) {
   );
 }
 
-export default function DNACanvas({ accentColor }) {
+export default function DNACanvas({ accentColor, visualizerStyle = 'dna' }) {
   const activeAccent = accentColor || (typeof document !== 'undefined' ? getComputedStyle(document.documentElement).getPropertyValue('--accent-color').trim() : '#00e5ff') || '#00e5ff';
 
   return (
@@ -162,10 +162,11 @@ export default function DNACanvas({ accentColor }) {
         <pointLight position={[10, 10, 10]} intensity={2} color={activeAccent} />
         <pointLight position={[-10, -10, -10]} intensity={2} color="#ffffff" />
         
-        {/* The components to match the image */}
         <Particles />
-        <Soundwave accent={activeAccent} />
-        <DNAModel accent={activeAccent} />
+        {(visualizerStyle === 'dna' || visualizerStyle === 'bars' || visualizerStyle === 'wave') && (
+          <Soundwave accent={activeAccent} />
+        )}
+        {visualizerStyle === 'dna' && <DNAModel accent={activeAccent} />}
         
         <OrbitControls enableZoom={false} autoRotate={false} />
       </Canvas>

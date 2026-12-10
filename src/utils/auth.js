@@ -664,3 +664,123 @@ export async function fetchGooglePlaylistTracks(playlistId, token = null) {
 
   return tracks;
 }
+
+const DRIVE_BACKUP_NAME = 'sonicview_backup_v2.json';
+const DRIVE_TOKEN_KEY = 'sonicview_drive_access_token';
+
+export function getStoredDriveToken() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(DRIVE_TOKEN_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (obj?.expiresAt && Date.now() > obj.expiresAt) {
+      localStorage.removeItem(DRIVE_TOKEN_KEY);
+      return null;
+    }
+    return obj?.token || null;
+  } catch {
+    return null;
+  }
+}
+
+export function canUseGoogleDriveBackup() {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.google?.accounts?.oauth2 && hasValidGoogleClientId());
+}
+
+export function requestGoogleDriveBackupToken() {
+  return new Promise((resolve, reject) => {
+    const existing = getStoredDriveToken();
+    if (existing) {
+      resolve(existing);
+      return;
+    }
+    if (!canUseGoogleDriveBackup()) {
+      reject(new Error('Google Drive OAuth is available on web browser sessions with a configured Google Client ID. Use JSON Export/Import on APK.'));
+      return;
+    }
+    const clientId = getGoogleClientId();
+    try {
+      const tokenClient = window.google.accounts.oauth2.initTokenClient({
+        client_id: clientId.trim(),
+        scope: 'https://www.googleapis.com/auth/drive.appdata',
+        prompt: 'consent',
+        callback: (resp) => {
+          if (resp?.access_token) {
+            try {
+              localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify({
+                token: resp.access_token,
+                expiresAt: Date.now() + (Number(resp.expires_in) || 3500) * 1000
+              }));
+            } catch {}
+            resolve(resp.access_token);
+          } else {
+            reject(new Error(resp?.error || 'Google Drive authorization cancelled.'));
+          }
+        }
+      });
+      tokenClient.requestAccessToken();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function findDriveBackupFileId(accessToken) {
+  const q = encodeURIComponent(`name='${DRIVE_BACKUP_NAME}' and trashed=false`);
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)`, {
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) localStorage.removeItem(DRIVE_TOKEN_KEY);
+    throw new Error(`Google Drive query failed (HTTP ${res.status})`);
+  }
+  const data = await res.json();
+  return data.files?.[0] || null;
+}
+
+export async function backupToGoogleDrive(payload) {
+  const token = await requestGoogleDriveBackupToken();
+  const existing = await findDriveBackupFileId(token);
+  const boundary = `sonicview_${Date.now()}`;
+  const metadata = existing
+    ? { name: DRIVE_BACKUP_NAME }
+    : { name: DRIVE_BACKUP_NAME, parents: ['appDataFolder'] };
+  const body =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(payload)}\r\n--${boundary}--`;
+
+  const uploadUrl = existing
+    ? `https://www.googleapis.com/upload/drive/v3/files/${existing.id}?uploadType=multipart`
+    : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+
+  const res = await fetch(uploadUrl, {
+    method: existing ? 'PATCH' : 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`
+    },
+    body
+  });
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) localStorage.removeItem(DRIVE_TOKEN_KEY);
+    throw new Error(`Google Drive upload failed (HTTP ${res.status})`);
+  }
+  return await res.json();
+}
+
+export async function restoreFromGoogleDrive() {
+  const token = await requestGoogleDriveBackupToken();
+  const existing = await findDriveBackupFileId(token);
+  if (!existing?.id) {
+    throw new Error('No SonicView cloud backup found in your Google Drive.');
+  }
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${existing.id}?alt=media`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  if (!res.ok) {
+    throw new Error(`Google Drive download failed (HTTP ${res.status})`);
+  }
+  return await res.json();
+}

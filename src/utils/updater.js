@@ -1,4 +1,9 @@
-const GITHUB_RELEASES_API = 'https://api.github.com/repos/agnish-dev/SonicView/releases';
+import { nativeHttpFetch } from './nativeBridge.js';
+
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/agnish-dev/SonicView/releases/latest';
+const RAW_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/agnish-dev/SonicView/main/public/update.json';
+const UPDATE_CACHE_KEY = 'sonicview_update_cache';
+const UPDATE_CACHE_TTL_MS = 30 * 60 * 1000;
 export const FALLBACK_APP_VERSION = '1.2.1';
 
 export function extractSemver(raw) {
@@ -40,21 +45,109 @@ export function getInstalledAppInfo() {
   };
 }
 
-export async function checkOfficialUpdate() {
+function readCachedUpdate(currentVersion) {
+  try {
+    const raw = localStorage.getItem(UPDATE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.checkedAt !== 'number' || !parsed.result) return null;
+    if (Date.now() - parsed.checkedAt >= UPDATE_CACHE_TTL_MS) return null;
+    const latestVersion = parsed.result.latestVersion || currentVersion;
+    const apkUrl = parsed.result.apkUrl || '';
+    const hasUpdate = Boolean(apkUrl) && compareSemver(latestVersion, currentVersion) > 0;
+    return {
+      ...parsed.result,
+      hasUpdate,
+      currentVersion
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUpdate(result) {
+  try {
+    localStorage.setItem(UPDATE_CACHE_KEY, JSON.stringify({ checkedAt: Date.now(), result }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function normalizeSha256(value) {
+  const clean = String(value || '').replace(/^sha256:/i, '').trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(clean) ? clean : '';
+}
+
+async function fetchManifestUpdate(manifestUrl, currentVersion) {
+  const res = await nativeHttpFetch(manifestUrl, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(6000)
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data || typeof data !== 'object') return null;
+  const apkUrl = String(data.apkUrl || '').trim();
+  const latestVersion = extractSemver(data.versionName || data.version || '');
+  if (!apkUrl.startsWith('https://') || !latestVersion) return null;
+  const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+  const rawSize = data.apkSizeMb != null ? String(data.apkSizeMb).trim() : '';
+  const apkSizeMb = rawSize ? (/mb$/i.test(rawSize) ? rawSize : `${rawSize} MB`) : null;
+  return {
+    hasUpdate,
+    currentVersion,
+    latestVersion,
+    releaseName: String(data.releaseName || `SonicView v${latestVersion}`),
+    apkUrl,
+    apkSizeMb,
+    releaseUrl: String(data.releaseUrl || 'https://github.com/agnish-dev/SonicView/releases'),
+    sha256: normalizeSha256(data.sha256)
+  };
+}
+
+export async function checkOfficialUpdate(options = {}) {
   const installed = getInstalledAppInfo();
-  const res = await fetch(GITHUB_RELEASES_API, {
+  const force = Boolean(options?.force);
+
+  if (!force) {
+    const cached = readCachedUpdate(installed.versionName);
+    if (cached) return cached;
+  }
+
+  // 1. Scale-safe static CDN manifest first (zero GitHub REST API rate-limit pressure)
+  const manifestUrls = [
+    import.meta.env?.VITE_UPDATE_MANIFEST_URL,
+    !installed.isNative ? '/update.json' : '',
+    RAW_UPDATE_MANIFEST_URL
+  ].filter(Boolean);
+
+  for (const manifestUrl of manifestUrls) {
+    try {
+      const cdnResult = await fetchManifestUpdate(manifestUrl, installed.versionName);
+      if (cdnResult) {
+        writeCachedUpdate(cdnResult);
+        return cdnResult;
+      }
+    } catch {
+      // Fall through to next manifest or GitHub Releases fallback
+    }
+  }
+
+  // 2. Fallback to GitHub Releases API when CDN manifest is unavailable
+  const res = await nativeHttpFetch(GITHUB_RELEASES_API, {
     headers: { Accept: 'application/vnd.github+json' },
     signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) {
     throw new Error(`Update check failed (HTTP ${res.status})`);
   }
-  const releases = await res.json();
-  if (!Array.isArray(releases) || releases.length === 0) {
+  const payload = await res.json();
+  const latest = Array.isArray(payload)
+    ? (payload.find((r) => !r.draft) || payload[0])
+    : payload;
+  if (!latest || typeof latest !== 'object') {
     return { hasUpdate: false, currentVersion: installed.versionName };
   }
 
-  const latest = releases.find((r) => !r.draft) || releases[0];
   const tagVer = extractSemver(latest.tag_name);
   const nameVer = extractSemver(latest.name);
   let latestVersion = tagVer || nameVer || installed.versionName;
@@ -67,22 +160,30 @@ export async function checkOfficialUpdate() {
   );
   const apkUrl = apkAsset?.browser_download_url || '';
   const hasUpdate = Boolean(apkUrl) && compareSemver(latestVersion, installed.versionName) > 0;
-
-  return {
+  const result = {
     hasUpdate,
     currentVersion: installed.versionName,
     latestVersion,
     releaseName: latest.name || `SonicView v${latestVersion}`,
     apkUrl,
     apkSizeMb: apkAsset?.size ? `${(apkAsset.size / (1024 * 1024)).toFixed(2)} MB` : null,
-    releaseUrl: latest.html_url || 'https://github.com/agnish-dev/SonicView/releases'
+    releaseUrl: latest.html_url || 'https://github.com/agnish-dev/SonicView/releases',
+    sha256: normalizeSha256(apkAsset?.digest)
   };
+  writeCachedUpdate(result);
+  return result;
 }
 
-export function startNativeApkUpdate(apkUrl) {
-  if (typeof window !== 'undefined' && window.AndroidAudio?.downloadAndInstallUpdate) {
-    window.AndroidAudio.downloadAndInstallUpdate(apkUrl);
-    return true;
+export function startNativeApkUpdate(apkUrl, sha256 = '') {
+  if (typeof window !== 'undefined' && window.AndroidAudio) {
+    if (typeof window.AndroidAudio.downloadAndInstallUpdateWithHash === 'function') {
+      window.AndroidAudio.downloadAndInstallUpdateWithHash(apkUrl, normalizeSha256(sha256));
+      return true;
+    }
+    if (typeof window.AndroidAudio.downloadAndInstallUpdate === 'function') {
+      window.AndroidAudio.downloadAndInstallUpdate(apkUrl);
+      return true;
+    }
   }
   return false;
 }

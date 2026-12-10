@@ -52,3 +52,47 @@ export function callNativeAsync(methodName, args = [], timeoutMs = 60000) {
     }
   });
 }
+
+export async function nativeHttpFetch(url, options = {}) {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
+
+  if (typeof window === 'undefined' || typeof window.AndroidAudio?.httpRequestAsync !== 'function') {
+    return fetch(url, options);
+  }
+
+  const method = (options.method || 'GET').toUpperCase();
+  const headersObj = options.headers || {};
+  const headersJson = JSON.stringify(headersObj);
+  const body = options.body != null ? String(options.body) : '';
+
+  const callPromise = callNativeAsync('httpRequestAsync', [method, url, headersJson, body], 15000);
+
+  const res = signal
+    ? await new Promise((resolve, reject) => {
+        const onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+        signal.addEventListener('abort', onAbort, { once: true });
+        callPromise.then(
+          (val) => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(val);
+          },
+          (err) => {
+            signal.removeEventListener('abort', onAbort);
+            reject(err);
+          }
+        );
+      })
+    : await callPromise;
+
+  const textBody = typeof res?.body === 'string' ? res.body : '';
+  const status = Number(res?.status) || 0;
+  return {
+    ok: Boolean(res?.ok),
+    status,
+    text: async () => textBody,
+    json: async () => JSON.parse(textBody || 'null')
+  };
+}
