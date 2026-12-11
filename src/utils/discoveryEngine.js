@@ -6,7 +6,8 @@
 
 import { getUserTasteProfile, getRecentHistory, getFavorites, getArtistStats, getTrackFeedback } from './db.js';
 import { GENRE_SOUNDBANKS } from './personalization.js';
-import { fetchRadioRecommendationsClient } from './ytClient.js';
+import { fetchRadioRecommendationsClient, searchYouTubeMusic } from './ytClient.js';
+import { inferTrackAudioProfile, inferLanguageFromTrack } from './dnaAnalyzer.js';
 
 // ----------------------------------------------------
 // 1. GLOBAL SOUND RADARS (City Sonic Landscapes)
@@ -165,94 +166,74 @@ export function detectTrackCulture(track) {
   if (!track) return 'global';
   const raw = `${track.title || ''} ${track.artist || ''} ${track.genre || ''}`;
   const str = raw.toLowerCase();
+  const lang = inferLanguageFromTrack(track);
 
-  // 1. South Indian (Tamil, Telugu, Malayalam, Kannada)
-  if (/[\u0B80-\u0BFF\u0C00-\u0C7F\u0D00-\u0D7F\u0C80-\u0CFF]/.test(raw) ||
-      /anirudh|a\.r\.\s*rahman|sid sriram|ilaiyaraaja|yuvan|harris jayaraj|dsp|devi sri|thaman|santhosh narayanan|s\.p\.\s*b|chithra|yesudas|gv prakash|vijay|dhanush|tamil|telugu|malayalam|kannada/i.test(str)) {
-    return 'south_indian';
-  }
+  if (lang === 'Tamil' || lang === 'South Indian') return 'south_indian';
+  if (lang === 'K-Pop') return 'korean';
+  if (lang === 'Japanese') return 'japanese';
+  if (lang === 'Hindi' || lang === 'Punjabi' || lang === 'Bengali') return 'desi';
+  if (lang === 'Spanish') return 'latin';
+  if (lang === 'Arabic') return 'arabic';
 
-  // 2. Korean (Hangul & K-Pop / K-R&B)
-  if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(raw) ||
-      /k-pop|k-r&b|bts|blackpink|newjeans|stray kids|twice|seventeen|aespa|illit|le sserafim|iu|jungkook|jimin|v|baekhyun|taeyeon|exo|nct|red velvet|enhypen/i.test(str)) {
-    return 'korean';
-  }
-
-  // 3. Japanese (Kana, Kanji, J-Pop & Anime)
-  if (/[\u3040-\u309F\u30A0-\u30FF]/.test(raw) ||
-      /yoasobi|ado|kenshi yonezu|lisa|fujii kaze|king gnu|aimer|radwimps|vaundy|official hige|eve|milet|j-pop|anime|city pop|plastic love|mariya takeuchi/i.test(str)) {
-    return 'japanese';
-  }
-
-  // 4. North Indian / Bollywood / Punjabi / Hindi / Bengali / Sufi
-  if (/[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F]/.test(raw) ||
-      /atif aslam|arijit|pritam|shreya|kumar sanu|udit narayan|sonu nigam|alka|lata|kishore|mohit chauhan|rahat|kk|javed ali|jubin|armaan|badshah|honey singh|darshan|anuv jain|prateek kuhad|the local train|jasleen royal|diljit|ap dhillon|karan aujla|sidhu|shubh|tere liye|tum hi ho|kesariya|raataan|chaleya|jeene laga|pehli nazar|tu jaane na|channa mereya|shayad|kabira|kal ho naa ho|bollywood|hindi|punjabi|desi|b praak|harman|sufi|ghazal/i.test(str)) {
-    return 'desi';
-  }
-
-  // 5. Spanish / Latin / Reggaeton
-  if (/bad bunny|peso pluma|karol g|rosal[ií]a|daddy yankee|rauw alejandro|feid|j balvin|shakira|maluma|anuel|ozuna|bizarrap|reggaeton|bachata|latin|cumbia/i.test(str)) {
-    return 'latin';
-  }
-
-  // 6. Arabic / Middle Eastern
-  if (/[\u0600-\u06FF\u0750-\u077F]/.test(raw) ||
-      /amr diab|nancy ajram|elissa|sherine|tamer hosny|hamaki|saad lamjarred|cairokee|arabic/i.test(str)) {
-    return 'arabic';
-  }
-
-  // 7. Lo-Fi / Chill / Study
   if (/lofi|lo-fi|chillhop|ambient|potsu|shiloh|kudasai|jinsang|tomppabeats|study beats|saib|kupla/i.test(str)) {
     return 'lofi';
   }
-
-  // 8. Hip-Hop / Trap / Rap
-  if (/hip-hop|rap|trap|drake|travis|21 savage|j. cole|kendrick|metro boomin|future|carti|eminem|post malone/i.test(str)) {
+  if (/hip-hop|rap|trap|drake|travis|21 savage|j\. cole|kendrick|metro boomin|future|carti|eminem|post malone/i.test(str)) {
     return 'hiphop';
   }
-
-  // 9. Synthwave / Retro / 80s
   if (/synthwave|retrowave|kavinsky|the midnight|fm-84|carpenter brut|nightcall|gunship|home resonance/i.test(str)) {
     return 'synthwave';
   }
-
-  // 10. Rock / Alternative
-  if (/rock|arctic monkeys|coldplay|linkin park|the neighbourhood|imagine dragons/i.test(str)) {
+  if (/rock|arctic monkeys|coldplay|linkin park|the neighbourhood|imagine dragons|keane|oasis|radiohead|nirvana/i.test(str)) {
     return 'rock';
   }
-
-  // 11. Neo-Soul / R&B
   if (/r&b|soul|frank ocean|daniel caesar|sza|steve lacy|giveon|leon bridges/i.test(str)) {
     return 'neo_soul';
   }
-
   return 'pop';
+}
+
+function getCultureSphere(culture) {
+  if (culture === 'desi' || culture === 'south_indian' || culture === 'korean' || culture === 'japanese' || culture === 'latin' || culture === 'arabic') {
+    return culture;
+  }
+  return 'western';
 }
 
 // ----------------------------------------------------
 // 4. STRICT NOVELTY FILTER & ACOUSTIC DISTANCE MATH
 // ----------------------------------------------------
 
+function toUnitFeature(val, fallback = 0.55) {
+  if (typeof val !== 'number' || Number.isNaN(val)) return fallback;
+  return val > 1 ? Math.min(1, val / 100) : Math.max(0, Math.min(1, val));
+}
+
 /**
  * Calculates acoustic distance between two track vectors.
+ * Accepts both explicit 0..100 metadata and inferred 0..1 audio profiles.
  * Returns similarity 0.0 (opposite) to 1.0 (identical).
  */
 export function calculateAcousticSimilarity(trackA, trackB) {
-  const eA = (trackA.energy || 50) / 100;
-  const eB = (trackB.energy || 50) / 100;
+  const hasExplicitA = typeof trackA?.energy === 'number' && typeof trackA?.valence === 'number';
+  const hasExplicitB = typeof trackB?.energy === 'number' && typeof trackB?.valence === 'number';
+  const vecA = hasExplicitA ? trackA : { ...inferTrackAudioProfile(trackA), ...trackA };
+  const vecB = hasExplicitB ? trackB : { ...inferTrackAudioProfile(trackB), ...trackB };
 
-  const vA = (trackA.valence || 50) / 100;
-  const vB = (trackB.valence || 50) / 100;
+  const eA = toUnitFeature(vecA.energy, 0.55);
+  const eB = toUnitFeature(vecB.energy, 0.55);
 
-  const bpmA = trackA.bpm || 110;
-  const bpmB = trackB.bpm || 110;
-  const bpmDiff = Math.abs(bpmA - bpmB) / 120; // normalized tempo difference
+  const vA = toUnitFeature(vecA.valence, 0.55);
+  const vB = toUnitFeature(vecB.valence, 0.55);
 
-  // Weighted Euclidean acoustic distance
+  const bpmA = vecA.bpm || vecA.tempo || 110;
+  const bpmB = vecB.bpm || vecB.tempo || 110;
+  const bpmDiff = Math.abs(bpmA - bpmB) / 110;
+
   const dist = Math.sqrt(
-    0.40 * Math.pow(eA - eB, 2) +
+    0.42 * Math.pow(eA - eB, 2) +
     0.40 * Math.pow(vA - vB, 2) +
-    0.20 * Math.pow(Math.min(1, bpmDiff), 2)
+    0.18 * Math.pow(Math.min(1, bpmDiff), 2)
   );
 
   return Math.max(0, 1 - dist);
@@ -502,17 +483,84 @@ export function getNextContinuousDiscoveryTrack(currentTrack, activeQueue = []) 
 }
 
 /**
- * SONICVIEW / SONICVIEW UNIFIED RECOMMENDATION ENGINE
- * 
- * Unifies the full SonicView algorithmic pipeline for SonicView:
- * 1. Live Musical Collaborative Filtering (InnerTube Radio RDAMVM)
- * 2. Title & Cover Deduplication (Stops repetitive covers/versions)
- * 3. Implicit Taste Profile & Skip Penalty Filtering (Dislikes & repeat-skips discarded)
- * 4. Cultural & Linguistic Coherence (Preserves regional integrity)
- * 5. Artist Affinity Scoring (70% Exploit / 30% Explore)
- * 6. Harmonic & Acoustic Continuity Walk (Smooth tempo/energy flow)
- * 7. Zero-Failure Fallback to Acoustic Discovery & Soundbanks
+ * SONICVIEW UNIFIED RECOMMENDATION ENGINE
+ *
+ * 100% On-Device Multi-Signal Ranking (Zero Server Overhead):
+ * 1. Dual Collaborative Graph (YouTube Music RDAMVM Radio + "Related / You might also like")
+ * 2. Junk Variant & Duplicate Filtering (Mashups, Slowed+Reverb, 8D, Covers, Same-Song Clones)
+ * 3. Cultural, Linguistic & Era Proximity Coherence
+ * 4. Implicit Dwell/Completion Session Momentum & Skip Penalty Filtering
+ * 5. Diversity-Aware Greedy Sequencing (No Back-to-Back Artist Stacking + Smooth Flow)
+ * 6. Zero-Failure Multi-Hop Fallback to InnerTube Search & Soundbanks
  */
+const JUNK_VARIANT_TERMS = [
+  'mashup', 'mixtape', 'megamix', 'non stop', 'nonstop', 'slowed', 'reverb',
+  '8d audio', '8d song', 'sped up', 'speed up', 'nightcore', 'karaoke',
+  'without music', 'only vocal', 'whatsapp status', 'full screen status',
+  'chipmunk', 'ringtone', 'reaction', 'parody', 'remake', 'jhankar'
+];
+
+const CONDITIONAL_VARIANT_REGEX = /\b(cover|remix|lofi|lo-fi|unplugged|live|instrumental|reprise)\b/i;
+
+function extractPrimaryArtist(artistStr) {
+  if (!artistStr) return '';
+  return artistStr.split(/[,&/|×]|feat\.|ft\./i)[0].trim().toLowerCase();
+}
+
+function isJunkTrackVariant(cand, seedTrack) {
+  const titleLower = `${cand?.title || ''}`.toLowerCase();
+  const seedText = `${seedTrack?.title || ''} ${seedTrack?.artist || ''}`.toLowerCase();
+
+  for (const term of JUNK_VARIANT_TERMS) {
+    if (titleLower.includes(term) && !seedText.includes(term)) {
+      return true;
+    }
+  }
+  const condMatch = titleLower.match(CONDITIONAL_VARIANT_REGEX);
+  if (condMatch) {
+    const token = condMatch[1].toLowerCase();
+    // Keep official collabs like "UNPLG'd" unless literally tagged cover/lofi/remix/reprise/instrumental
+    if (!seedText.includes(token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildSessionMomentum(seedTrack, history, feedback) {
+  const seedProfile = inferTrackAudioProfile(seedTrack);
+  const completedRecent = [];
+  const skippedArtists = new Map();
+
+  for (const h of (history || []).slice(0, 12)) {
+    if (!h || !h.id || h.id === seedTrack.id) continue;
+    const fb = feedback[h.id];
+    const pArtist = extractPrimaryArtist(h.artist);
+    if (fb && fb.skips > fb.completions && fb.skips >= 1) {
+      if (pArtist) skippedArtists.set(pArtist, (skippedArtists.get(pArtist) || 0) + fb.skips);
+      continue;
+    }
+    if (!fb || fb.completions > 0 || (h.playCount || 0) >= 1) {
+      completedRecent.push(inferTrackAudioProfile(h));
+      if (completedRecent.length >= 4) break;
+    }
+  }
+
+  let centroid = { ...seedProfile };
+  if (completedRecent.length > 0) {
+    const avgE = completedRecent.reduce((s, p) => s + p.energy, 0) / completedRecent.length;
+    const avgV = completedRecent.reduce((s, p) => s + p.valence, 0) / completedRecent.length;
+    const avgBpm = completedRecent.reduce((s, p) => s + p.bpm, 0) / completedRecent.length;
+    centroid = {
+      ...seedProfile,
+      energy: seedProfile.energy * 0.68 + avgE * 0.32,
+      valence: seedProfile.valence * 0.68 + avgV * 0.32,
+      bpm: Math.round(seedProfile.bpm * 0.68 + avgBpm * 0.32)
+    };
+  }
+  return { seedProfile, centroid, skippedArtists };
+}
+
 export async function getSonicViewRecommendations({
   seedTrack,
   activeQueue = [],
@@ -523,12 +571,13 @@ export async function getSonicViewRecommendations({
   const feedback = getTrackFeedback() || {};
   const artistStats = getArtistStats() || {};
   const favorites = getFavorites() || [];
+  const history = getRecentHistory() || [];
+  const favoriteIds = new Set(favorites.map(f => f?.id).filter(Boolean));
+  const { seedProfile, centroid, skippedArtists } = buildSessionMomentum(seedTrack, history, feedback);
 
-  // Helper to normalize track titles for diversity filtering
   const normalizeTitle = (str) => {
     if (!str) return '';
-    // Strip trailing artist names, separators, parenthesized info, and extraneous tags
-    let clean = str.split(/ - | \| |: /)[0];
+    const clean = str.split(/ - | \| |: /)[0];
     return clean.toLowerCase()
       .replace(/[\(\[\{].*?[\)\]\}]/g, '')
       .replace(/feat\..*|ft\..*/g, '')
@@ -536,7 +585,6 @@ export async function getSonicViewRecommendations({
       .replace(/[^a-z0-9]/g, '');
   };
 
-  // Helper to test if two normalized titles are essentially the same song (e.g. "orepiya" vs "orepriya")
   const isDuplicateTitle = (t1, t2) => {
     if (!t1 || !t2) return false;
     if (t1 === t2) return true;
@@ -556,10 +604,14 @@ export async function getSonicViewRecommendations({
   };
 
   const seedTitleNorm = normalizeTitle(seedTrack.title);
-  const seenTitles = new Set([seedTitleNorm]);
+  const seedPrimaryArtist = extractPrimaryArtist(seedTrack.artist);
+  const seedCulture = detectTrackCulture(seedTrack);
+  const seedSphere = getCultureSphere(seedCulture);
+  const seedYearNum = parseInt(seedProfile.releaseYear, 10) || 0;
+
+  const seenTitles = new Set(seedTitleNorm ? [seedTitleNorm] : []);
   const seenIds = new Set([seedTrack.id]);
 
-  // Exclude tracks already present in activeQueue
   if (Array.isArray(activeQueue)) {
     activeQueue.forEach(t => {
       if (t?.id) seenIds.add(t.id);
@@ -570,7 +622,7 @@ export async function getSonicViewRecommendations({
     });
   }
 
-  // 1. Fetch Primary Candidates from Live Collaborative Radio Graph
+  // 1. Fetch Dual Collaborative & Related Candidates (RDAMVM + MPTRt_ Related shelf)
   let candidates = [];
   try {
     const liveRadio = await fetchRadioRecommendationsClient(seedTrack.id, seedTrack.title, seedTrack.artist);
@@ -581,43 +633,50 @@ export async function getSonicViewRecommendations({
     console.warn('SonicView Radio fetch warning:', e);
   }
 
-  // 2. Fallback / Augment if live radio is sparse
-  if (candidates.length < 8) {
+  // 2. Clean 2-Hop Artist/Genre Augmentation if live graph is sparse
+  if (candidates.length < 14 && seedPrimaryArtist) {
+    try {
+      const searchExpansion = await searchYouTubeMusic(`${seedPrimaryArtist} ${seedProfile.language !== 'English' ? seedProfile.language : ''} songs`.trim());
+      if (Array.isArray(searchExpansion) && searchExpansion.length > 0) {
+        candidates = [...candidates, ...searchExpansion.map((s, idx) => ({ ...s, _searchRank: idx }))];
+      }
+    } catch {}
+  }
+  if (candidates.length < 10) {
     try {
       const stationQueue = await getDiscoveryStationQueue(seedTrack);
       if (Array.isArray(stationQueue) && stationQueue.length > 0) {
         candidates = [...candidates, ...stationQueue];
       }
-    } catch (e) {}
+    } catch {}
   }
 
-  // Detect seed track culture for cross-language leak prevention
-  const seedCulture = detectTrackCulture(seedTrack);
-
-  // 3. Stage 1 & 2: Deduplication, Skip/Dislike Filtering, & Culture Validation
+  // 3. Stage 1 & 2: Novelty, Junk Variant, Skip/Dislike, Duplicate & Culture Filtering
   const validCandidates = [];
   for (const track of candidates) {
-    if (!track || !track.id) continue;
-    if (seenIds.has(track.id)) continue;
+    if (!track || !track.id || seenIds.has(track.id)) continue;
 
-    // Dislike & Repeat-Skip Filter
     const fb = feedback[track.id];
     if (fb && (fb.disliked || (fb.skips >= 2 && fb.completions === 0))) {
       continue;
     }
+    if (isJunkTrackVariant(track, seedTrack)) {
+      continue;
+    }
 
-    // Normalized Title Deduplication (Filter covers/remixes of same song)
     const norm = normalizeTitle(track.title);
     if (norm.length >= 4 && Array.from(seenTitles).some(st => isDuplicateTitle(norm, st))) {
       continue;
     }
 
-    // Cultural / Language Coherence Check
-    // If seed track is regional (desi, south_indian, korean, japanese, latin, arabic, etc.),
-    // filter out mismatched tracks unless candidate is marked as belonging to same culture
-    if (seedCulture !== 'global' && seedCulture !== 'pop') {
-      const candCulture = detectTrackCulture(track);
-      if (candCulture !== seedCulture && candCulture !== 'global' && candCulture !== 'pop') {
+    const candCulture = detectTrackCulture(track);
+    const candSphere = getCultureSphere(candCulture);
+    if (seedSphere !== candSphere && seedSphere !== 'western' && candSphere !== 'western') {
+      continue;
+    }
+    if (seedSphere === 'desi' && candSphere === 'western') {
+      // Allow Western tracks ONLY if the track is explicitly favorited/high-affinity or curated inside both graphs
+      if (!track._inBothGraphs && !favoriteIds.has(track.id)) {
         continue;
       }
     }
@@ -627,37 +686,129 @@ export async function getSonicViewRecommendations({
     validCandidates.push(track);
   }
 
-  // 4. Stage 3: Artist Affinity Scoring (Exploit vs Explore)
-  // Give a boost to artists the user frequently listens to or completes
-  const scoredCandidates = validCandidates.map(track => {
-    let score = 50; // base score
+  // 4. Stage 3: Multi-Signal Utility Scoring (Graph + Acoustic DNA + Era + Culture + Personal Taste)
+  const scoredCandidates = validCandidates.map((track) => {
+    const candProfile = inferTrackAudioProfile(track);
+    const candCulture = detectTrackCulture(track);
+    const candSphere = getCultureSphere(candCulture);
+    const candPrimaryArtist = extractPrimaryArtist(track.artist);
+    let score = 20;
 
-    if (track.artist) {
-      const primaryArtist = track.artist.split(/[,&/]/)[0].trim();
-      const aStat = artistStats[primaryArtist];
-      if (aStat) {
-        const affinity = typeof aStat.affinity === 'number' ? aStat.affinity : (aStat.count || 0);
-        score += Math.min(35, affinity * 4);
+    // A. Preserve Collaborative Filtering Rank Decay (never flatten #1 vs #40!)
+    if (typeof track._rdRank === 'number') {
+      score += Math.max(0, 30 - track._rdRank * 0.72);
+    }
+    if (typeof track._relRank === 'number') {
+      score += Math.max(0, 28 - track._relRank * 1.15);
+    }
+    if (track._inBothGraphs) {
+      score += 14;
+    } else if (typeof track._searchRank === 'number') {
+      score += Math.max(0, 12 - track._searchRank * 0.6);
+    }
+
+    // B. Acoustic DNA + Session Momentum Similarity
+    const acousticSim = calculateAcousticSimilarity(candProfile, centroid);
+    score += acousticSim * 18;
+    if (Math.abs(candProfile.bpm - seedProfile.bpm) <= 18) {
+      score += 4;
+    }
+
+    // C. Cultural & Language Coherence
+    if (candCulture === seedCulture) {
+      score += 12;
+    } else if (candSphere === seedSphere) {
+      score += 5;
+    } else {
+      score -= 12;
+    }
+
+    // D. Release Era Proximity (when real year metadata is present)
+    const candExplicitYear = parseInt(String(track.year || '').match(/\b(19\d{2}|20\d{2})\b/)?.[1] || '0', 10);
+    if (seedYearNum >= 1960 && candExplicitYear >= 1960) {
+      const yearGap = Math.abs(seedYearNum - candExplicitYear);
+      if (yearGap <= 5) score += 8;
+      else if (yearGap <= 12) score += 3;
+      else if (yearGap >= 20) score -= 6;
+    }
+
+    // E. Personalized Artist Affinity (bounded so one artist doesn't flood) & Skip Penalty
+    if (candPrimaryArtist) {
+      const matchedStatKey = Object.keys(artistStats).find(
+        k => extractPrimaryArtist(k) === candPrimaryArtist
+      );
+      if (matchedStatKey) {
+        const aStat = artistStats[matchedStatKey];
+        const affinity = typeof aStat?.affinity === 'number' ? aStat.affinity : (aStat?.count || 0);
+        score += Math.min(14, Math.max(0, affinity * 2.2));
+      }
+      const skipCount = skippedArtists.get(candPrimaryArtist) || 0;
+      if (skipCount > 0) {
+        score -= Math.min(18, skipCount * 7);
       }
     }
 
-    // Reward completed tracks from history or favorites
-    const isFav = favorites.some(f => f.id === track.id);
-    if (isFav) score += 15;
+    if (favoriteIds.has(track.id)) {
+      score += 6;
+    }
 
-    // Add slight variation so every session feels dynamic
-    score += (Math.random() - 0.5) * 6;
+    // Mild bounded tie-break jitter for fresh rotation without corrupting rank hierarchy
+    score += (Math.random() - 0.5) * 2.4;
 
-    return { track, score };
+    return { track, score, candProfile, candPrimaryArtist };
   });
 
-  // Sort by affinity & relevance
   scoredCandidates.sort((a, b) => b.score - a.score);
 
-  const prioritizedTracks = scoredCandidates.map(s => s.track);
+  // 5. Diversity-Aware Greedy Sequencing (Prevents back-to-back identical artist stacking + smooth flow)
+  const pool = [...scoredCandidates];
+  const prioritizedTracks = [];
+  const artistSelectedCount = new Map();
+  let lastArtist = seedPrimaryArtist;
+  let lastProfile = seedProfile;
 
-  // 5. If we still need more tracks to hit limit, pull from continuous discovery
-  if (prioritizedTracks.length < limit) {
+  while (pool.length > 0 && prioritizedTracks.length < limit) {
+    let bestIdx = 0;
+    let bestAdjustedScore = -Infinity;
+
+    // Inspect top window to keep runtime instant (<1ms)
+    const scanLen = Math.min(pool.length, 30);
+    for (let i = 0; i < scanLen; i++) {
+      const cand = pool[i];
+      let adj = cand.score;
+
+      if (cand.candPrimaryArtist) {
+        if (cand.candPrimaryArtist === lastArtist) {
+          adj -= 24; // Avoid immediate consecutive song from same artist
+        }
+        const priorCount = artistSelectedCount.get(cand.candPrimaryArtist) || 0;
+        if (priorCount > 0) {
+          adj -= priorCount * 14; // Prevent 4-5 songs by one artist dominating top 10
+        }
+      }
+
+      // Gentle harmonic flow continuity with previous picked track
+      adj += calculateAcousticSimilarity(lastProfile, cand.candProfile) * 4;
+
+      if (adj > bestAdjustedScore) {
+        bestAdjustedScore = adj;
+        bestIdx = i;
+      }
+    }
+
+    const chosen = pool.splice(bestIdx, 1)[0];
+    prioritizedTracks.push(chosen.track);
+    if (chosen.candPrimaryArtist) {
+      lastArtist = chosen.candPrimaryArtist;
+      artistSelectedCount.set(chosen.candPrimaryArtist, (artistSelectedCount.get(chosen.candPrimaryArtist) || 0) + 1);
+    } else {
+      lastArtist = '';
+    }
+    lastProfile = chosen.candProfile;
+  }
+
+  // 6. Final safety net to guarantee queue never underflows
+  if (prioritizedTracks.length < Math.min(5, limit)) {
     const fallbackPick = getNextContinuousDiscoveryTrack(seedTrack, prioritizedTracks);
     if (fallbackPick && !seenIds.has(fallbackPick.id)) {
       prioritizedTracks.push(fallbackPick);

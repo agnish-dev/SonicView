@@ -142,10 +142,12 @@ const FAMOUS_ARTISTS = [
   'shankar ehsaan loy', 'mithoon', 'anuv jain', 'prateek kuhad', 'karan aujla', 'shubh'
 ];
 
-// Bounded 15-minute in-memory search & suggest cache (instant backspacing & zero repeat work)
+// Bounded 15-minute in-memory search, suggest & radio recommendation caches
 const _searchCache = new Map();
 const _suggestCache = new Map();
 const _releaseYearCache = new Map();
+const _radioCache = new Map();
+const _radioInflight = new Map();
 
 export function cleanTokens(text) {
   if (!text) return [];
@@ -563,83 +565,273 @@ export async function fetchRegionalTopSongsClient(language = 'Hindi') {
   return [];
 }
 
+function extractBylineArtistAndMeta(runs) {
+  if (!Array.isArray(runs) || runs.length === 0) {
+    return { artist: 'Unknown Artist', year: '', views: '', rawSubtitle: '' };
+  }
+  const rawSubtitle = runs.map(r => r?.text || '').join('');
+  const artistRuns = runs.filter(r =>
+    r?.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC') ||
+    r?.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('FEmusic_library_privately_owned_artist')
+  );
+  let artist = '';
+  if (artistRuns.length > 0) {
+    artist = artistRuns.map(r => r.text.trim()).filter(Boolean).join(', ');
+  } else {
+    const firstParts = [];
+    for (const r of runs) {
+      const txt = (r?.text || '').trim();
+      if (!txt || txt === '•' || txt === '|') continue;
+      if (/^[\d.]+\s*[KMB]?\s*(views?|likes?|plays?)$/i.test(txt)) break;
+      if (/^(19\d{2}|20\d{2})$/.test(txt)) break;
+      if (/^\d+:\d+$/.test(txt)) break;
+      if (r?.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('MPRE')) break;
+      firstParts.push(txt);
+      if (firstParts.length >= 2) break;
+    }
+    artist = firstParts[0] || runs[0]?.text?.trim() || 'Unknown Artist';
+  }
+  const yearRun = runs.find(r => /^(19\d{2}|20\d{2})$/.test((r?.text || '').trim()));
+  const yearMatch = yearRun ? yearRun.text.trim() : (rawSubtitle.match(/\b(19\d{2}|20\d{2})\b/)?.[1] || '');
+  const viewMatch = rawSubtitle.match(/([\d.]+)\s*([kmb])\s*(views?|plays?)/i);
+  const views = viewMatch ? `${viewMatch[1]}${viewMatch[2].toUpperCase()}` : '';
+  return { artist, year: yearMatch, views, rawSubtitle };
+}
+
+function parseRelatedBrowseTracks(browseData, seedVideoId) {
+  const secs = browseData?.contents?.sectionListRenderer?.contents || [];
+  const related = [];
+  const seen = new Set();
+
+  for (const sec of secs) {
+    const car = sec?.musicCarouselShelfRenderer;
+    if (!car) continue;
+    const headerTitle = (car.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs || [])
+      .map(r => r.text || '').join('').trim().toLowerCase();
+
+    // Only keep curated collaborative similarity shelves ("You might also like"); skip fan covers ("Other performances")
+    const isRecommendedShelf = headerTitle.includes('you might also like') || headerTitle.includes('similar');
+    if (!isRecommendedShelf) continue;
+
+    for (const itemNode of (car.contents || [])) {
+      const item = itemNode?.musicResponsiveListItemRenderer;
+      if (item) {
+        const titleText = (item.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [])
+          .map(x => x.text || '').join('').trim();
+        const subRuns = item.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+        const vid = item.playlistItemData?.videoId ||
+          item.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
+        if (!vid || vid === seedVideoId || seen.has(vid)) continue;
+        seen.add(vid);
+
+        const meta = extractBylineArtistAndMeta(subRuns);
+        const thumbs = item.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || item.thumbnail?.thumbnails || [];
+        let art = thumbs.length ? thumbs[thumbs.length - 1].url : '';
+        if (art && art.startsWith('//')) art = 'https:' + art;
+        if (!art) art = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+        const durRun = subRuns[subRuns.length - 1];
+        const duration = (durRun && /^\d+:\d+$/.test(durRun.text?.trim())) ? durRun.text.trim() : '3:30';
+
+        related.push({
+          id: vid,
+          title: titleText || 'Unknown Title',
+          artist: meta.artist,
+          art,
+          duration: duration === '0:00' ? '3:30' : duration,
+          year: meta.year,
+          views: meta.views,
+          rawSubtitle: meta.rawSubtitle,
+          genre: 'Recommended',
+          _relRank: related.length,
+          _fromRelated: true
+        });
+        continue;
+      }
+
+      const twoRow = itemNode?.musicTwoRowItemRenderer;
+      if (twoRow) {
+        const vid = twoRow.navigationEndpoint?.watchEndpoint?.videoId;
+        if (!vid || vid === seedVideoId || seen.has(vid)) continue;
+        seen.add(vid);
+        const titleText = (twoRow.title?.runs || []).map(r => r.text || '').join('').trim();
+        const subRuns = twoRow.subtitle?.runs || [];
+        const meta = extractBylineArtistAndMeta(subRuns);
+        const thumbs = twoRow.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+        let art = thumbs.length ? thumbs[thumbs.length - 1].url : '';
+        if (art && art.startsWith('//')) art = 'https:' + art;
+        if (!art) art = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+
+        related.push({
+          id: vid,
+          title: titleText || 'Unknown Title',
+          artist: meta.artist,
+          art,
+          duration: '3:30',
+          year: meta.year,
+          views: meta.views,
+          rawSubtitle: meta.rawSubtitle,
+          genre: 'Recommended',
+          _relRank: related.length,
+          _fromRelated: true
+        });
+      }
+    }
+  }
+  return related;
+}
+
 /**
- * Fetch 50 Up-Next / Radio Recommendations directly from YouTube Music (Infinite Mix)
+ * Fetch 50+ Up-Next / Radio & Related Graph Recommendations directly from YouTube Music
  */
 export async function fetchRadioRecommendationsClient(videoId, title = '', artist = '') {
   if (!videoId) return [];
 
-  try {
-    const url = `${INNERTUBE_API_BASE}/next?prettyPrint=false`;
-    const res = await nativeHttpFetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-      },
-      body: JSON.stringify({
-        context: BROWSER_CONTEXT,
-        videoId: videoId,
-        playlistId: 'RDAMVM' + videoId
-      })
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      const mq = data.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.musicQueueRenderer;
-      const panel = mq?.content?.playlistPanelRenderer;
-      const items = panel?.contents || [];
-
-      const songs = [];
-      const seen = new Set();
-
-      for (const it of items) {
-        const r = it.playlistPanelVideoRenderer;
-        if (!r || !r.videoId || r.videoId === videoId) continue;
-
-        const titleText = r.title?.runs?.[0]?.text || 'Unknown Title';
-        const artistText = r.longBylineText?.runs?.[0]?.text || r.shortBylineText?.runs?.[0]?.text || 'Unknown Artist';
-        const thumbs = r.thumbnail?.thumbnails || [];
-        let art = thumbs.length ? thumbs[thumbs.length - 1].url : '';
-        if (art && art.startsWith('//')) art = 'https:' + art;
-        if (!art && r.videoId) art = `https://i.ytimg.com/vi/${r.videoId}/hqdefault.jpg`;
-        const durRaw = r.lengthText?.runs?.[0]?.text || r.lengthText?.simpleText || '';
-        const duration = (durRaw && durRaw !== '0:00') ? durRaw : '3:30';
-
-        if (!seen.has(r.videoId)) {
-          seen.add(r.videoId);
-          songs.push({
-            id: r.videoId,
-            title: titleText,
-            artist: artistText,
-            art,
-            duration,
-            genre: 'Recommended'
-          });
-        }
-      }
-      if (songs.length > 0) return songs;
-    }
-  } catch (err) {
-    // Browser CORS or network error, fallback to backend proxy
+  const cached = _radioCache.get(videoId);
+  if (cached && (Date.now() - cached.ts < 15 * 60 * 1000)) {
+    return cached.data;
+  }
+  if (_radioInflight.has(videoId)) {
+    return _radioInflight.get(videoId);
   }
 
-  // Fast Backend proxy fallback
-  try {
-    const queryParams = new URLSearchParams({
-      seed: videoId,
-      title: title || '',
-      artist: artist || ''
-    });
-    const res = await fetch(`/api/recommend?${queryParams.toString()}`, {
-      headers: { "ngrok-skip-browser-warning": "69420" }
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data) && data.length > 0) return data;
+  const runPromise = (async () => {
+    try {
+      const url = `${INNERTUBE_API_BASE}/next?prettyPrint=false`;
+      const res = await nativeHttpFetch(url, {
+        method: 'POST',
+        signal: AbortSignal.timeout(5500),
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        },
+        body: JSON.stringify({
+          context: BROWSER_CONTEXT,
+          videoId: videoId,
+          playlistId: 'RDAMVM' + videoId
+        })
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const tabs = data.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs || [];
+        const mq = tabs?.[0]?.tabRenderer?.content?.musicQueueRenderer;
+        const panel = mq?.content?.playlistPanelRenderer;
+        const items = panel?.contents || [];
+
+        const relatedTab = tabs.find(t =>
+          t?.tabRenderer?.title === 'Related' ||
+          t?.tabRenderer?.endpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType === 'MUSIC_PAGE_TYPE_TRACK_RELATED'
+        );
+        const relatedBrowseId = relatedTab?.tabRenderer?.endpoint?.browseEndpoint?.browseId || '';
+
+        const byId = new Map();
+        const songs = [];
+
+        for (const it of items) {
+          const r = it.playlistPanelVideoRenderer;
+          if (!r || !r.videoId || r.videoId === videoId) continue;
+
+          const titleText = (r.title?.runs || []).map(x => x.text || '').join('').trim() || 'Unknown Title';
+          const bylineRuns = r.longBylineText?.runs || r.shortBylineText?.runs || [];
+          const meta = extractBylineArtistAndMeta(bylineRuns);
+          const thumbs = r.thumbnail?.thumbnails || [];
+          let art = thumbs.length ? thumbs[thumbs.length - 1].url : '';
+          if (art && art.startsWith('//')) art = 'https:' + art;
+          if (!art && r.videoId) art = `https://i.ytimg.com/vi/${r.videoId}/hqdefault.jpg`;
+          const durRaw = r.lengthText?.runs?.[0]?.text || r.lengthText?.simpleText || '';
+          const duration = (durRaw && durRaw !== '0:00') ? durRaw : '3:30';
+
+          if (!byId.has(r.videoId)) {
+            const entry = {
+              id: r.videoId,
+              title: titleText,
+              artist: meta.artist,
+              art,
+              duration,
+              year: meta.year,
+              views: meta.views,
+              rawSubtitle: meta.rawSubtitle,
+              genre: 'Recommended',
+              _rdRank: songs.length
+            };
+            byId.set(r.videoId, entry);
+            songs.push(entry);
+          }
+        }
+
+        // Merge curated "You might also like" tracks from the track's Related tab (MPTRt_...)
+        if (relatedBrowseId) {
+          try {
+            const relRes = await nativeHttpFetch(`${INNERTUBE_API_BASE}/browse?prettyPrint=false`, {
+              method: 'POST',
+              signal: AbortSignal.timeout(4000),
+              headers: {
+                'Content-Type': 'application/json',
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+              },
+              body: JSON.stringify({
+                context: BROWSER_CONTEXT,
+                browseId: relatedBrowseId
+              })
+            });
+            if (relRes.ok) {
+              const relData = await relRes.json();
+              const relatedSongs = parseRelatedBrowseTracks(relData, videoId);
+              for (const rs of relatedSongs) {
+                const existing = byId.get(rs.id);
+                if (existing) {
+                  existing._relRank = rs._relRank;
+                  existing._fromRelated = true;
+                  existing._inBothGraphs = true;
+                  if (!existing.year && rs.year) existing.year = rs.year;
+                  if (rs.artist && rs.artist !== 'Unknown Artist' && existing.artist === 'Unknown Artist') {
+                    existing.artist = rs.artist;
+                  }
+                } else {
+                  byId.set(rs.id, rs);
+                  songs.push(rs);
+                }
+              }
+            }
+          } catch {}
+        }
+
+        if (songs.length > 0) {
+          if (_radioCache.size >= 120) _radioCache.clear();
+          _radioCache.set(videoId, { ts: Date.now(), data: songs });
+          return songs;
+        }
+      }
+    } catch (err) {
+      // Fallback below for desktop web CORS if running locally with backend
     }
-  } catch {}
-  return [];
+
+    const isNative = typeof window !== 'undefined' && Boolean(window.AndroidAudio || window.Capacitor?.isNativePlatform?.());
+    if (!isNative) {
+      try {
+        const queryParams = new URLSearchParams({
+          seed: videoId,
+          title: title || '',
+          artist: artist || ''
+        });
+        const res = await fetch(`/api/recommend?${queryParams.toString()}`, {
+          headers: { "ngrok-skip-browser-warning": "69420" }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data) && data.length > 0) return data;
+        }
+      } catch {}
+    }
+    return [];
+  })();
+
+  _radioInflight.set(videoId, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    _radioInflight.delete(videoId);
+  }
 }
 
 /**

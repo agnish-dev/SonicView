@@ -499,11 +499,15 @@ async function enrichFeedInBackground(currentFeed, userRegion) {
       if (liveRecs && liveRecs.length > 0) {
         const seen = new Set(currentFeed.quickPicks.map(p => p.id));
         const newPicks = [...currentFeed.quickPicks];
+        const junkRe = /\b(mashup|slowed|reverb|mixtape|megamix|non\s*stop|nightcore|karaoke|without music|8d audio|sped up|remake)\b/i;
+        const cleanRecs = liveRecs.filter(t => t && t.id && !junkRe.test(t.title || ''));
+        // Prefer tracks appearing in curated Related or dual-graph matches first
+        const prioritized = [...cleanRecs].sort((a, b) => (b._inBothGraphs ? 2 : b._fromRelated ? 1 : 0) - (a._inBothGraphs ? 2 : a._fromRelated ? 1 : 0));
         let added = 0;
-        for (const track of liveRecs) {
+        for (const track of prioritized) {
           const fb = feedback[track.id];
           const isBad = fb && (fb.disliked || (fb.skips >= 2 && fb.completions === 0));
-          if (!seen.has(track.id) && !isBad && added < 4) {
+          if (!seen.has(track.id) && !isBad && added < 5) {
             seen.add(track.id);
             newPicks.splice(added * 3 + 1, 0, track);
             added++;
@@ -511,8 +515,8 @@ async function enrichFeedInBackground(currentFeed, userRegion) {
         }
         currentFeed.quickPicks = newPicks.slice(0, 16);
 
-        // Also update similarArtistPicks with genuine acoustic peers from YouTube radio
-        const similarFiltered = liveRecs.filter(t => !seen.has(t.id));
+        // Also update similarArtistPicks with genuine curated/acoustic peers
+        const similarFiltered = prioritized.filter(t => !seen.has(t.id));
         if (similarFiltered.length > 0) {
           currentFeed.similarArtistPicks = similarFiltered.slice(0, 12);
         }
