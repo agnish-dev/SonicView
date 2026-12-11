@@ -543,9 +543,14 @@ public class SonicViewPlaybackService extends Service {
 
             @Override
             public void onPlayerError(PlaybackException error) {
-                syncPlayerStateOnMainThread();
+                if (error != null && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && currentVideoId != null && !currentVideoId.isEmpty()) {
+                    preloadedStreams.remove(currentVideoId);
+                }
                 userPausedOrStopped = true;
+                cachedIsPlaying = false;
+                cachedIsBuffering = false;
                 lastError = "ExoPlayer: " + error.getErrorCodeName();
+                syncPlayerStateOnMainThread();
                 mainHandler.removeCallbacks(stateSyncRunnable);
                 updateForegroundNotification(false);
                 notifyWebview("error");
@@ -1220,13 +1225,14 @@ public class SonicViewPlaybackService extends Service {
 
     private boolean probeStreamPlayable(String urlStr, String userAgent, boolean deepProbe) {
         OkHttpClient client = apiHttpClient != null ? apiHttpClient : NewPipeDownloaderImpl.getInstance().getHttpClient();
-        okhttp3.Request req = new okhttp3.Request.Builder()
+        okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
             .url(urlStr)
             .get()
-            .header("User-Agent", userAgent)
-            .header("Range", deepProbe ? "bytes=1048576-1049599" : "bytes=0-2047")
-            .build();
-        try (Response resp = client.newCall(req).execute()) {
+            .header("User-Agent", userAgent);
+        if (!deepProbe) {
+            rb.header("Range", "bytes=0-2047");
+        }
+        try (Response resp = client.newCall(rb.build()).execute()) {
             int code = resp.code();
             return code == 200 || code == 206;
         } catch (Throwable ignored) {
@@ -1516,41 +1522,7 @@ public class SonicViewPlaybackService extends Service {
         String vd = getVisitorDataNative();
         try {
             if (cancelCheck != null && cancelCheck.isCancelled()) return null;
-            // 1. ANDROID_VR
-            JSONObject vrClient = new JSONObject()
-                .put("clientName", "ANDROID_VR")
-                .put("clientVersion", "1.65.10")
-                .put("deviceMake", "Oculus")
-                .put("deviceModel", "Quest 3")
-                .put("osName", "Android")
-                .put("osVersion", "12L")
-                .put("androidSdkVersion", 32)
-                .put("hl", "en")
-                .put("gl", "IN");
-            if (!vd.isEmpty()) vrClient.put("visitorData", vd);
-
-            JSONObject vrBody = new JSONObject()
-                .put("context", new JSONObject().put("client", vrClient))
-                .put("videoId", videoId);
-
-            String resp = httpPostJson(
-                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
-                vrBody.toString(),
-                ANDROID_VR_UA,
-                vd
-            );
-            if (resp != null) {
-                JSONObject json = new JSONObject(resp);
-                JSONObject ps = json.optJSONObject("playabilityStatus");
-                if (ps != null && "OK".equals(ps.optString("status"))) {
-                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
-                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, ANDROID_VR_UA, false)) {
-                        return new ResolvedStream(direct, ANDROID_VR_UA, "ExoPlayer(YT-VR)");
-                    }
-                }
-            }
-
-            // 2. ANDROID
+            // 1. ANDROID (primary reliable InnerTube client; verified against un-ranged GET)
             JSONObject andClient = new JSONObject()
                 .put("clientName", "ANDROID")
                 .put("clientVersion", androidClientVersion)
@@ -1574,13 +1546,14 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
                     String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
-                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, androidClientUa, false)) {
+                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, androidClientUa, true)) {
                         return new ResolvedStream(direct, androidClientUa, "ExoPlayer(YT-AND)");
                     }
                 }
             }
 
-            // 3. IOS
+            if (cancelCheck != null && cancelCheck.isCancelled()) return null;
+            // 2. IOS
             JSONObject iosClient = new JSONObject()
                 .put("clientName", "IOS")
                 .put("clientVersion", iosClientVersion)
@@ -1607,20 +1580,20 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
                     String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
-                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, iosClientUa, false)) {
+                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, iosClientUa, true)) {
                         return new ResolvedStream(direct, iosClientUa, "ExoPlayer(YT-IOS)");
                     }
                 }
             }
 
-            // 4. WEB_REMIX & MWEB with on-device BotGuard PoToken + in-process JS cipher/n-param solver
+            // 3. WEB_REMIX & MWEB with on-device BotGuard PoToken + in-process JS cipher/n-param solver
             if (cancelCheck != null && cancelCheck.isCancelled()) return null;
             if (botGuardSession != null && !vd.isEmpty()) {
                 BotGuardSession.TokenPair tokens = botGuardSession.mintTokens(videoId, vd);
                 if (tokens != null && tokens.sessionToken != null && !tokens.sessionToken.isEmpty()) {
                     Integer sts = resolveSignatureTimestamp(videoId);
 
-                    // 4a. WEB_REMIX (Music client with PoToken + signatureTimestamp)
+                    // 3a. WEB_REMIX (Music client with PoToken + signatureTimestamp)
                     JSONObject remixClient = new JSONObject()
                         .put("clientName", "WEB_REMIX")
                         .put("clientVersion", webRemixClientVersion)
@@ -1652,14 +1625,14 @@ public class SonicViewPlaybackService extends Service {
                                 if (tokens.mediaToken != null && !tokens.mediaToken.isEmpty() && !direct.contains("&pot=")) {
                                     direct = direct + "&pot=" + URLEncoder.encode(tokens.mediaToken, "UTF-8");
                                 }
-                                if (probeStreamPlayable(direct, NEWPIPE_UA, false)) {
+                                if (probeStreamPlayable(direct, NEWPIPE_UA, true)) {
                                     return new ResolvedStream(direct, NEWPIPE_UA, "ExoPlayer(YTM-WEB)");
                                 }
                             }
                         }
                     }
 
-                    // 4b. MWEB (Mobile Web client with PoToken + signatureTimestamp)
+                    // 3b. MWEB (Mobile Web client with PoToken + signatureTimestamp)
                     JSONObject mwebClient = new JSONObject()
                         .put("clientName", "MWEB")
                         .put("clientVersion", mwebClientVersion)
@@ -1693,11 +1666,46 @@ public class SonicViewPlaybackService extends Service {
                                 if (tokens.mediaToken != null && !tokens.mediaToken.isEmpty() && !direct.contains("&pot=")) {
                                     direct = direct + "&pot=" + URLEncoder.encode(tokens.mediaToken, "UTF-8");
                                 }
-                                if (probeStreamPlayable(direct, MWEB_UA, false)) {
+                                if (probeStreamPlayable(direct, MWEB_UA, true)) {
                                     return new ResolvedStream(direct, MWEB_UA, "ExoPlayer(YT-MWEB)");
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if (cancelCheck != null && cancelCheck.isCancelled()) return null;
+            // 4. ANDROID_VR (last fallback; verified via deep un-ranged GET so 2KB-only traps are rejected)
+            JSONObject vrClient = new JSONObject()
+                .put("clientName", "ANDROID_VR")
+                .put("clientVersion", "1.65.10")
+                .put("deviceMake", "Oculus")
+                .put("deviceModel", "Quest 3")
+                .put("osName", "Android")
+                .put("osVersion", "12L")
+                .put("androidSdkVersion", 32)
+                .put("hl", "en")
+                .put("gl", "IN");
+            if (!vd.isEmpty()) vrClient.put("visitorData", vd);
+
+            JSONObject vrBody = new JSONObject()
+                .put("context", new JSONObject().put("client", vrClient))
+                .put("videoId", videoId);
+
+            String respVr = httpPostJson(
+                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+                vrBody.toString(),
+                ANDROID_VR_UA,
+                vd
+            );
+            if (respVr != null) {
+                JSONObject json = new JSONObject(respVr);
+                JSONObject ps = json.optJSONObject("playabilityStatus");
+                if (ps != null && "OK".equals(ps.optString("status"))) {
+                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
+                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, ANDROID_VR_UA, true)) {
+                        return new ResolvedStream(direct, ANDROID_VR_UA, "ExoPlayer(YT-VR)");
                     }
                 }
             }
@@ -2072,8 +2080,30 @@ public class SonicViewPlaybackService extends Service {
     // PUBLIC CONTROLLER API FOR JAVASCRIPT BRIDGE
     // ========================================================
 
+    private String inferUserAgentForUrl(String url) {
+        if (url == null || url.isEmpty()) return CHROME_MOBILE_UA;
+        try {
+            String clientParam = Uri.parse(url).getQueryParameter("c");
+            if (clientParam != null) {
+                if ("ANDROID".equalsIgnoreCase(clientParam)) return androidClientUa;
+                if ("IOS".equalsIgnoreCase(clientParam)) return iosClientUa;
+                if ("ANDROID_VR".equalsIgnoreCase(clientParam)) return ANDROID_VR_UA;
+                if ("MWEB".equalsIgnoreCase(clientParam)) return MWEB_UA;
+                if ("WEB_REMIX".equalsIgnoreCase(clientParam) || "WEB".equalsIgnoreCase(clientParam)) return NEWPIPE_UA;
+            }
+        } catch (Throwable ignored) {}
+        return CHROME_MOBILE_UA;
+    }
+
     public synchronized void playTrack(String url, String title, String artist, String artUri) {
-        activeStreamUserAgent = CHROME_MOBILE_UA;
+        String ua = inferUserAgentForUrl(url);
+        activeStreamUserAgent = ua;
+        if (url != null && !url.isEmpty()) {
+            if (urlUserAgentMap.size() > 64) {
+                urlUserAgentMap.clear();
+            }
+            urlUserAgentMap.put(url, ua);
+        }
         lastEngineSource = "ExoPlayer(JS)";
         playTrackInternal(url, title, artist, artUri);
     }
@@ -2141,6 +2171,8 @@ public class SonicViewPlaybackService extends Service {
         } catch (Throwable t) {
             t.printStackTrace();
             userPausedOrStopped = true;
+            cachedIsPlaying = false;
+            cachedIsBuffering = false;
             updateForegroundNotification(false);
             notifyWebview("error");
         }

@@ -71,7 +71,7 @@ import {
   removeRecentSearch,
   clearRecentSearches
 } from './utils/db.js';
-import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, fetchPlaylistClient, syncRemoteClientConfig, getDynamicClientConfig } from './utils/ytClient.js';
+import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, clearCachedDirectStream, fetchPlaylistClient, syncRemoteClientConfig, getDynamicClientConfig } from './utils/ytClient.js';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 import { callNativeAsync } from './utils/nativeBridge.js';
 
@@ -1270,6 +1270,7 @@ function App({ onCloseWeb } = {}) {
   const currentTrackIdRef = useRef(null);
   currentTrackIdRef.current = currentPlayingTrack?.id || null;
   const playSessionRef = useRef(0);
+  const jsFallbackAttemptedRef = useRef(null);
   const prefetchTimeoutRef = useRef(null);
   const activeQueueRef = useRef([]);
   activeQueueRef.current = activeQueue;
@@ -1599,6 +1600,7 @@ function App({ onCloseWeb } = {}) {
       return;
     }
     const myPlaySeq = ++playSessionRef.current;
+    jsFallbackAttemptedRef.current = null;
     if (prefetchTimeoutRef.current) {
       clearTimeout(prefetchTimeoutRef.current);
       prefetchTimeoutRef.current = null;
@@ -1835,6 +1837,7 @@ function App({ onCloseWeb } = {}) {
   // Shared JS fallback resolver -> ExoPlayer (only drops to WebView IFrame if every direct source fails)
   const resolveJsAudioFallbackAndPlay = async (track, isStillActive = () => true) => {
     if (!track || !track.id) return;
+    jsFallbackAttemptedRef.current = `${playSessionRef.current}:${track.id}`;
     setIsLoadingStream(true);
     let directStreamFound = false;
 
@@ -2260,6 +2263,17 @@ function App({ onCloseWeb } = {}) {
         setIsPlaying(false);
       } else if (event === 'error' && currentPlayingTrack?.id && !currentPlayingTrack.isOffline) {
         const failedTrack = currentPlayingTrack;
+        const attemptKey = `${playSessionRef.current}:${failedTrack.id}`;
+        clearCachedDirectStream(failedTrack.id);
+        if (jsFallbackAttemptedRef.current === attemptKey) {
+          if (window.AndroidAudio && typeof window.AndroidAudio.stop === 'function') {
+            try { window.AndroidAudio.stop(); } catch (e) {}
+          }
+          setStreamUrl(null);
+          setIsLoadingStream(false);
+          initOrUpdateYouTubePlayer(failedTrack.id);
+          return;
+        }
         resolveJsAudioFallbackAndPlay(
           failedTrack,
           () => currentTrackIdRef.current === failedTrack.id

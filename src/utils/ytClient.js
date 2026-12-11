@@ -98,6 +98,19 @@ function setCachedDirectStream(videoId, quality, url) {
   _directStreamCache.set(key, { url, ts: Date.now() });
 }
 
+export function clearCachedDirectStream(videoId, quality) {
+  if (!videoId) return;
+  if (quality) {
+    _directStreamCache.delete(`${videoId}:${quality}`);
+    return;
+  }
+  for (const key of Array.from(_directStreamCache.keys())) {
+    if (key.startsWith(`${videoId}:`)) {
+      _directStreamCache.delete(key);
+    }
+  }
+}
+
 const BROWSER_CONTEXT = {
   client: {
     clientName: 'WEB_REMIX',
@@ -796,22 +809,6 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
 
   const clientAttempts = [
     {
-      name: 'ANDROID_VR',
-      ua: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-      client: {
-        clientName: 'ANDROID_VR',
-        clientVersion: '1.65.10',
-        deviceMake: 'Oculus',
-        deviceModel: 'Quest 3',
-        osName: 'Android',
-        osVersion: '12L',
-        androidSdkVersion: 32,
-        ...(visitorData ? { visitorData } : {}),
-        hl: 'en',
-        gl: 'IN'
-      }
-    },
-    {
       name: 'ANDROID',
       ua: cfg.androidUserAgent,
       client: {
@@ -833,6 +830,22 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
         deviceModel: cfg.iosModel,
         osName: 'iPhone',
         osVersion: cfg.iosOsVersion,
+        ...(visitorData ? { visitorData } : {}),
+        hl: 'en',
+        gl: 'IN'
+      }
+    },
+    {
+      name: 'ANDROID_VR',
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.65.10',
+        deviceMake: 'Oculus',
+        deviceModel: 'Quest 3',
+        osName: 'Android',
+        osVersion: '12L',
+        androidSdkVersion: 32,
         ...(visitorData ? { visitorData } : {}),
         hl: 'en',
         gl: 'IN'
