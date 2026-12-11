@@ -121,12 +121,70 @@ const BROWSER_CONTEXT = {
 };
 
 const FORBIDDEN_KEYWORDS = [
-  'mix', 'remix', 'dholki', 'dj', 'mashup', 'lofi', 'slowed', 'reverb',
-  'karaoke', 'instrumental', 'ringtone', 'status', 'cover', 'chipmunk',
-  'bass boosted', '8d audio', '8d', 'nightcore', 'sped up', 'reaction',
-  'parody', 'remake', 'dance mix', 'club mix', 'jhankar', 'electro',
-  'non stop', 'non-stop', 'unplugged', 'acoustic cover'
+  'mix', 'remix', 'dholki', 'dj', 'mashup', 'mixtape', 'megamix', 'lofi', 'lo-fi', 'slowed', 'reverb',
+  'karaoke', 'instrumental', 'ringtone', 'status', 'cover', 'chipmunk', 'satsang',
+  'bass boosted', '8d audio', '8d', 'nightcore', 'sped up', 'speed up', 'reaction',
+  'parody', 'remake', 'dance mix', 'club mix', 'dj mix', 'jhankar', 'electro',
+  'non stop', 'non-stop', 'unplugged', 'acoustic cover',
+  'string quartet', 'quartet', 'all stars', 'tribute', 'lullaby', '8-bit',
+  'music box', 'piano cover', 'cover band', 'originally performed', 'made famous'
 ];
+
+const SHORT_WORD_FORBIDDEN = new Set(['mix', 'dj', '8d', 'cover', 'remix', 'lofi', 'live']);
+const EXPLICIT_VARIANT_TOKENS = ['slowed', 'reverb', 'remix', 'lofi', 'lo-fi', 'mashup', 'mixtape', 'cover', 'karaoke', 'instrumental', '8d', 'sped up', 'speed up', 'unplugged', 'live', ' x '];
+const MASHUP_TITLE_REGEX = /\S+\s+x\s+\S+/i;
+
+function hasVariantIntent(qClean) {
+  return EXPLICIT_VARIANT_TOKENS.some(tok => qClean.includes(tok));
+}
+
+function normSongKey(title, artist) {
+  const t = (title || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^a-z0-9]/g, '');
+  const a = extractPrimaryArtistKey(artist).replace(/[^a-z0-9]/g, '');
+  return t ? `${t}::${a}` : '';
+}
+
+function isForbiddenResult(titleLower, artistLower, qClean) {
+  const doc = `${titleLower} ${artistLower}`;
+  if (MASHUP_TITLE_REGEX.test(titleLower) && !qClean.includes(' x ') && !qClean.includes('mashup')) {
+    return true;
+  }
+  return FORBIDDEN_KEYWORDS.some(k => {
+    if (qClean.includes(k)) return false;
+    if (SHORT_WORD_FORBIDDEN.has(k)) {
+      const re = new RegExp(`\\b${k}\\b`, 'i');
+      return re.test(doc);
+    }
+    return doc.includes(k);
+  });
+}
+
+function parseTrackViewCount(track) {
+  if (!track) return 0;
+  if (track.view_count) return Number(track.view_count) || 0;
+  const raw = track.views || '';
+  if (raw) {
+    const clean = String(raw).toLowerCase().replace(/(views?|plays?)/g, '').replace(/,/g, '').trim();
+    if (clean.includes('b')) return (parseFloat(clean) || 0) * 1e9;
+    if (clean.includes('m')) return (parseFloat(clean) || 0) * 1e6;
+    if (clean.includes('k')) return (parseFloat(clean) || 0) * 1e3;
+    return parseFloat(clean) || 0;
+  }
+  const subtitle = (track.rawSubtitle || '').toLowerCase();
+  const viewMatch = subtitle.match(/([\d.]+)\s*([kmb])\s*(views?|plays?)/i);
+  if (viewMatch) {
+    const num = parseFloat(viewMatch[1]) || 0;
+    const unit = viewMatch[2].toLowerCase();
+    const mult = unit === 'b' ? 1e9 : unit === 'm' ? 1e6 : 1e3;
+    return num * mult;
+  }
+  return 0;
+}
+
+function extractPrimaryArtistKey(artistStr) {
+  if (!artistStr) return '';
+  return artistStr.split(/[,&/|×]|feat\.|ft\./i)[0].trim().toLowerCase();
+}
 
 const FAMOUS_ARTISTS = [
   'atif aslam', 'shreya ghoshal', 'lata mangeshkar', 'arijit singh', 'kishore kumar',
@@ -202,15 +260,16 @@ function cleanSuggestionPhrase(text) {
 }
 
 /**
- * Spotify / YT Music Level Ranking Engine (V3)
- * 1. Prefix + Autocomplete Relevance Gate
- * 2. Popularity & Official Stature Dominance among genuine matches
+ * Spotify / YT Music Level Ranking Engine (V4)
+ * 1. Exact & Phrase-Order Title/Artist Relevance
+ * 2. Popularity & Relative Knockoff Suppression vs Top Hit
+ * 3. Retrieval Confidence + Official Artist Authority
  */
-export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = '') {
+export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = '', maxViewsInBatch = 0) {
   const qLower = (query || '').toLowerCase().trim();
   const expLower = (expandedQuery || '').toLowerCase().trim();
   const title = (track.title || '').toLowerCase().trim();
-  const titleClean = title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
+  const titleClean = title.replace(/\(.*?\)|\[.*?\]/g, '').replace(/\s+/g, ' ').trim();
   const artist = (track.artist || '').toLowerCase().trim();
   const subtitle = (track.rawSubtitle || '').toLowerCase();
   const docStr = `${title} ${artist} ${subtitle}`;
@@ -222,86 +281,79 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
 
   const relRaw = tokenSimilarity(qTokens, docTokens);
   const relTitle = tokenSimilarity(qTokens, titleTokens);
+  const relArtist = tokenSimilarity(qTokens, cleanTokens(artist));
   const relExp = expTokens.length > 0 ? tokenSimilarity(expTokens, docTokens) : 0.0;
-  const bestRel = Math.max(relRaw, relExp * 0.96);
+  const bestRel = Math.max(relRaw, relExp * 0.94);
 
   let score = 0.0;
 
-  // 1. Qualified Match Band: keeps exact & prefix matches in the same top tier so famous hits lead
+  // 1. Exact Phrase & Contiguous Match Hierarchy
   if (titleClean === qLower || title === qLower) {
-    score += 290.0;
+    score += 260.0;
   } else if (titleClean.startsWith(qLower) || title.startsWith(qLower)) {
-    score += 275.0;
+    score += 245.0;
+  } else if (artist === qLower || artist.startsWith(qLower)) {
+    score += 235.0;
   } else if (expLower && (titleClean === expLower || titleClean.startsWith(expLower))) {
-    score += 270.0;
-  } else if (title.includes(qLower)) {
-    score += 240.0;
-  } else if (expLower && title.includes(expLower)) {
     score += 225.0;
+  } else if (titleClean.includes(qLower) || title.includes(qLower)) {
+    score += 205.0;
+  } else if (expLower && title.includes(expLower)) {
+    score += 180.0;
   }
 
-  // 2. Token + Prefix Overlap Relevance
-  score += bestRel * 260.0;
-  score += relTitle * 40.0;
+  // 2. Token + Phrase Similarity
+  score += bestRel * 220.0;
+  score += relTitle * 55.0;
+  score += relArtist * 45.0;
 
-  // 3. Heavy suppression for unrelated filler tracks
-  if (qTokens.length >= 2 && bestRel < 0.35) {
-    score -= 320.0;
-  } else if (qTokens.length === 1 && qTokens[0].length >= 3 && bestRel < 0.50) {
-    score -= 220.0;
+  // 3. Heavy suppression for weak partial/unrelated filler (e.g., "Bol Na Re" on "Na Re Na")
+  if (qTokens.length >= 2 && bestRel < 0.45) {
+    score -= 340.0;
+  } else if (qTokens.length === 1 && qTokens[0].length >= 3 && bestRel < 0.55) {
+    score -= 240.0;
   }
 
-  // 4. View / Play Count Dominance Among Qualified Matches
-  let totalViews = 0;
-  if (track.view_count) {
-    totalViews = Number(track.view_count);
-  } else if (track.views) {
-    const clean = String(track.views).toLowerCase().replace(/(views?|plays?)/g, '').replace(/,/g, '').trim();
-    if (clean.includes('b')) totalViews = parseFloat(clean) * 1e9;
-    else if (clean.includes('m')) totalViews = parseFloat(clean) * 1e6;
-    else if (clean.includes('k')) totalViews = parseFloat(clean) * 1e3;
-    else totalViews = parseFloat(clean) || 0;
-  } else if (subtitle) {
-    const viewMatch = subtitle.match(/([\d\.]+)\s*([kmb])\s*(views?|plays?)/i);
-    if (viewMatch) {
-      const num = parseFloat(viewMatch[1]);
-      const unit = viewMatch[2].toLowerCase();
-      const mult = unit === 'b' ? 1e9 : unit === 'm' ? 1e6 : 1e3;
-      totalViews = num * mult;
-    }
-  }
-
+  // 4. Play/View Dominance + Relative Knockoff Cover Suppression
+  const totalViews = parseTrackViewCount(track);
   if (totalViews > 0) {
-    score += Math.log10(Math.max(10, totalViews)) * 22.0;
-    if (totalViews < 1000) score -= 120.0;
+    score += Math.log10(Math.max(10, totalViews)) * 30.0;
+    if (totalViews < 5000) score -= 130.0;
+    // Penalize low-play copycats/covers trying to match a massive hit title verbatim
+    if (maxViewsInBatch >= 5_000_000 && totalViews < maxViewsInBatch * 0.005 && relArtist < 0.5) {
+      score -= 170.0;
+    }
+  } else {
+    score -= 30.0;
   }
 
-  // 5. Official Record Label & Artist Authority
+  // 5. Official Record Label & Established Artist Authority
   const officialLabels = [
     't-series', 'sony music', 'yrf', 'zee music', 'tips', 'saregama',
     'speed records', 'geet mp3', 'desi music factory', 'white hill',
     'vevo', 'warner', 'universal music', 'atlantic', 'columbia',
-    'interscope', 'def jam', 'republic records', 'emi', 'topic'
+    'interscope', 'def jam', 'republic records', 'emi', 'topic',
+    'svf', 'hoichoi', 'windows'
   ];
   if (officialLabels.some(label => artist.includes(label) || subtitle.includes(label))) {
     score += 30.0;
   }
   if (FAMOUS_ARTISTS.some(fa => artist.includes(fa))) {
-    score += 40.0;
+    score += 45.0;
   }
 
-  // 6. Sanity duration check
+  // 6. Sanity duration check (penalize snippets <70s or megamixes >11m)
   if (track.duration) {
     const parts = track.duration.split(':').map(Number);
     if (parts.length === 2) {
       const sec = parts[0] * 60 + parts[1];
-      if (sec < 75) score -= 100;
-      else if (sec > 660) score -= 80;
+      if (sec < 70) score -= 110;
+      else if (sec > 660) score -= 90;
     }
   }
 
-  // 7. Retrieval confidence tie-breaker
-  score += Math.max(0, (15 - ytIndex) * 2.0);
+  // 7. Google / YouTube Music Retrieval Confidence
+  score += Math.max(0, (20 - ytIndex) * 5.0);
 
   return score;
 }
@@ -312,7 +364,33 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0) {
   let rawIdx = rawIdxStart;
 
   for (const s of secList) {
-    const shelfItems = s.musicShelfRenderer?.contents || s.itemSectionRenderer?.contents || [];
+    if (s.musicCardShelfRenderer) {
+      const mc = s.musicCardShelfRenderer;
+      const vid = mc.onTap?.watchEndpoint?.videoId;
+      if (vid) {
+        const title = (mc.title?.runs || []).map(r => r.text || '').join('').trim();
+        const subRuns = mc.subtitle?.runs || [];
+        const subtitle = subRuns.map(r => r.text || '').join('');
+        const artistRun = subRuns.find(r => r.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC'));
+        const artist = artistRun ? artistRun.text : (subRuns.find(r => r.text && !/^(song|video|•|\s|\d+:\d+)$/i.test(r.text.trim()))?.text || 'Unknown Artist');
+        const durRun = subRuns.find(r => /^\d+:\d+$/.test((r.text || '').trim()));
+        if (title && !isForbiddenResult(title.toLowerCase(), artist.toLowerCase(), qClean)) {
+          songs.push({
+            id: vid,
+            title,
+            artist,
+            art: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+            duration: durRun ? durRun.text.trim() : '3:30',
+            genre: 'Pop',
+            year: '',
+            views: '',
+            rawSubtitle: subtitle,
+            _ytIdx: rawIdx++
+          });
+        }
+      }
+    }
+    const shelfItems = s.musicCardShelfRenderer?.contents || s.musicShelfRenderer?.contents || s.itemSectionRenderer?.contents || [];
     const listItems = shelfItems.length > 0 ? shelfItems : [s];
 
     for (const node of listItems) {
@@ -354,10 +432,7 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0) {
       const titleLower = title.toLowerCase();
       const artistLower = artist.toLowerCase();
 
-      const isForbidden = FORBIDDEN_KEYWORDS.some(k =>
-        (titleLower.includes(k) || artistLower.includes(k)) && !qClean.includes(k)
-      );
-      if (isForbidden) continue;
+      if (isForbiddenResult(titleLower, artistLower, qClean)) continue;
 
       songs.push({
         id: vid,
@@ -437,9 +512,17 @@ export async function searchYouTubeMusic(query, options = {}) {
 
   if (!isBrowserWebOnly) {
     try {
-      const fetchInnerTubeSongs = async (searchText) => {
+      const fetchInnerTubeSongs = async (searchText, rawIdxStart = 0) => {
         const { signal, cleanup } = createCombinedSignal(callerSignal, 6000);
         try {
+          const searchBody = {
+            context: BROWSER_CONTEXT,
+            query: searchText
+          };
+          // Omit restrictive Songs filter when user explicitly seeks a slowed/remix/cover/lofi video edit
+          if (!hasVariantIntent(qClean)) {
+            searchBody.params = 'EgWKAQIIAWoMEA4QChADEAQQCRAF'; // Filter: Songs
+          }
           const res = await nativeHttpFetch(`${INNERTUBE_API_BASE}/search?prettyPrint=false`, {
             method: 'POST',
             signal,
@@ -447,24 +530,20 @@ export async function searchYouTubeMusic(query, options = {}) {
               'Content-Type': 'application/json',
               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
             },
-            body: JSON.stringify({
-              context: BROWSER_CONTEXT,
-              query: searchText,
-              params: 'EgWKAQIIAWoMEA4QChADEAQQCRAF' // Filter: Songs
-            })
+            body: JSON.stringify(searchBody)
           });
           if (!res.ok) return [];
           const data = await res.json();
-          return parseInnerTubeSearchItems(data, qClean);
+          return parseInnerTubeSearchItems(data, qClean, rawIdxStart);
         } finally {
           cleanup();
         }
       };
 
-      const shouldExpand = qClean.length >= 2 && qClean.split(/\s+/).length <= 3 && qClean.length <= 22;
+      const shouldExpand = qClean.length >= 2 && qClean.split(/\s+/).length <= 2 && qClean.length <= 16;
 
-      // Launch primary search AND suggest immediately; overlap expanded search the instant suggest completes!
-      const primaryPromise = fetchInnerTubeSongs(trimmed);
+      // Launch primary search AND short-query prefix expansion concurrently (expansion capped at rawIdxStart=12)
+      const primaryPromise = fetchInnerTubeSongs(trimmed, 0);
       let expandedQ = '';
       const expPromise = shouldExpand
         ? fetchSearchSuggestionsClient(trimmed, { signal: callerSignal })
@@ -472,16 +551,13 @@ export async function searchYouTubeMusic(query, options = {}) {
             .then(sugs => {
               for (const s of (sugs || [])) {
                 const cleaned = cleanSuggestionPhrase(s);
-                if (cleaned && cleaned.toLowerCase() !== qClean && cleaned.toLowerCase().startsWith(qClean)) {
+                const lower = cleaned.toLowerCase();
+                if (cleaned && lower !== qClean && lower.startsWith(qClean) && !isForbiddenResult(lower, '', qClean)) {
                   expandedQ = cleaned;
                   break;
                 }
               }
-              if (!expandedQ && sugs && sugs.length > 0) {
-                const cleaned = cleanSuggestionPhrase(sugs[0]);
-                if (cleaned && cleaned.toLowerCase() !== qClean) expandedQ = cleaned;
-              }
-              return expandedQ ? fetchInnerTubeSongs(expandedQ).catch(() => []) : [];
+              return expandedQ ? fetchInnerTubeSongs(expandedQ, 12).catch(() => []) : [];
             })
         : Promise.resolve([]);
 
@@ -497,14 +573,96 @@ export async function searchYouTubeMusic(query, options = {}) {
         }
       }
 
+      const maxViews = Math.max(0, ...songs.map(s => parseTrackViewCount(s)));
       const scored = songs.map(s => ({
         track: s,
-        score: scoreTrackPopularity(s, trimmed, s._ytIdx ?? 10, expandedQ)
+        score: scoreTrackPopularity(s, trimmed, s._ytIdx ?? 12, expandedQ, maxViews)
       }));
       scored.sort((a, b) => b.score - a.score);
 
-      // Always preserve full ranked list (never collapse to a single track)
-      songs = scored.map(x => x.track).slice(0, 35);
+      const topEntry = scored[0];
+      const topHit = topEntry?.track;
+      let finalList = scored.map(x => x.track);
+
+      // Spotify-Level Indexing: when searching a specific song, place Top Hit(s) first,
+      // followed immediately by clean collaborative Related hits (not low-play copycat covers).
+      const topPrimaryArtist = topHit ? extractPrimaryArtistKey(topHit.artist) : '';
+      const qTokens = cleanTokens(qClean);
+      const artistMatchedInTop = scored.slice(0, 6).filter(x =>
+        tokenSimilarity(qTokens, cleanTokens(x.track.artist)) >= 0.65
+      ).length;
+      const isArtistSearch = Boolean(topHit && artistMatchedInTop >= 3 && tokenSimilarity(qTokens, cleanTokens(topHit.artist)) >= 0.65);
+
+      if (topHit && !isArtistSearch && !options?.skipRelated && qClean.length >= 3 && !callerSignal?.aborted) {
+        const directHits = [topHit];
+        const directIds = new Set([topHit.id]);
+        const directKeys = new Set([normSongKey(topHit.title, topHit.artist)].filter(Boolean));
+        for (const item of scored.slice(1)) {
+          if (directHits.length >= 2) break;
+          const t = item.track;
+          const songKey = normSongKey(t.title, t.artist);
+          if (songKey && directKeys.has(songKey)) continue;
+          const samePrimaryArtist = topPrimaryArtist && extractPrimaryArtistKey(t.artist) === topPrimaryArtist;
+          const views = parseTrackViewCount(t);
+          const strongHit = item.score >= topEntry.score - 110 &&
+            (samePrimaryArtist || views >= Math.max(2_000_000, maxViews * 0.04));
+          if (strongHit && !directIds.has(t.id)) {
+            directIds.add(t.id);
+            if (songKey) directKeys.add(songKey);
+            directHits.push(t);
+          }
+        }
+
+        let relatedPool = [];
+        try {
+          const radioPromise = fetchRadioRecommendationsClient(topHit.id, topHit.title, topHit.artist, { fastMode: true });
+          const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve([]), 2800));
+          relatedPool = await Promise.race([radioPromise, timeoutPromise]);
+        } catch {
+          relatedPool = [];
+        }
+
+        const cleanRelated = [];
+        const usedIds = new Set(directIds);
+        const topTitleNorm = topHit.title.toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^a-z0-9]/g, '');
+
+        for (const rel of (relatedPool || [])) {
+          if (!rel || !rel.id || usedIds.has(rel.id)) continue;
+          const rTitle = (rel.title || '').toLowerCase();
+          const rArtist = (rel.artist || '').toLowerCase();
+          if (isForbiddenResult(rTitle, rArtist, qClean)) continue;
+          const relKey = normSongKey(rel.title, rel.artist);
+          if (relKey && directKeys.has(relKey)) continue;
+          const rTitleNorm = rTitle.replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^a-z0-9]/g, '');
+          if (topTitleNorm.length >= 4 && rTitleNorm === topTitleNorm && extractPrimaryArtistKey(rel.artist) === topPrimaryArtist) continue;
+          usedIds.add(rel.id);
+          cleanRelated.push(rel);
+          if (cleanRelated.length >= 14) break;
+        }
+
+        const remainingSearch = scored
+          .map(x => x.track)
+          .filter(t => {
+            if (!t || !t.id || usedIds.has(t.id)) return false;
+            const sk = normSongKey(t.title, t.artist);
+            return !(sk && directKeys.has(sk));
+          });
+
+        finalList = [...directHits, ...cleanRelated, ...remainingSearch];
+      }
+
+      // Deduplicate repeated single/soundtrack copies of the exact same song+artist (keeps highest ranked copy)
+      const dedupedKeys = new Set();
+      const dedupedList = [];
+      for (const item of finalList) {
+        const sk = normSongKey(item.title, item.artist);
+        if (sk && dedupedKeys.has(sk)) continue;
+        if (sk) dedupedKeys.add(sk);
+        dedupedList.push(item);
+        if (dedupedList.length >= 35) break;
+      }
+
+      songs = dedupedList;
 
       if (songs.length > 0) {
         songs[0].isTopHit = true;
@@ -533,7 +691,7 @@ export async function searchYouTubeMusic(query, options = {}) {
         const cleanData = data.filter(s => {
           const t = (s.title || '').toLowerCase();
           const a = (s.artist || '').toLowerCase();
-          return !FORBIDDEN_KEYWORDS.some(k => (t.includes(k) || a.includes(k)) && !qClean.includes(k));
+          return !isForbiddenResult(t, a, qClean);
         });
         if (cleanData.length > 0) cleanData[0].isTopHit = true;
         if (_searchCache.size >= 200) _searchCache.clear();
@@ -683,15 +841,17 @@ function parseRelatedBrowseTracks(browseData, seedVideoId) {
 /**
  * Fetch 50+ Up-Next / Radio & Related Graph Recommendations directly from YouTube Music
  */
-export async function fetchRadioRecommendationsClient(videoId, title = '', artist = '') {
+export async function fetchRadioRecommendationsClient(videoId, title = '', artist = '', options = {}) {
   if (!videoId) return [];
+  const fastMode = Boolean(options?.fastMode);
 
   const cached = _radioCache.get(videoId);
   if (cached && (Date.now() - cached.ts < 15 * 60 * 1000)) {
     return cached.data;
   }
-  if (_radioInflight.has(videoId)) {
-    return _radioInflight.get(videoId);
+  const inflightKey = fastMode ? `${videoId}:fast` : videoId;
+  if (_radioInflight.has(inflightKey)) {
+    return _radioInflight.get(inflightKey);
   }
 
   const runPromise = (async () => {
@@ -759,8 +919,8 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
           }
         }
 
-        // Merge curated "You might also like" tracks from the track's Related tab (MPTRt_...)
-        if (relatedBrowseId) {
+        const mergeRelatedTab = async () => {
+          if (!relatedBrowseId) return;
           try {
             const relRes = await nativeHttpFetch(`${INNERTUBE_API_BASE}/browse?prettyPrint=false`, {
               method: 'POST',
@@ -794,6 +954,19 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
               }
             }
           } catch {}
+        };
+
+        if (fastMode) {
+          // Return RDAMVM tracks immediately (~450ms for live search) and enrich full cache passively
+          mergeRelatedTab().then(() => {
+            if (songs.length > 0) {
+              if (_radioCache.size >= 120) _radioCache.clear();
+              _radioCache.set(videoId, { ts: Date.now(), data: [...songs] });
+            }
+          }).catch(() => {});
+          if (songs.length > 0) return songs;
+        } else {
+          await mergeRelatedTab();
         }
 
         if (songs.length > 0) {
@@ -826,11 +999,11 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
     return [];
   })();
 
-  _radioInflight.set(videoId, runPromise);
+  _radioInflight.set(inflightKey, runPromise);
   try {
     return await runPromise;
   } finally {
-    _radioInflight.delete(videoId);
+    _radioInflight.delete(inflightKey);
   }
 }
 

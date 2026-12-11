@@ -639,7 +639,7 @@ export async function getSonicViewRecommendations({
       const langCue = (seedProfile.language !== 'Universal' && seedProfile.language !== 'English')
         ? seedProfile.language
         : (seedProfile.category !== 'pop' ? seedProfile.category.replace(/_/g, ' ') : 'songs');
-      const searchExpansion = await searchYouTubeMusic(`${seedPrimaryArtist} ${langCue}`.trim());
+      const searchExpansion = await searchYouTubeMusic(`${seedPrimaryArtist} ${langCue}`.trim(), { skipRelated: true });
       if (Array.isArray(searchExpansion) && searchExpansion.length > 0) {
         candidates = [...candidates, ...searchExpansion.map((s, idx) => ({ ...s, _searchRank: idx }))];
       }
