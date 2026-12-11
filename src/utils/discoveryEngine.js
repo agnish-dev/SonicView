@@ -7,7 +7,7 @@
 import { getUserTasteProfile, getRecentHistory, getFavorites, getArtistStats, getTrackFeedback } from './db.js';
 import { GENRE_SOUNDBANKS } from './personalization.js';
 import { fetchRadioRecommendationsClient, searchYouTubeMusic } from './ytClient.js';
-import { inferTrackAudioProfile, inferLanguageFromTrack } from './dnaAnalyzer.js';
+import { inferTrackAudioProfile, inferLanguageFromTrack, inferGenreCategory, INSTRUMENTAL_CATEGORIES } from './dnaAnalyzer.js';
 
 // ----------------------------------------------------
 // 1. GLOBAL SOUND RADARS (City Sonic Landscapes)
@@ -160,43 +160,57 @@ export const EDITORIAL_DISCOVERY_STATIONS = [
 ];
 
 // ----------------------------------------------------
-// 3. UNIVERSAL CULTURE & LANGUAGE DETECTOR (All Global Scripts & Genres)
+// 3. UNIVERSAL CULTURE, LANGUAGE & CATEGORY DETECTOR
 // ----------------------------------------------------
+const LANG_TO_CULTURE = {
+  'Tamil': 'south_indian',
+  'South Indian': 'south_indian',
+  'K-Pop': 'korean',
+  'Japanese': 'japanese',
+  'Mandarin / CJK': 'cjk',
+  'Thai': 'thai',
+  'Russian / Cyrillic': 'cyrillic',
+  'Turkish': 'turkish',
+  'Arabic': 'arabic',
+  'French': 'french',
+  'Spanish / Latin': 'latin',
+  'Hindi': 'desi',
+  'Punjabi': 'desi',
+  'Bengali': 'desi',
+  'Marathi': 'desi',
+  'Bhojpuri': 'desi',
+  'Gujarati': 'desi',
+  'Odia': 'desi',
+  'Urdu / Sufi': 'desi'
+};
+
 export function detectTrackCulture(track) {
-  if (!track) return 'global';
+  if (!track) return 'universal';
+  const lang = inferLanguageFromTrack(track);
+  if (LANG_TO_CULTURE[lang]) return LANG_TO_CULTURE[lang];
+
   const raw = `${track.title || ''} ${track.artist || ''} ${track.genre || ''}`;
   const str = raw.toLowerCase();
-  const lang = inferLanguageFromTrack(track);
+  const genreInfo = inferGenreCategory(track);
 
-  if (lang === 'Tamil' || lang === 'South Indian') return 'south_indian';
-  if (lang === 'K-Pop') return 'korean';
-  if (lang === 'Japanese') return 'japanese';
-  if (lang === 'Hindi' || lang === 'Punjabi' || lang === 'Bengali') return 'desi';
-  if (lang === 'Spanish') return 'latin';
-  if (lang === 'Arabic') return 'arabic';
-
-  if (/lofi|lo-fi|chillhop|ambient|potsu|shiloh|kudasai|jinsang|tomppabeats|study beats|saib|kupla/i.test(str)) {
-    return 'lofi';
-  }
-  if (/hip-hop|rap|trap|drake|travis|21 savage|j\. cole|kendrick|metro boomin|future|carti|eminem|post malone/i.test(str)) {
-    return 'hiphop';
-  }
-  if (/synthwave|retrowave|kavinsky|the midnight|fm-84|carpenter brut|nightcall|gunship|home resonance/i.test(str)) {
-    return 'synthwave';
-  }
-  if (/rock|arctic monkeys|coldplay|linkin park|the neighbourhood|imagine dragons|keane|oasis|radiohead|nirvana/i.test(str)) {
-    return 'rock';
-  }
+  if (genreInfo?.category === 'lofi_ambient') return 'lofi';
+  if (genreInfo?.category === 'hiphop_rap') return 'hiphop';
+  if (genreInfo?.category === 'electronic_edm') return 'synthwave';
+  if (genreInfo?.category === 'metal_rock') return 'rock';
+  if (genreInfo?.category === 'classical') return 'classical';
+  if (genreInfo?.category === 'jazz_blues') return 'jazz';
   if (/r&b|soul|frank ocean|daniel caesar|sza|steve lacy|giveon|leon bridges/i.test(str)) {
     return 'neo_soul';
   }
-  return 'pop';
+  return lang === 'English' ? 'pop' : 'universal';
 }
 
 function getCultureSphere(culture) {
-  if (culture === 'desi' || culture === 'south_indian' || culture === 'korean' || culture === 'japanese' || culture === 'latin' || culture === 'arabic') {
+  if (!culture || culture === 'universal' || culture === 'global') return 'universal';
+  if (['desi', 'south_indian', 'korean', 'japanese', 'cjk', 'thai', 'cyrillic', 'turkish', 'arabic', 'french', 'latin'].includes(culture)) {
     return culture;
   }
+  if (culture === 'classical' || culture === 'jazz') return 'universal';
   return 'western';
 }
 
@@ -239,6 +253,23 @@ export function calculateAcousticSimilarity(trackA, trackB) {
   return Math.max(0, 1 - dist);
 }
 
+const CULTURE_GENRE_MAP = {
+  south_indian: ['desi_indie'],
+  korean: ['indie_pop', 'pop_grooves'],
+  japanese: ['synthwave'],
+  desi: ['desi_indie', 'punjabi_hits'],
+  latin: ['pop_grooves', 'hiphop_trap'],
+  arabic: ['desi_indie', 'neo_soul'],
+  classical: ['acoustic_coffee', 'lofi_chill'],
+  jazz: ['acoustic_coffee', 'neo_soul'],
+  lofi: ['lofi_chill'],
+  hiphop: ['hiphop_trap'],
+  synthwave: ['synthwave'],
+  rock: ['rock_alt'],
+  neo_soul: ['neo_soul'],
+  pop: ['pop_grooves', 'indie_pop', 'acoustic_coffee']
+};
+
 /**
  * Generates the SonicView Discovery Station Queue
  * 
@@ -277,22 +308,7 @@ export async function getDiscoveryStationQueue(seedTrack = null) {
 
   // 2. Cultural awareness: prioritize candidates matching seed culture
   const culture = detectTrackCulture(effectiveSeed);
-  const cultureGenreMap = {
-    south_indian: ['desi_indie'],
-    korean: ['indie_pop', 'pop_grooves'],
-    japanese: ['synthwave'],
-    desi: ['desi_indie', 'punjabi_hits'],
-    latin: ['pop_grooves', 'hiphop_trap'],
-    arabic: ['desi_indie', 'neo_soul'],
-    lofi: ['lofi_chill'],
-    hiphop: ['hiphop_trap'],
-    synthwave: ['synthwave'],
-    rock: ['rock_alt'],
-    neo_soul: ['neo_soul'],
-    pop: ['pop_grooves', 'indie_pop', 'acoustic_coffee']
-  };
-
-  const allowedGenres = cultureGenreMap[culture] || Object.keys(GENRE_SOUNDBANKS);
+  const allowedGenres = CULTURE_GENRE_MAP[culture] || Object.keys(GENRE_SOUNDBANKS);
 
   const allCandidates = [];
   allowedGenres.forEach(gKey => {
@@ -408,24 +424,7 @@ export function getNextContinuousDiscoveryTrack(currentTrack, activeQueue = []) 
   favorites.forEach(t => t?.id && excluded.add(t.id));
 
   const culture = detectTrackCulture(currentTrack);
-
-  // Map culture to preferred genre soundbank keys
-  const cultureGenreMap = {
-    south_indian: ['desi_indie'],
-    korean: ['indie_pop', 'pop_grooves'],
-    japanese: ['synthwave'],
-    desi: ['desi_indie', 'punjabi_hits'],
-    latin: ['pop_grooves', 'hiphop_trap'],
-    arabic: ['desi_indie', 'neo_soul'],
-    lofi: ['lofi_chill'],
-    hiphop: ['hiphop_trap'],
-    synthwave: ['synthwave'],
-    rock: ['rock_alt'],
-    neo_soul: ['neo_soul'],
-    pop: ['pop_grooves', 'indie_pop', 'acoustic_coffee']
-  };
-
-  const targetGenres = cultureGenreMap[culture] || ['pop_grooves', 'indie_pop'];
+  const targetGenres = CULTURE_GENRE_MAP[culture] || ['pop_grooves', 'indie_pop'];
 
   // Collect culturally aligned candidate pool
   let candidates = [];
@@ -507,9 +506,10 @@ function extractPrimaryArtist(artistStr) {
   return artistStr.split(/[,&/|×]|feat\.|ft\./i)[0].trim().toLowerCase();
 }
 
-function isJunkTrackVariant(cand, seedTrack) {
+function isJunkTrackVariant(cand, seedTrack, seedProfile = null) {
   const titleLower = `${cand?.title || ''}`.toLowerCase();
   const seedText = `${seedTrack?.title || ''} ${seedTrack?.artist || ''}`.toLowerCase();
+  const allowedByCategory = new Set(seedProfile?.allowVariants || []);
 
   for (const term of JUNK_VARIANT_TERMS) {
     if (titleLower.includes(term) && !seedText.includes(term)) {
@@ -519,8 +519,8 @@ function isJunkTrackVariant(cand, seedTrack) {
   const condMatch = titleLower.match(CONDITIONAL_VARIANT_REGEX);
   if (condMatch) {
     const token = condMatch[1].toLowerCase();
-    // Keep official collabs like "UNPLG'd" unless literally tagged cover/lofi/remix/reprise/instrumental
-    if (!seedText.includes(token)) {
+    // Allow authentic category formats (e.g., EDM Remix, Classical Instrumental, Jazz Live)
+    if (!seedText.includes(token) && !allowedByCategory.has(token)) {
       return true;
     }
   }
@@ -633,10 +633,13 @@ export async function getSonicViewRecommendations({
     console.warn('SonicView Radio fetch warning:', e);
   }
 
-  // 2. Clean 2-Hop Artist/Genre Augmentation if live graph is sparse
+  // 2. Clean 2-Hop Artist/Language/Category Augmentation if live graph is sparse
   if (candidates.length < 14 && seedPrimaryArtist) {
     try {
-      const searchExpansion = await searchYouTubeMusic(`${seedPrimaryArtist} ${seedProfile.language !== 'English' ? seedProfile.language : ''} songs`.trim());
+      const langCue = (seedProfile.language !== 'Universal' && seedProfile.language !== 'English')
+        ? seedProfile.language
+        : (seedProfile.category !== 'pop' ? seedProfile.category.replace(/_/g, ' ') : 'songs');
+      const searchExpansion = await searchYouTubeMusic(`${seedPrimaryArtist} ${langCue}`.trim());
       if (Array.isArray(searchExpansion) && searchExpansion.length > 0) {
         candidates = [...candidates, ...searchExpansion.map((s, idx) => ({ ...s, _searchRank: idx }))];
       }
@@ -651,6 +654,8 @@ export async function getSonicViewRecommendations({
     } catch {}
   }
 
+  const isSeedInstrumental = INSTRUMENTAL_CATEGORIES.has(seedProfile.category);
+
   // 3. Stage 1 & 2: Novelty, Junk Variant, Skip/Dislike, Duplicate & Culture Filtering
   const validCandidates = [];
   for (const track of candidates) {
@@ -660,7 +665,7 @@ export async function getSonicViewRecommendations({
     if (fb && (fb.disliked || (fb.skips >= 2 && fb.completions === 0))) {
       continue;
     }
-    if (isJunkTrackVariant(track, seedTrack)) {
+    if (isJunkTrackVariant(track, seedTrack, seedProfile)) {
       continue;
     }
 
@@ -671,11 +676,15 @@ export async function getSonicViewRecommendations({
 
     const candCulture = detectTrackCulture(track);
     const candSphere = getCultureSphere(candCulture);
-    if (seedSphere !== candSphere && seedSphere !== 'western' && candSphere !== 'western') {
-      continue;
-    }
-    if (seedSphere === 'desi' && candSphere === 'western') {
-      // Allow Western tracks ONLY if the track is explicitly favorited/high-affinity or curated inside both graphs
+
+    // Filter only when BOTH tracks have confident, conflicting non-universal language spheres
+    // (Never filter unknown Roman-script tracks as 'western', and never restrict instrumental genres across languages)
+    if (
+      !isSeedInstrumental &&
+      seedSphere !== 'universal' &&
+      candSphere !== 'universal' &&
+      candSphere !== seedSphere
+    ) {
       if (!track._inBothGraphs && !favoriteIds.has(track.id)) {
         continue;
       }
@@ -686,7 +695,7 @@ export async function getSonicViewRecommendations({
     validCandidates.push(track);
   }
 
-  // 4. Stage 3: Multi-Signal Utility Scoring (Graph + Acoustic DNA + Era + Culture + Personal Taste)
+  // 4. Stage 3: Multi-Signal Utility Scoring (Graph + Acoustic DNA + Era + Culture + Category + Taste)
   const scoredCandidates = validCandidates.map((track) => {
     const candProfile = inferTrackAudioProfile(track);
     const candCulture = detectTrackCulture(track);
@@ -713,14 +722,19 @@ export async function getSonicViewRecommendations({
     if (Math.abs(candProfile.bpm - seedProfile.bpm) <= 18) {
       score += 4;
     }
+    if (candProfile.category === seedProfile.category && seedProfile.category !== 'pop') {
+      score += 8;
+    }
 
-    // C. Cultural & Language Coherence
-    if (candCulture === seedCulture) {
+    // C. Cultural & Language Coherence (fair to unknown/Universal Romanized tracks)
+    if (candProfile.language !== 'Universal' && candProfile.language === seedProfile.language) {
       score += 12;
-    } else if (candSphere === seedSphere) {
-      score += 5;
-    } else {
-      score -= 12;
+    } else if (candSphere === seedSphere && seedSphere !== 'universal') {
+      score += 6;
+    } else if (candSphere === 'universal') {
+      score += 2;
+    } else if (!isSeedInstrumental) {
+      score -= 10;
     }
 
     // D. Release Era Proximity (when real year metadata is present)
