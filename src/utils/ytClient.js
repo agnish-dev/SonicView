@@ -8,7 +8,7 @@ const YT_INNERTUBE_VISITOR = 'https://youtubei.googleapis.com/youtubei/v1/visito
 const REMOTE_CONFIG_STORAGE_KEY = 'sonicview_remote_client_config';
 
 const DEFAULT_CLIENT_CONFIG = {
-  webRemixVersion: `1.${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.01.00`,
+  webRemixVersion: '1.20260401.01.00',
   androidVersion: '20.10.38',
   androidSdkVersion: 30,
   androidUserAgent: 'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
@@ -114,7 +114,7 @@ export function clearCachedDirectStream(videoId, quality) {
 const BROWSER_CONTEXT = {
   client: {
     clientName: 'WEB_REMIX',
-    clientVersion: `1.${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.01.00`,
+    clientVersion: '1.20260401.01.00',
     hl: 'en',
     gl: 'IN'
   }
@@ -138,8 +138,9 @@ function hasVariantIntent(qClean) {
   return EXPLICIT_VARIANT_TOKENS.some(tok => qClean.includes(tok));
 }
 
-function normSongKey(title, artist) {
-  const t = (title || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^a-z0-9]/g, '');
+function normSongKey(title, artist, keepVariantParen = false) {
+  const baseTitle = keepVariantParen ? (title || '') : (title || '').replace(/\(.*?\)|\[.*?\]/g, '');
+  const t = baseTitle.toLowerCase().replace(/[^a-z0-9]/g, '');
   const a = extractPrimaryArtistKey(artist).replace(/[^a-z0-9]/g, '');
   return t ? `${t}::${a}` : '';
 }
@@ -272,18 +273,22 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
   const titleClean = title.replace(/\(.*?\)|\[.*?\]/g, '').replace(/\s+/g, ' ').trim();
   const artist = (track.artist || '').toLowerCase().trim();
   const subtitle = (track.rawSubtitle || '').toLowerCase();
-  const docStr = `${title} ${artist} ${subtitle}`;
+  const coreStr = `${title} ${artist}`.trim();
 
   const qTokens = cleanTokens(qLower);
   const expTokens = expLower ? cleanTokens(expLower) : [];
-  const docTokens = cleanTokens(docStr);
+  const coreTokens = cleanTokens(coreStr);
+  const subTokens = cleanTokens(subtitle);
   const titleTokens = cleanTokens(titleClean || title);
 
-  const relRaw = tokenSimilarity(qTokens, docTokens);
+  const relCore = tokenSimilarity(qTokens, coreTokens);
   const relTitle = tokenSimilarity(qTokens, titleTokens);
   const relArtist = tokenSimilarity(qTokens, cleanTokens(artist));
-  const relExp = expTokens.length > 0 ? tokenSimilarity(expTokens, docTokens) : 0.0;
-  const bestRel = Math.max(relRaw, relExp * 0.94);
+  const relSub = tokenSimilarity(qTokens, subTokens);
+  const relExp = expTokens.length > 0 ? tokenSimilarity(expTokens, coreTokens) : 0.0;
+  const bestCoreRel = Math.max(relCore, relExp * 0.94);
+  // Prevent album-name-only matches in rawSubtitle from impersonating direct title hits
+  const effectiveRel = bestCoreRel > 0.25 ? bestCoreRel : Math.max(bestCoreRel, relSub * 0.38);
 
   let score = 0.0;
 
@@ -303,25 +308,41 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
   }
 
   // 2. Token + Phrase Similarity
-  score += bestRel * 220.0;
+  score += effectiveRel * 220.0;
   score += relTitle * 55.0;
   score += relArtist * 45.0;
 
-  // 3. Heavy suppression for weak partial/unrelated filler (e.g., "Bol Na Re" on "Na Re Na")
-  if (qTokens.length >= 2 && bestRel < 0.45) {
-    score -= 340.0;
-  } else if (qTokens.length === 1 && qTokens[0].length >= 3 && bestRel < 0.55) {
-    score -= 240.0;
+  const totalViews = parseTrackViewCount(track);
+  const isVerifiedAliasTopResult =
+    (track._isTopCard && !isForbiddenResult(title, artist, qLower)) ||
+    (ytIndex === 0 && totalViews >= 5_000_000);
+
+  // 3. Heavy suppression for weak partial/unrelated filler, while respecting YouTube Top Card & #0 mega-hits
+  if (!isVerifiedAliasTopResult) {
+    if (qTokens.length >= 2 && bestCoreRel < 0.45 && effectiveRel < 0.45) {
+      score -= 340.0;
+    } else if (qTokens.length === 1 && qTokens[0].length >= 3 && effectiveRel < 0.55) {
+      score -= 240.0;
+    }
+  }
+
+  if (track._isTopCard) {
+    score += 110.0;
+  }
+  // Prefer studio Song audio tracks over Video uploads when both match well
+  if (!track._isVideoCard) {
+    score += 75.0;
   }
 
   // 4. Play/View Dominance + Relative Knockoff Cover Suppression
-  const totalViews = parseTrackViewCount(track);
   if (totalViews > 0) {
     score += Math.log10(Math.max(10, totalViews)) * 30.0;
     if (totalViews < 5000) score -= 130.0;
     // Penalize low-play copycats/covers trying to match a massive hit title verbatim
     if (maxViewsInBatch >= 5_000_000 && totalViews < maxViewsInBatch * 0.005 && relArtist < 0.5) {
       score -= 170.0;
+    } else if (maxViewsInBatch >= 20_000_000 && totalViews < maxViewsInBatch * 0.05 && totalViews < 3_000_000 && !track._isTopCard) {
+      score -= 75.0;
     }
   } else {
     score -= 30.0;
@@ -358,38 +379,61 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
   return score;
 }
 
-function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0) {
+function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0, options = {}) {
+  const fromAllTab = Boolean(options?.fromAllTab);
   const secList = data.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
   const songs = [];
   let rawIdx = rawIdxStart;
 
   for (const s of secList) {
+    let cardFallbackArtist = '';
     if (s.musicCardShelfRenderer) {
       const mc = s.musicCardShelfRenderer;
-      const vid = mc.onTap?.watchEndpoint?.videoId;
+      const mcTitle = (mc.title?.runs || []).map(r => r.text || '').join('').trim();
+      const subRuns = mc.subtitle?.runs || [];
+      const subtitle = subRuns.map(r => r.text || '').join('');
+      const vid = mc.onTap?.watchEndpoint?.videoId ||
+        mc.title?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId;
+
+      if (!vid && /^artist\b/i.test(subtitle.trim()) && mcTitle) {
+        cardFallbackArtist = mcTitle;
+      }
+
       if (vid) {
-        const title = (mc.title?.runs || []).map(r => r.text || '').join('').trim();
-        const subRuns = mc.subtitle?.runs || [];
-        const subtitle = subRuns.map(r => r.text || '').join('');
-        const artistRun = subRuns.find(r => r.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC'));
-        const artist = artistRun ? artistRun.text : (subRuns.find(r => r.text && !/^(song|video|•|\s|\d+:\d+)$/i.test(r.text.trim()))?.text || 'Unknown Artist');
+        const artistRun = subRuns.find(r =>
+          r.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC') ||
+          r.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('FEmusic_library_privately_owned_artist')
+        );
+        const artist = artistRun ? artistRun.text : (subRuns.find(r => r.text && !/^(song|video|artist|album|playlist|•|\s|\d+:\d+|[\d.]+\s*[kmb]?\s*(views?|plays?))$/i.test(r.text.trim()))?.text || 'Unknown Artist');
         const durRun = subRuns.find(r => /^\d+:\d+$/.test((r.text || '').trim()));
-        if (title && !isForbiddenResult(title.toLowerCase(), artist.toLowerCase(), qClean)) {
+        const viewMatch = subtitle.match(/([\d.]+)\s*([kmb])\s*(views?|plays?)/i);
+        const viewsStr = viewMatch ? `${viewMatch[1]}${viewMatch[2].toUpperCase()}` : '';
+        const yearMatch = subtitle.match(/\b(19\d{2}|20\d{2})\b/);
+        const mcThumbs = mc.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || mc.thumbnail?.thumbnails || [];
+        let mcArt = mcThumbs.length ? mcThumbs[mcThumbs.length - 1].url : '';
+        if (mcArt && mcArt.startsWith('//')) mcArt = 'https:' + mcArt;
+        if (!mcArt) mcArt = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+
+        if (mcTitle && !isForbiddenResult(mcTitle.toLowerCase(), artist.toLowerCase(), qClean)) {
           songs.push({
             id: vid,
-            title,
+            title: mcTitle,
             artist,
-            art: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+            art: mcArt,
             duration: durRun ? durRun.text.trim() : '3:30',
             genre: 'Pop',
-            year: '',
-            views: '',
+            year: yearMatch ? yearMatch[1] : '',
+            views: viewsStr,
             rawSubtitle: subtitle,
+            _isTopCard: true,
+            _isVideoCard: /\bvideo\b/i.test(subtitle),
             _ytIdx: rawIdx++
           });
         }
       }
     }
+
+    const isCardSection = Boolean(s.musicCardShelfRenderer);
     const shelfItems = s.musicCardShelfRenderer?.contents || s.musicShelfRenderer?.contents || s.itemSectionRenderer?.contents || [];
     const listItems = shelfItems.length > 0 ? shelfItems : [s];
 
@@ -403,6 +447,10 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0) {
       const col2Text = item.flexColumns?.[2]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.map(x => x.text).join('') || '';
       const combinedMeta = col2Text ? `${subtitle} • ${col2Text}` : subtitle;
 
+      const isVideoItem = /^video\b|\bvideo\s*•/i.test(subtitle.trim());
+      const isSongItem = /^song\b|\bsong\s*•/i.test(subtitle.trim());
+      if (fromAllTab && !isCardSection && !isSongItem && !isVideoItem) continue;
+
       const viewMatch = combinedMeta.match(/([\d\.]+)\s*([kmb])\s*(views?|plays?)/i);
       const viewsStr = viewMatch ? `${viewMatch[1]}${viewMatch[2].toUpperCase()}` : '';
 
@@ -410,13 +458,19 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0) {
         r.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC') ||
         r.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('FEmusic_library_privately_owned_artist')
       );
-      const artist = artistRun ? artistRun.text : (subtitleRuns[0]?.text || 'Unknown Artist');
+      let artist = artistRun ? artistRun.text : (subtitleRuns[0]?.text || 'Unknown Artist');
+      if ((!artistRun && /^(song|video|album|playlist|episode)$/i.test(artist.trim())) && cardFallbackArtist) {
+        artist = cardFallbackArtist;
+      }
 
       const vid = item.playlistItemData?.videoId ||
         item.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId ||
         item.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId;
 
       if (!vid) continue;
+      if (fromAllTab && !isCardSection && !isSongItem && parseTrackViewCount({ views: viewsStr, rawSubtitle: combinedMeta }) < 5_000_000) {
+        continue;
+      }
 
       const thumbs = item.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || item.thumbnail?.thumbnails || [];
       let art = thumbs.length ? thumbs[thumbs.length - 1].url : '';
@@ -444,6 +498,7 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0) {
         year,
         views: viewsStr,
         rawSubtitle: combinedMeta,
+        _isVideoCard: Boolean(fromAllTab && isVideoItem),
         _ytIdx: rawIdx++
       });
     }
@@ -512,15 +567,16 @@ export async function searchYouTubeMusic(query, options = {}) {
 
   if (!isBrowserWebOnly) {
     try {
-      const fetchInnerTubeSongs = async (searchText, rawIdxStart = 0) => {
+      const variantMode = hasVariantIntent(qClean);
+      const fetchInnerTubeSongs = async (searchText, rawIdxStart = 0, useSongsTab = true) => {
         const { signal, cleanup } = createCombinedSignal(callerSignal, 6000);
         try {
           const searchBody = {
             context: BROWSER_CONTEXT,
             query: searchText
           };
-          // Omit restrictive Songs filter when user explicitly seeks a slowed/remix/cover/lofi video edit
-          if (!hasVariantIntent(qClean)) {
+          // Omit restrictive Songs filter when fetching Unfiltered Top Result Card or explicit remix/slowed edits
+          if (useSongsTab && !variantMode) {
             searchBody.params = 'EgWKAQIIAWoMEA4QChADEAQQCRAF'; // Filter: Songs
           }
           const res = await nativeHttpFetch(`${INNERTUBE_API_BASE}/search?prettyPrint=false`, {
@@ -534,7 +590,7 @@ export async function searchYouTubeMusic(query, options = {}) {
           });
           if (!res.ok) return [];
           const data = await res.json();
-          return parseInnerTubeSearchItems(data, qClean, rawIdxStart);
+          return parseInnerTubeSearchItems(data, qClean, rawIdxStart, { fromAllTab: !useSongsTab });
         } finally {
           cleanup();
         }
@@ -542,8 +598,11 @@ export async function searchYouTubeMusic(query, options = {}) {
 
       const shouldExpand = qClean.length >= 2 && qClean.split(/\s+/).length <= 2 && qClean.length <= 16;
 
-      // Launch primary search AND short-query prefix expansion concurrently (expansion capped at rawIdxStart=12)
-      const primaryPromise = fetchInnerTubeSongs(trimmed, 0);
+      // Launch Songs Tab, Unfiltered Top Result Card, and Prefix Expansion concurrently
+      const primaryPromise = fetchInnerTubeSongs(trimmed, 0, true);
+      const topCardPromise = (!variantMode && !options?.skipRelated)
+        ? fetchInnerTubeSongs(trimmed, 0, false).catch(() => [])
+        : Promise.resolve([]);
       let expandedQ = '';
       const expPromise = shouldExpand
         ? fetchSearchSuggestionsClient(trimmed, { signal: callerSignal })
@@ -557,21 +616,32 @@ export async function searchYouTubeMusic(query, options = {}) {
                   break;
                 }
               }
-              return expandedQ ? fetchInnerTubeSongs(expandedQ, 12).catch(() => []) : [];
+              return expandedQ ? fetchInnerTubeSongs(expandedQ, 12, true).catch(() => []) : [];
             })
         : Promise.resolve([]);
 
-      const [primarySongs, expSongs] = await Promise.all([primaryPromise, expPromise]);
-      const combined = [...(primarySongs || []), ...(expSongs || [])];
+      const [primarySongs, topCardSongs, expSongs] = await Promise.all([primaryPromise, topCardPromise, expPromise]);
 
-      const seen = new Set();
-      let songs = [];
-      for (const s of combined) {
-        if (s.id && !seen.has(s.id)) {
-          seen.add(s.id);
-          songs.push(s);
+      // Merge by videoId so matching Songs-tab entries retain play counts & studio-audio priority while inheriting _isTopCard
+      const byId = new Map();
+      for (const s of [...(primarySongs || []), ...(topCardSongs || []), ...(expSongs || [])]) {
+        if (!s?.id) continue;
+        const existing = byId.get(s.id);
+        if (!existing) {
+          byId.set(s.id, { ...s });
+        } else {
+          byId.set(s.id, {
+            ...existing,
+            _isTopCard: Boolean(existing._isTopCard || s._isTopCard),
+            _isVideoCard: Boolean(existing._isVideoCard && s._isVideoCard),
+            views: existing.views || s.views,
+            year: existing.year || s.year,
+            rawSubtitle: (existing.rawSubtitle?.length || 0) >= (s.rawSubtitle?.length || 0) ? existing.rawSubtitle : s.rawSubtitle,
+            _ytIdx: Math.min(existing._ytIdx ?? 20, s._ytIdx ?? 20)
+          });
         }
       }
+      let songs = Array.from(byId.values());
 
       const maxViews = Math.max(0, ...songs.map(s => parseTrackViewCount(s)));
       const scored = songs.map(s => ({
@@ -655,7 +725,7 @@ export async function searchYouTubeMusic(query, options = {}) {
       const dedupedKeys = new Set();
       const dedupedList = [];
       for (const item of finalList) {
-        const sk = normSongKey(item.title, item.artist);
+        const sk = normSongKey(item.title, item.artist, variantMode);
         if (sk && dedupedKeys.has(sk)) continue;
         if (sk) dedupedKeys.add(sk);
         dedupedList.push(item);
