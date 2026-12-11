@@ -154,6 +154,7 @@ export const saveLyricsToDB = async (cacheKey, lyricsData) => {
         lyrics: lyricsData.lyrics,
         notFound: Boolean(lyricsData.notFound),
         source: lyricsData.source || 'cache',
+        cacheSchema: Number(lyricsData.cacheSchema) || 2,
         cachedAt: Date.now()
       });
       req.onsuccess = () => resolve(true);

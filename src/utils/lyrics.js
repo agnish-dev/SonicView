@@ -1,5 +1,5 @@
 import { getCachedLyricsFromDB, saveLyricsToDB } from './db.js';
-import { fetchYTMusicLyricsClient } from './ytClient.js';
+import { fetchYTMusicLyricsClient, fetchYouTubeCaptionsLyricsClient } from './ytClient.js';
 import { nativeHttpFetch } from './nativeBridge.js';
 
 const _inFlightLyrics = new Map();
@@ -170,10 +170,14 @@ export function buildWordTimings(lines) {
   return lines.map((entry, idx) => {
     const startMs = parseInt(entry.startTime, 10) || 0;
     const nextStartMs = idx + 1 < lines.length ? (parseInt(lines[idx + 1].startTime, 10) || startMs + 4000) : startMs + 4500;
-    const rawGap = Math.max(900, nextStartMs - startMs);
-    const activeWindowMs = idx + 1 < lines.length
-      ? Math.min(Math.max(1000, rawGap - 120), 7500)
-      : 4200;
+    const rawGap = Math.max(700, nextStartMs - startMs);
+    const explicitEndMs = entry.endTime ? (parseInt(entry.endTime, 10) || 0) : 0;
+    const explicitSpan = explicitEndMs > startMs ? Math.max(550, explicitEndMs - startMs) : 0;
+    const activeWindowMs = explicitSpan > 0
+      ? Math.min(explicitSpan, Math.max(550, rawGap))
+      : (idx + 1 < lines.length
+        ? Math.min(Math.max(1000, rawGap - 120), 7500)
+        : 4200);
 
     if (Array.isArray(entry.words) && entry.words.length > 0) {
       return { ...entry, startMs, endMs: startMs + activeWindowMs };
@@ -231,21 +235,34 @@ export function parseLrc(lrcText) {
   return buildWordTimings(parsed);
 }
 
-export function cleanTrackTitle(title) {
+export function cleanTrackTitle(title, artistHint = '') {
   if (!title) return '';
-  return title
+  let cleaned = title
     .replace(/\(.*?\)|\[.*?\]/g, '')
     .replace(/\b(feat|ft|featuring)\.?\s+.*$/gi, '')
-    .replace(/\b(official\s+video|official\s+audio|lyric\s+video|lyrics|audio|video|visualizer|hd|4k)\b/gi, '')
+    .replace(/\b(official\s+(?:music\s+)?video|official\s+audio|lyric\s+video|lyrics|audio|video|visualizer|hd|4k)\b/gi, '')
     .replace(/[-–—]\s*(from\s+.*|ost|soundtrack)/gi, '')
     .trim();
+  // Handle "Artist - Song Title" format common on YouTube Music Videos
+  const dashIdx = cleaned.indexOf(' - ');
+  if (dashIdx > 1) {
+    const left = cleaned.slice(0, dashIdx).trim();
+    const right = cleaned.slice(dashIdx + 3).trim();
+    const normArtist = (artistHint || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normLeft = left.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (right && (normLeft === normArtist || (normArtist && normLeft.includes(normArtist)) || !artistHint)) {
+      cleaned = right;
+    }
+  }
+  return cleaned;
 }
 
 export function cleanArtistName(artist) {
   if (!artist) return '';
   return artist
     .replace(/\s*-\s*Topic$/i, '')
-    .replace(/,\s*.*$/, '')
+    .replace(/VEVO$/i, '')
+    .replace(/[,&/].*$/, '')
     .trim();
 }
 
@@ -286,20 +303,28 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
 
   if (!title) return { hasTimestamps: false, lyrics: "Lyrics not available for this track." };
 
-  const cleanTitle = cleanTrackTitle(title);
   const cleanArtist = cleanArtistName(artist);
+  const cleanTitle = cleanTrackTitle(title, cleanArtist);
   const durationSec = parseDurationToSeconds(duration);
   const cacheKey = trackId || `${cleanTitle.toLowerCase()}::${cleanArtist.toLowerCase()}`;
+  const CURRENT_CACHE_SCHEMA = 2;
 
   // 0. Instant IndexedDB Local Lyrics Cache (0 network calls on replay, 1M+ scalable)
+  // Legacy cacheSchema < 2 entries that lacked timestamps automatically re-check new synced Google CDN sources once.
   const cached = await getCachedLyricsFromDB(cacheKey);
   if (cached) {
-    if (cached.notFound) {
-      if (typeof cached.cachedAt === 'number' && (Date.now() - cached.cachedAt) < IDB_NOT_FOUND_TTL_MS) {
-        return { hasTimestamps: false, lyrics: "Lyrics not available for this track." };
+    const cachedSchema = Number(cached.cacheSchema) || 1;
+    if (cached.hasTimestamps && Array.isArray(cached.lyrics) && cached.lyrics.length > 0) {
+      return { hasTimestamps: true, lyrics: cached.lyrics, source: cached.source || 'cache' };
+    }
+    if (cachedSchema >= CURRENT_CACHE_SCHEMA) {
+      if (cached.notFound) {
+        if (typeof cached.cachedAt === 'number' && (Date.now() - cached.cachedAt) < IDB_NOT_FOUND_TTL_MS) {
+          return { hasTimestamps: false, lyrics: "Lyrics not available for this track." };
+        }
+      } else if (cached.lyrics) {
+        return { hasTimestamps: false, lyrics: cached.lyrics, source: cached.source || 'cache' };
       }
-    } else if (cached.lyrics) {
-      return { hasTimestamps: Boolean(cached.hasTimestamps), lyrics: cached.lyrics };
     }
   }
 
@@ -319,24 +344,40 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
 
   const work = (async () => {
     let ytPlainFallback = null;
+    let lrclibPlainFallback = null;
 
-    // 1. Primary: On-Device YouTube Music Official Lyrics Tab (Google CDN scale, zero 3rd-party rate limits)
+    // 1. Primary (1M+ Users Scalable): YouTube Music ANDROID_MUSIC timedLyricsModel on Google CDN
     if (trackId) {
       try {
         const ytLyrics = await fetchYTMusicLyricsClient(trackId);
         if (ytLyrics && ytLyrics.lyrics) {
-          if (ytLyrics.hasTimestamps) {
-            saveLyricsToDB(cacheKey, ytLyrics).catch(() => {});
-            return ytLyrics;
+          if (ytLyrics.hasTimestamps && Array.isArray(ytLyrics.lyrics)) {
+            const timed = buildWordTimings(ytLyrics.lyrics);
+            const out = { hasTimestamps: true, lyrics: timed, source: ytLyrics.source || 'ytmusic_synced', cacheSchema: CURRENT_CACHE_SCHEMA };
+            saveLyricsToDB(cacheKey, out).catch(() => {});
+            return out;
           }
           ytPlainFallback = ytLyrics;
         }
       } catch {
-        // Continue to LRCLIB exact match
+        // Continue to Google CDN manual captions
+      }
+
+      // 2. Secondary (1M+ Users Scalable): YouTube Manual Video Captions on Google CDN (exact sync for MVs)
+      try {
+        const capLyrics = await fetchYouTubeCaptionsLyricsClient(trackId);
+        if (capLyrics && capLyrics.hasTimestamps && Array.isArray(capLyrics.lyrics)) {
+          const timed = buildWordTimings(capLyrics.lyrics);
+          const out = { hasTimestamps: true, lyrics: timed, source: 'yt_captions', cacheSchema: CURRENT_CACHE_SCHEMA };
+          saveLyricsToDB(cacheKey, out).catch(() => {});
+          return out;
+        }
+      } catch {
+        // Continue to LRCLIB synced fallback
       }
     }
 
-    // 2. Direct LRCLIB exact match attempt (pooled native HTTP + escalating 429/5xx circuit breaker)
+    // 3. Tertiary: Direct LRCLIB exact match (only reached when both Google CDN synced sources missed)
     try {
       let getUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`;
       if (durationSec > 0) {
@@ -347,33 +388,24 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
         if (data.syncedLyrics) {
           const parsed = parseLrc(data.syncedLyrics);
           if (parsed.length > 2) {
-            const out = { hasTimestamps: true, lyrics: parsed, source: 'lrclib' };
+            const out = { hasTimestamps: true, lyrics: parsed, source: 'lrclib', cacheSchema: CURRENT_CACHE_SCHEMA };
             saveLyricsToDB(cacheKey, out).catch(() => {});
             return out;
           }
         }
-        if (!ytPlainFallback && data.plainLyrics && data.plainLyrics.trim().split('\n').length > 2) {
-          const out = { hasTimestamps: false, lyrics: data.plainLyrics, source: 'lrclib' };
-          saveLyricsToDB(cacheKey, out).catch(() => {});
-          return out;
+        if (data.plainLyrics && data.plainLyrics.trim().split('\n').length > 2) {
+          lrclibPlainFallback = { hasTimestamps: false, lyrics: data.plainLyrics, source: 'lrclib' };
         }
       }
     } catch {
       // Continue
     }
 
-    // Return official YouTube Music plain lyrics immediately instead of hammering lrclib /api/search
-    if (ytPlainFallback) {
-      saveLyricsToDB(cacheKey, ytPlainFallback).catch(() => {});
-      return ytPlainFallback;
-    }
-
-    // 3. Direct LRCLIB search fallback (only when YTMusic & exact LRCLIB both missed)
+    // 4. Direct LRCLIB search fallback (never blocked early by ytPlainFallback!)
     try {
-      const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`)}`;
+      const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`.trim())}`;
       const results = await _lrclibFetchJson(searchUrl, 4000);
       if (Array.isArray(results) && results.length > 0) {
-        // Filter out junk/probe entries
         const validResults = results.filter(
           (r) => (r.syncedLyrics && r.syncedLyrics.split('\n').length > 2) || (r.plainLyrics && r.plainLyrics.split('\n').length > 2)
         );
@@ -382,37 +414,50 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
           let bestMatch = null;
           if (durationSec > 0) {
             bestMatch = validResults.find(
-              (r) => r.syncedLyrics && r.duration && Math.abs(r.duration - durationSec) <= 4
+              (r) => r.syncedLyrics && r.duration && Math.abs(r.duration - durationSec) <= 6
             );
           }
           if (!bestMatch) {
-            bestMatch = validResults.find((r) => r.syncedLyrics) || validResults[0];
+            // Avoid applying studio LRC onto MVs with >25s intro offset difference
+            bestMatch = validResults.find(
+              (r) => r.syncedLyrics && (!durationSec || !r.duration || Math.abs(r.duration - durationSec) <= 22)
+            ) || (!ytPlainFallback ? validResults[0] : null);
           }
 
           if (bestMatch?.syncedLyrics) {
             const parsed = parseLrc(bestMatch.syncedLyrics);
             if (parsed.length > 2) {
-              const out = { hasTimestamps: true, lyrics: parsed, source: 'lrclib' };
+              const out = { hasTimestamps: true, lyrics: parsed, source: 'lrclib', cacheSchema: CURRENT_CACHE_SCHEMA };
               saveLyricsToDB(cacheKey, out).catch(() => {});
               return out;
             }
           }
-          if (bestMatch?.plainLyrics) {
-            const out = { hasTimestamps: false, lyrics: bestMatch.plainLyrics, source: 'lrclib' };
-            saveLyricsToDB(cacheKey, out).catch(() => {});
-            return out;
+          if (!lrclibPlainFallback && bestMatch?.plainLyrics) {
+            lrclibPlainFallback = { hasTimestamps: false, lyrics: bestMatch.plainLyrics, source: 'lrclib' };
           }
         }
       }
     } catch {
-      // Continue to secondary plain lyrics provider
+      // Continue to plain lyrics fallbacks
     }
 
-    // 4. Secondary Plain Lyrics Fallback (reduces reliance on lrclib during rate-limit windows)
+    // 5. Plain Lyrics Fallbacks (only after all synced sources missed)
+    if (ytPlainFallback) {
+      const out = { ...ytPlainFallback, cacheSchema: CURRENT_CACHE_SCHEMA };
+      saveLyricsToDB(cacheKey, out).catch(() => {});
+      return out;
+    }
+    if (lrclibPlainFallback) {
+      const out = { ...lrclibPlainFallback, cacheSchema: CURRENT_CACHE_SCHEMA };
+      saveLyricsToDB(cacheKey, out).catch(() => {});
+      return out;
+    }
+
     const ovhLyrics = await _fetchLyricsOvhPlain(cleanArtist, cleanTitle);
     if (ovhLyrics) {
-      saveLyricsToDB(cacheKey, ovhLyrics).catch(() => {});
-      return ovhLyrics;
+      const out = { ...ovhLyrics, cacheSchema: CURRENT_CACHE_SCHEMA };
+      saveLyricsToDB(cacheKey, out).catch(() => {});
+      return out;
     }
 
     // 5. Desktop browser CORS fallback to backend /api/lyrics (strictly skipped on native Android)
@@ -448,7 +493,7 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
         const oldestKey = _notFoundCache.keys().next().value;
         if (oldestKey) _notFoundCache.delete(oldestKey);
       }
-      saveLyricsToDB(cacheKey, { hasTimestamps: false, lyrics: null, notFound: true, source: 'none' }).catch(() => {});
+      saveLyricsToDB(cacheKey, { hasTimestamps: false, lyrics: null, notFound: true, source: 'none', cacheSchema: CURRENT_CACHE_SCHEMA }).catch(() => {});
     }
     return { hasTimestamps: false, lyrics: "Lyrics not available for this track." };
   })();

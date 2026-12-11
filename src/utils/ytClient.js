@@ -1108,77 +1108,264 @@ export async function resolveDirectAudioUrlClient(videoId, quality = 'high') {
   return null;
 }
 
+const ANDROID_MUSIC_CLIENT = {
+  clientName: 'ANDROID_MUSIC',
+  clientVersion: '7.11.50',
+  androidSdkVersion: 34,
+  hl: 'en',
+  gl: 'IN'
+};
+const ANDROID_MUSIC_UA = 'com.google.android.apps.youtube.music/7.11.50 (Linux; U; Android 14) gzip';
+
+function extractTimedLyricsArray(browseData) {
+  const direct = browseData?.contents?.elementRenderer?.newElement?.type?.componentType?.model?.timedLyricsModel?.lyricsData?.timedLyricsData;
+  if (Array.isArray(direct) && direct.length > 0) return direct;
+
+  const sections = browseData?.contents?.sectionListRenderer?.contents || [];
+  for (const sec of sections) {
+    const nested = sec?.elementRenderer?.newElement?.type?.componentType?.model?.timedLyricsModel?.lyricsData?.timedLyricsData;
+    if (Array.isArray(nested) && nested.length > 0) return nested;
+  }
+  return null;
+}
+
+function decodeHtmlEntities(str) {
+  if (!str) return '';
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(parseInt(code, 10)));
+}
+
+function normalizeCaptionText(raw) {
+  let txt = decodeHtmlEntities(raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\[(?:music|applause|laughter|cheering|instrumental|singing).*?\]/gi, ' ')
+    .replace(/[♪♫]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!txt) return '';
+  // Convert SHOUTING CAPS caption lines into natural readable sentence case
+  const letters = txt.replace(/[^a-zA-Z]/g, '');
+  const upperCount = (txt.match(/[A-Z]/g) || []).length;
+  if (letters.length >= 6 && upperCount / letters.length > 0.78) {
+    txt = txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase();
+    txt = txt.replace(/\bi\b/g, 'I').replace(/\bi'([a-z]+)/g, "I'$1");
+  }
+  return txt;
+}
+
 /**
- * Fetch backup official/Musixmatch lyrics directly on-device via YouTube Music InnerTube
+ * Fetch official/synced lyrics directly on-device via YouTube Music InnerTube (Google CDN scale)
+ * Uses ANDROID_MUSIC first so native timedLyricsModel line timestamps are preserved.
  */
 export async function fetchYTMusicLyricsClient(videoId) {
   if (!videoId || typeof videoId !== 'string' || videoId.startsWith('local_') || videoId.startsWith('jiosaavn:')) {
     return null;
   }
 
+  const clientAttempts = [
+    { context: { client: ANDROID_MUSIC_CLIENT }, ua: ANDROID_MUSIC_UA },
+    { context: BROWSER_CONTEXT, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
+  ];
+
+  let plainFallback = null;
+
+  for (const attempt of clientAttempts) {
+    try {
+      const nextRes = await nativeHttpFetch(`${INNERTUBE_API_BASE}/next?prettyPrint=false`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(6000),
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': attempt.ua
+        },
+        body: JSON.stringify({
+          context: attempt.context,
+          videoId
+        })
+      });
+      if (!nextRes.ok) continue;
+
+      const nextData = await nextRes.json();
+      const tabs = nextData?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs || [];
+      const lyricsTab = tabs.find(t =>
+        (t?.tabRenderer?.title || '').toLowerCase() === 'lyrics' &&
+        t?.tabRenderer?.endpoint?.browseEndpoint?.browseId
+      );
+      const browseId = lyricsTab?.tabRenderer?.endpoint?.browseEndpoint?.browseId;
+      if (!browseId) continue;
+
+      const browseRes = await nativeHttpFetch(`${INNERTUBE_API_BASE}/browse?prettyPrint=false`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(6000),
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': attempt.ua
+        },
+        body: JSON.stringify({
+          context: attempt.context,
+          browseId
+        })
+      });
+      if (!browseRes.ok) continue;
+
+      const browseData = await browseRes.json();
+      const timedData = extractTimedLyricsArray(browseData);
+      if (Array.isArray(timedData) && timedData.length > 2) {
+        const timedLines = [];
+        const plainLines = [];
+        for (const entry of timedData) {
+          const lineTxt = String(entry?.lyricLine || '').trim();
+          const startRaw = entry?.cueRange?.startTimeMilliseconds;
+          const endRaw = entry?.cueRange?.endTimeMilliseconds;
+          const hasValidStart = startRaw !== undefined && startRaw !== null && Number.isFinite(Number(startRaw));
+          if (hasValidStart && lineTxt && !/^[\s♪♫]+$/.test(lineTxt)) {
+            const startMs = Math.max(0, Math.round(Number(startRaw)));
+            const endMs = endRaw !== undefined && endRaw !== null && Number.isFinite(Number(endRaw))
+              ? Math.round(Number(endRaw))
+              : 0;
+            timedLines.push({
+              startTime: String(startMs),
+              ...(endMs > startMs ? { endTime: String(endMs) } : {}),
+              line: lineTxt
+            });
+          }
+          if (lineTxt && !/^[\s♪♫]+$/.test(lineTxt)) {
+            plainLines.push(lineTxt);
+          }
+        }
+        if (timedLines.length >= 3) {
+          return { hasTimestamps: true, lyrics: timedLines, source: 'ytmusic_synced' };
+        }
+        if (!plainFallback && plainLines.length >= 3) {
+          plainFallback = { hasTimestamps: false, lyrics: plainLines.join('\n'), source: 'ytmusic' };
+        }
+      }
+
+      const contents = browseData?.contents?.sectionListRenderer?.contents || [];
+      for (const sec of contents) {
+        const descRuns = sec?.musicDescriptionShelfRenderer?.description?.runs;
+        if (Array.isArray(descRuns) && descRuns.length > 0) {
+          const text = descRuns.map(r => r.text || '').join('').trim();
+          if (text && text.split('\n').length >= 2 && !plainFallback) {
+            plainFallback = { hasTimestamps: false, lyrics: text, source: 'ytmusic' };
+          }
+        }
+      }
+    } catch {
+      // Try next YouTube Music client context
+    }
+  }
+
+  return plainFallback;
+}
+
+/**
+ * Fetch manual (non-ASR) video captions directly from Google CDN as synced lyrics fallback.
+ * Ideal for official Music Videos whose intros differ from studio audio tracks.
+ */
+export async function fetchYouTubeCaptionsLyricsClient(videoId) {
+  if (!videoId || typeof videoId !== 'string' || videoId.startsWith('local_') || videoId.startsWith('jiosaavn:')) {
+    return null;
+  }
+
   try {
-    const nextRes = await nativeHttpFetch(`${INNERTUBE_API_BASE}/next?prettyPrint=false`, {
+    const cfg = getDynamicClientConfig();
+    const res = await nativeHttpFetch(YT_INNERTUBE_PLAYER, {
       method: 'POST',
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(6000),
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        'User-Agent': cfg.androidUserAgent
       },
       body: JSON.stringify({
-        context: BROWSER_CONTEXT,
+        context: {
+          client: {
+            clientName: 'ANDROID',
+            clientVersion: cfg.androidVersion,
+            androidSdkVersion: cfg.androidSdkVersion,
+            hl: 'en',
+            gl: 'IN'
+          }
+        },
         videoId
       })
     });
-    if (!nextRes.ok) return null;
+    if (!res.ok) return null;
 
-    const nextData = await nextRes.json();
-    const tabs = nextData?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs || [];
-    const lyricsTab = tabs.find(t =>
-      (t?.tabRenderer?.title || '').toLowerCase() === 'lyrics' &&
-      t?.tabRenderer?.endpoint?.browseEndpoint?.browseId
-    );
-    const browseId = lyricsTab?.tabRenderer?.endpoint?.browseEndpoint?.browseId;
-    if (!browseId) return null;
+    const data = await res.json();
+    const rawTracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    if (!Array.isArray(rawTracks) || rawTracks.length === 0) return null;
 
-    const browseRes = await nativeHttpFetch(`${INNERTUBE_API_BASE}/browse?prettyPrint=false`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(4500),
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-      },
-      body: JSON.stringify({
-        context: BROWSER_CONTEXT,
-        browseId
-      })
+    // Strictly prefer human-timed tracks (never noisy auto-generated ASR captions)
+    const manualTracks = rawTracks.filter(c => c && c.baseUrl && c.kind !== 'asr');
+    if (manualTracks.length === 0) return null;
+
+    const picked =
+      manualTracks.find(c => (c.languageCode || '').toLowerCase().startsWith('en') && !/karaoke/i.test(c.name?.simpleText || c.name?.runs?.[0]?.text || '')) ||
+      manualTracks.find(c => (c.languageCode || '').toLowerCase().startsWith('hi')) ||
+      manualTracks[0];
+
+    const capRes = await nativeHttpFetch(picked.baseUrl, {
+      signal: AbortSignal.timeout(6000),
+      headers: { 'User-Agent': cfg.androidUserAgent }
     });
-    if (!browseRes.ok) return null;
+    if (!capRes.ok) return null;
+    const xml = await capRes.text();
+    if (!xml) return null;
 
-    const browseData = await browseRes.json();
-    const contents = browseData?.contents?.sectionListRenderer?.contents || [];
-    for (const sec of contents) {
-      const descRuns = sec?.musicDescriptionShelfRenderer?.description?.runs;
-      if (Array.isArray(descRuns) && descRuns.length > 0) {
-        const text = descRuns.map(r => r.text || '').join('').trim();
-        if (text && text.split('\n').length >= 2) {
-          return { hasTimestamps: false, lyrics: text, source: 'ytmusic' };
-        }
+    const parsed = [];
+    // YouTube timedtext format="3" uses <p t="ms" d="ms">...</p>
+    const pRegex = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+    let m;
+    while ((m = pRegex.exec(xml)) !== null) {
+      const attrs = m[1];
+      const tMatch = attrs.match(/\bt="(\d+)"/);
+      if (!tMatch) continue;
+      const startMs = parseInt(tMatch[1], 10);
+      const dMatch = attrs.match(/\bd="(\d+)"/);
+      const durMs = dMatch ? parseInt(dMatch[1], 10) : 0;
+      const line = normalizeCaptionText(m[2]);
+      if (line) {
+        parsed.push({
+          startTime: String(startMs),
+          ...(durMs > 300 ? { endTime: String(startMs + durMs) } : {}),
+          line
+        });
       }
-      const timedData = sec?.elementRenderer?.newElement?.type?.componentType?.model?.timedLyricsModel?.lyricsData?.timedLyricsData;
-      if (Array.isArray(timedData) && timedData.length > 2) {
-        const parsed = timedData
-          .filter(line => line?.lyricLine)
-          .map(line => ({
-            startTime: String(line?.cueRange?.startTimeMilliseconds || 0),
-            line: String(line.lyricLine).trim()
-          }));
-        if (parsed.length > 2) {
-          return { hasTimestamps: true, lyrics: parsed, source: 'ytmusic_synced' };
+    }
+
+    // Legacy timedtext XML fallback (<text start="sec" dur="sec">...</text>)
+    if (parsed.length === 0) {
+      const textRegex = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
+      while ((m = textRegex.exec(xml)) !== null) {
+        const attrs = m[1];
+        const sMatch = attrs.match(/\bstart="([\d.]+)"/);
+        if (!sMatch) continue;
+        const startMs = Math.round(parseFloat(sMatch[1]) * 1000);
+        const dMatch = attrs.match(/\bdur="([\d.]+)"/);
+        const durMs = dMatch ? Math.round(parseFloat(dMatch[1]) * 1000) : 0;
+        const line = normalizeCaptionText(m[2]);
+        if (line) {
+          parsed.push({
+            startTime: String(startMs),
+            ...(durMs > 300 ? { endTime: String(startMs + durMs) } : {}),
+            line
+          });
         }
       }
     }
+
+    if (parsed.length >= 5) {
+      parsed.sort((a, b) => parseInt(a.startTime, 10) - parseInt(b.startTime, 10));
+      return { hasTimestamps: true, lyrics: parsed, source: 'yt_captions' };
+    }
   } catch {
-    // Non-blocking fallback failure
+    // Fallback cleanly to LRCLIB
   }
   return null;
 }
