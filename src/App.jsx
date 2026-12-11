@@ -3808,12 +3808,16 @@ function App({ onCloseWeb } = {}) {
                   <div
                     key={item.id || item.query}
                     onClick={() => {
-                      setQuery(item.query);
                       setShowSuggestions(false);
                       setRecentSearches(addRecentSearch(item));
+                      if (item.track) {
+                        handlePlayTrack(item.track);
+                        return;
+                      }
+                      setQuery(item.query);
                       executeLiveSearch(item.query);
                     }}
-                    className="sonicview-list-item"
+                    className={`sonicview-list-item ${item.track && currentPlayingTrack?.id === item.track.id ? 'active' : ''}`}
                   >
                     {item.track ? (
                       <div className="sonicview-list-art-box">
@@ -3866,11 +3870,14 @@ function App({ onCloseWeb } = {}) {
                         )}
                       </div>
                     </div>
-                    {item.track && (
+                    {item.track && currentPlayingTrack?.id === item.track.id ? (
+                      <SoundBars />
+                    ) : item.track ? (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          setShowSuggestions(false);
                           setRecentSearches(addRecentSearch(item));
                           handlePlayTrack(item.track);
                         }}
@@ -3880,7 +3887,7 @@ function App({ onCloseWeb } = {}) {
                       >
                         <Play size={14} fill="currentColor" style={{ marginLeft: '1px' }} />
                       </button>
-                    )}
+                    ) : null}
                     <button
                       type="button"
                       onClick={(e) => {
