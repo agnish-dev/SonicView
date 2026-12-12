@@ -541,16 +541,20 @@ public class MainActivity extends BridgeActivity {
 
                     URL parsed = new URL(url);
                     String host = parsed.getHost() != null ? parsed.getHost().toLowerCase(Locale.US) : "";
+                    String path = parsed.getPath() != null ? parsed.getPath() : "";
                     if ("music.youtube.com".equals(host)) {
                         rb.header("Origin", "https://music.youtube.com");
                         rb.header("Referer", "https://music.youtube.com/");
-                        String cookie = YtAccountManager.getInstance(getApplicationContext()).getStoredCookie();
-                        if (cookie != null) {
-                            String auth = YtAccountManager.computeSapisidHash(cookie, "https://music.youtube.com");
-                            if (auth != null) {
-                                rb.header("Cookie", cookie);
-                                rb.header("Authorization", auth);
-                                rb.header("X-Origin", "https://music.youtube.com");
+                        // Keep public catalog search anonymous so signed-in history or Restricted Mode never hides explicit/official studio tracks
+                        if (!path.startsWith("/youtubei/v1/search")) {
+                            String cookie = YtAccountManager.getInstance(getApplicationContext()).getStoredCookie();
+                            if (cookie != null) {
+                                String auth = YtAccountManager.computeSapisidHash(cookie, "https://music.youtube.com");
+                                if (auth != null) {
+                                    rb.header("Cookie", cookie);
+                                    rb.header("Authorization", auth);
+                                    rb.header("X-Origin", "https://music.youtube.com");
+                                }
                             }
                         }
                     }

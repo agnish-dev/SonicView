@@ -381,6 +381,9 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
   }
   if (FAMOUS_ARTISTS.some(fa => artist.includes(fa))) {
     score += 45.0;
+  } else if (track._isVideoCard && /^[^-]{2,40}\s+-\s+.+$/.test(title) && !officialLabels.some(l => artist.includes(l))) {
+    // Demote third-party "Artist - Song" lyric/re-upload channels (e.g. Pizza Music, 7clouds) below official artist catalog
+    score -= 180.0;
   }
 
   // 6. Sanity duration check (penalize snippets <70s or megamixes >11m)
@@ -636,7 +639,13 @@ export async function searchYouTubeMusic(query, options = {}) {
               for (const s of (sugs || [])) {
                 const cleaned = cleanSuggestionPhrase(s);
                 const lower = cleaned.toLowerCase();
-                if (cleaned && lower !== qClean && lower.startsWith(qClean) && !isForbiddenResult(lower, '', qClean)) {
+                if (
+                  cleaned &&
+                  lower !== qClean &&
+                  lower.startsWith(qClean) &&
+                  !isForbiddenResult(lower, '', qClean) &&
+                  !/\b(maa|pravah|jalsha|utsav|vijay|serial|episode|natok|news|sports|tv)\b/i.test(lower)
+                ) {
                   expandedQ = cleaned;
                   break;
                 }
