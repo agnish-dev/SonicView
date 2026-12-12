@@ -2693,20 +2693,20 @@ body {
   position: absolute;
   bottom: 0;
   left: 0;
-  width: 38%;
+  width: 45%;
   height: 3px;
   border-radius: 999px;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    var(--accent-color, #a855f7) 30%,
-    #ffffff 55%,
-    var(--accent-color, #a855f7) 80%,
+    var(--accent-color, #a855f7) 25%,
+    #ffffff 50%,
+    var(--accent-color, #a855f7) 75%,
     transparent 100%
   );
-  box-shadow: 0 0 12px var(--accent-color, #a855f7), 0 0 6px rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 14px var(--accent-color, #a855f7), 0 0 8px rgba(255, 255, 255, 0.9);
   will-change: transform, opacity;
-  animation: sonicviewTimelineGlow 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: sonicviewTimelineGlow 1.1s linear infinite;
 }
 
 .sonicview-slider-track {
@@ -2720,8 +2720,8 @@ body {
 }
 
 .sonicview-slider-track.loading {
-  background: rgba(255, 255, 255, 0.22);
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.08);
+  background: linear-gradient(90deg, rgba(168, 85, 247, 0.22), rgba(255, 255, 255, 0.28), rgba(168, 85, 247, 0.22));
+  box-shadow: 0 0 10px rgba(168, 85, 247, 0.35);
 }
 
 .sonicview-timeline-loading-wrap {
@@ -2739,33 +2739,33 @@ body {
 }
 
 .sonicview-timeline-loading-beam {
-  width: 36%;
+  width: 45%;
   height: 4px;
   border-radius: 999px;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    var(--accent-color, #a855f7) 25%,
-    #ffffff 52%,
+    var(--accent-color, #a855f7) 22%,
+    #ffffff 50%,
     var(--accent-color, #a855f7) 78%,
     transparent 100%
   );
-  box-shadow: 0 0 14px var(--accent-color, #a855f7), 0 0 7px rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 16px var(--accent-color, #a855f7), 0 0 8px rgba(255, 255, 255, 0.95);
   will-change: transform, opacity;
-  animation: sonicviewTimelineGlow 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: sonicviewTimelineGlow 1.1s linear infinite;
 }
 
 @keyframes sonicviewTimelineGlow {
   0% {
-    transform: translateX(-100%);
-    opacity: 0.75;
+    transform: translateX(-85%);
+    opacity: 0.9;
   }
   50% {
     opacity: 1;
   }
   100% {
-    transform: translateX(300%);
-    opacity: 0.75;
+    transform: translateX(225%);
+    opacity: 0.9;
   }
 }
 

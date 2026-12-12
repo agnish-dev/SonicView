@@ -2210,7 +2210,7 @@ function App({ onCloseWeb } = {}) {
         }
         const nativePlaying = window.AndroidAudio.isPlaying();
         const nativeBuffering = window.AndroidAudio.isBuffering && window.AndroidAudio.isBuffering();
-        if (Date.now() > manualToggleLockUntilRef.current && nativePlaying !== isPlaying) {
+        if (Date.now() > manualToggleLockUntilRef.current && !nativeBuffering && nativePlaying !== isPlaying) {
           setIsPlaying(nativePlaying);
         }
         if (nativeBuffering) {
