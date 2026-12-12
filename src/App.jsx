@@ -1601,6 +1601,7 @@ function App({ onCloseWeb } = {}) {
     }
     const myPlaySeq = ++playSessionRef.current;
     jsFallbackAttemptedRef.current = null;
+    skipNextNativePlayRef.current = null;
     if (prefetchTimeoutRef.current) {
       clearTimeout(prefetchTimeoutRef.current);
       prefetchTimeoutRef.current = null;

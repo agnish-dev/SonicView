@@ -196,6 +196,7 @@ public final class BotGuardSession {
                     try {
                         WebView wv = createOffscreenWebView(attempt);
                         webView = wv;
+                        wakeOffscreenWebView(wv);
                         wv.loadDataWithBaseURL("https://www.youtube.com", RUNNER_HTML, "text/html", "UTF-8", null);
                     } catch (Throwable t) {
                         attempt.errorMsg = t.getMessage();
@@ -214,6 +215,7 @@ public final class BotGuardSession {
                         attempt.challengeLatch.countDown();
                         return;
                     }
+                    wakeOffscreenWebView(webView);
                     String js = "(function(){try{svRunChallenge(" + cfgJson + ").then(function(r){" +
                         BRIDGE_NAME + ".onChallengeDone(String(r));}).catch(function(e){" +
                         BRIDGE_NAME + ".onInitFail(String(e));});}catch(e){" +
@@ -245,6 +247,7 @@ public final class BotGuardSession {
                         attempt.minterLatch.countDown();
                         return;
                     }
+                    wakeOffscreenWebView(webView);
                     String js = "(function(){try{svInitMinter(" + u8Expr + ").then(function(){" +
                         BRIDGE_NAME + ".onMinterReady();}).catch(function(e){" +
                         BRIDGE_NAME + ".onInitFail(String(e));});}catch(e){" +
@@ -290,6 +293,7 @@ public final class BotGuardSession {
                 pending.latch.countDown();
                 return;
             }
+            wakeOffscreenWebView(webView);
             String js = "(function(){try{svMint(" + u8Expr + ").then(function(res){" +
                 BRIDGE_NAME + ".onMintDone(\"" + safeKey + "\", res);}).catch(function(e){" +
                 BRIDGE_NAME + ".onMintFail(\"" + safeKey + "\", String(e));});}catch(e){" +
@@ -351,6 +355,14 @@ public final class BotGuardSession {
                 mainHandler.post(destroyTask);
             }
         }
+    }
+
+    private static void wakeOffscreenWebView(WebView wv) {
+        if (wv == null) return;
+        try {
+            wv.onResume();
+            wv.resumeTimers();
+        } catch (Throwable ignored) {}
     }
 
     @SuppressLint("SetJavaScriptEnabled")
