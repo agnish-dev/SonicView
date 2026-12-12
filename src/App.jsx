@@ -4278,29 +4278,6 @@ function App({ onCloseWeb } = {}) {
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
               <button 
-                onClick={() => setShowEQModal(true)}
-                className="sonicview-chip"
-                style={{ 
-                  padding: '4px 10px', 
-                  fontSize: '0.75rem', 
-                  color: eqConfig.enabled ? 'var(--accent-color)' : 'rgba(255,255,255,0.7)',
-                  borderColor: eqConfig.enabled ? 'var(--accent-color)' : 'rgba(255,255,255,0.15)',
-                  gap: '4px'
-                }}
-                title="Equalizer & Audio DSP"
-              >
-                <Sliders size={14} />
-                {eqConfig.preset || 'EQ'}
-              </button>
-              <button 
-                onClick={cyclePlaybackSpeed}
-                className="sonicview-chip"
-                style={{ padding: '4px 10px', fontSize: '0.75rem', fontWeight: 700 }}
-                title="Playback speed"
-              >
-                {playbackSpeed}x
-              </button>
-              <button 
                 onClick={() => setShowSleepModal(true)}
                 className="sonicview-chip"
                 style={{ 
@@ -4712,23 +4689,6 @@ function App({ onCloseWeb } = {}) {
                     )}
                   </button>
                 </div>
-
-                {window.AndroidAudio && nativeDebugStatus && (
-                  <div style={{
-                    marginTop: '0.65rem',
-                    fontSize: '0.72rem',
-                    color: nativeDebugStatus.includes('fg=true') ? '#4ade80' : '#f87171',
-                    background: 'rgba(255,255,255,0.04)',
-                    border: '1px solid rgba(255,255,255,0.08)',
-                    borderRadius: '10px',
-                    padding: '4px 10px',
-                    textAlign: 'center',
-                    maxWidth: '100%',
-                    wordBreak: 'break-word'
-                  }}>
-                    Engine: {nativeDebugStatus}
-                  </div>
-                )}
               </div>
             </div>
 
