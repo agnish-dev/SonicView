@@ -2755,13 +2755,17 @@ function App({ onCloseWeb } = {}) {
     <div className="sonicview-app">
       {/* SonicView Sleek Top Bar */}
       <header className="sonicview-top-bar">
-        <div 
-          className="sonicview-brand" 
-          onClick={() => navigateTab('home')}
-        >
-          <img src="/dna.png" alt="SonicView Logo" className="sonicview-brand-logo" />
-          <span className="sonicview-brand-name">SonicView</span>
-        </div>
+        {activeTab === 'home' && !selectedTrack ? (
+          <div 
+            className="sonicview-brand" 
+            onClick={() => navigateTab('home')}
+          >
+            <img src="/dna.png" alt="SonicView Logo" className="sonicview-brand-logo" />
+            <span className="sonicview-brand-name">SonicView</span>
+          </div>
+        ) : (
+          <div aria-hidden="true" />
+        )}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {isWebDemoMode() ? (

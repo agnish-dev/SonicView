@@ -1643,14 +1643,14 @@ img.canvas-iframe {
 }
 
 .sonicview-brand-logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
   object-fit: cover;
 }
 
 .sonicview-brand-name {
-  font-size: 1.35rem;
+  font-size: 1.48rem;
   font-weight: 800;
   letter-spacing: -0.03em;
   background: linear-gradient(135deg, #fff 40%, rgba(255, 255, 255, 0.6));
@@ -3719,18 +3719,19 @@ body {
   }
 
   .sonicview-brand {
-    gap: 0.35rem;
+    gap: 0.5rem;
     min-width: 0;
     flex-shrink: 0;
   }
 
   .sonicview-brand-logo {
-    width: 26px;
-    height: 26px;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
   }
 
   .sonicview-brand-name {
-    font-size: 0.98rem;
+    font-size: 1.24rem;
   }
 
   .sonicview-quality-select {
