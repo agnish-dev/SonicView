@@ -718,39 +718,6 @@ function App({ onCloseWeb } = {}) {
   const [offlineDownloadProgress, setOfflineDownloadProgress] = useState(0);
 
   useEffect(() => {
-    const trackId = currentPlayingTrack?.id;
-    if (!trackId) {
-      setOfflineSaveState('idle');
-      setOfflineDownloadProgress(0);
-      return;
-    }
-    if (currentPlayingTrack?.isOffline) {
-      setOfflineSaveState('saved');
-      setOfflineDownloadProgress(100);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        const hasNative = typeof window !== 'undefined' && typeof window.AndroidAudio?.hasOfflineTrack === 'function'
-          ? Boolean(window.AndroidAudio.hasOfflineTrack(trackId))
-          : false;
-        const dbTrack = await getTrackFromDB(trackId).catch(() => null);
-        if (!cancelled) {
-          if (hasNative || dbTrack?.nativeAudioUri || dbTrack?.audioBlob) {
-            setOfflineSaveState('saved');
-            setOfflineDownloadProgress(100);
-          } else {
-            setOfflineSaveState('idle');
-            setOfflineDownloadProgress(0);
-          }
-        }
-      } catch {}
-    })();
-    return () => { cancelled = true; };
-  }, [currentPlayingTrack?.id, currentPlayingTrack?.isOffline]);
-
-  useEffect(() => {
     handleOAuthRedirectHash();
     window.addEventListener('hashchange', handleOAuthRedirectHash);
     const handleAuth = (e) => setCurrentUser(e.detail);
@@ -1111,6 +1078,40 @@ function App({ onCloseWeb } = {}) {
   const [languageRecommendations, setLanguageRecommendations] = useState([]);
   
   const [currentPlayingTrack, setCurrentPlayingTrack] = useState(null);
+
+  useEffect(() => {
+    const trackId = currentPlayingTrack?.id;
+    if (!trackId) {
+      setOfflineSaveState('idle');
+      setOfflineDownloadProgress(0);
+      return;
+    }
+    if (currentPlayingTrack?.isOffline) {
+      setOfflineSaveState('saved');
+      setOfflineDownloadProgress(100);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const hasNative = typeof window !== 'undefined' && typeof window.AndroidAudio?.hasOfflineTrack === 'function'
+          ? Boolean(window.AndroidAudio.hasOfflineTrack(trackId))
+          : false;
+        const dbTrack = await getTrackFromDB(trackId).catch(() => null);
+        if (!cancelled) {
+          if (hasNative || dbTrack?.nativeAudioUri || dbTrack?.audioBlob) {
+            setOfflineSaveState('saved');
+            setOfflineDownloadProgress(100);
+          } else {
+            setOfflineSaveState('idle');
+            setOfflineDownloadProgress(0);
+          }
+        }
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, [currentPlayingTrack?.id, currentPlayingTrack?.isOffline]);
+
   const [error, setError] = useState('');
   const [isRefreshingGlobal, setIsRefreshingGlobal] = useState(false);
   const [isRefreshingGenre, setIsRefreshingGenre] = useState(false);
