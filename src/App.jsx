@@ -3882,24 +3882,7 @@ function App({ onCloseWeb } = {}) {
                         )}
                       </div>
                     </div>
-                    {item.track && currentPlayingTrack?.id === item.track.id ? (
-                      <SoundBars />
-                    ) : item.track ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setShowSuggestions(false);
-                          setRecentSearches(addRecentSearch(item));
-                          handlePlayTrack(item.track);
-                        }}
-                        className="sonicview-add-playlist-btn"
-                        title="Play"
-                        aria-label="Play"
-                      >
-                        <Play size={14} fill="currentColor" style={{ marginLeft: '1px' }} />
-                      </button>
-                    ) : null}
+                    {item.track && currentPlayingTrack?.id === item.track.id && <SoundBars />}
                     <button
                       type="button"
                       onClick={(e) => {
