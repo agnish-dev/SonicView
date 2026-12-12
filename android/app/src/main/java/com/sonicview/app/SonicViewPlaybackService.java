@@ -19,6 +19,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.text.Html;
 import android.util.Base64;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -62,10 +63,13 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -78,17 +82,23 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 
 import okhttp3.ConnectionPool;
+import okhttp3.Dispatcher;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
@@ -178,14 +188,23 @@ public class SonicViewPlaybackService extends Service {
     private MediaSession mediaSession;
     private OkHttpClient streamHttpClient;
     private OkHttpClient apiHttpClient;
+    private OkHttpClient downloadHttpClient;
     private BotGuardSession botGuardSession;
     private CacheDataSource.Factory cacheDataSourceFactory;
     private volatile String activeStreamUserAgent = CHROME_MOBILE_UA;
     private final ExecutorService prefetchExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService downloadWorkerExecutor = Executors.newFixedThreadPool(16);
     private final ConcurrentHashMap<String, PreloadedStream> preloadedStreams = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, InFlightResolve> inFlightResolves = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Integer> offlineDownloadProgress = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> urlUserAgentMap = new ConcurrentHashMap<>();
     private final AtomicLong prefetchEpoch = new AtomicLong(0);
+    private final AtomicInteger activeOfflineDownloads = new AtomicInteger(0);
+
+    private static final class InFlightResolve {
+        final CountDownLatch latch = new CountDownLatch(1);
+        volatile ResolvedStream result = null;
+    }
 
     private static class PreloadedStream {
         final ResolvedStream stream;
@@ -398,6 +417,21 @@ public class SonicViewPlaybackService extends Service {
             .readTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build();
+
+        Dispatcher dlDispatcher = new Dispatcher(downloadWorkerExecutor);
+        dlDispatcher.setMaxRequests(48);
+        dlDispatcher.setMaxRequestsPerHost(16);
+        downloadHttpClient = new OkHttpClient.Builder()
+            .dispatcher(dlDispatcher)
+            .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+            .connectionPool(new ConnectionPool(16, 120, TimeUnit.SECONDS))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(90, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build();
@@ -1279,29 +1313,23 @@ public class SonicViewPlaybackService extends Service {
 
     private boolean probeStreamPlayable(String urlStr, String userAgent, boolean deepProbe) {
         OkHttpClient client = apiHttpClient != null ? apiHttpClient : NewPipeDownloaderImpl.getInstance().getHttpClient();
-        okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
-            .url(urlStr)
-            .get()
-            .header("User-Agent", userAgent);
         if (!deepProbe) {
-            rb.header("Range", "bytes=0-2047");
+            okhttp3.Request quickReq = new okhttp3.Request.Builder()
+                .url(urlStr)
+                .get()
+                .header("User-Agent", userAgent)
+                .header("Range", "bytes=0-2047")
+                .build();
+            try (Response resp = client.newCall(quickReq).execute()) {
+                int code = resp.code();
+                return code == 200 || code == 206;
+            } catch (Throwable ignored) {
+                return false;
+            }
         }
-        long reportedLength = -1L;
-        try (Response resp = client.newCall(rb.build()).execute()) {
-            int code = resp.code();
-            if (code != 200 && code != 206) return false;
-            if (!deepProbe) return true;
-            try {
-                String cl = resp.header("Content-Length");
-                if (cl != null && !cl.isEmpty()) {
-                    reportedLength = Long.parseLong(cl.trim());
-                }
-            } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {
-            return false;
-        }
-        // Reject streams capped around ~300KB that return 200/206 only at start but 403 mid-track
-        if (reportedLength > 650_000L || reportedLength <= 0L) {
+
+        // Fire head (2KB) and mid-track (>512KB) checks concurrently so deep verification finishes in 1 RTT
+        Future<Integer> midFuture = downloadWorkerExecutor.submit(() -> {
             okhttp3.Request midReq = new okhttp3.Request.Builder()
                 .url(urlStr)
                 .get()
@@ -1309,16 +1337,54 @@ public class SonicViewPlaybackService extends Service {
                 .header("Range", "bytes=524288-540671")
                 .build();
             try (Response midResp = client.newCall(midReq).execute()) {
-                int mc = midResp.code();
-                if (mc == 416 && reportedLength <= 0L) {
-                    return true;
-                }
-                return mc == 200 || mc == 206;
+                return midResp.code();
             } catch (Throwable ignored) {
+                return -1;
+            }
+        });
+
+        long reportedLength = parseClenFromUrl(urlStr);
+        okhttp3.Request headReq = new okhttp3.Request.Builder()
+            .url(urlStr)
+            .get()
+            .header("User-Agent", userAgent)
+            .header("Range", "bytes=0-2047")
+            .build();
+        try (Response resp = client.newCall(headReq).execute()) {
+            int code = resp.code();
+            if (code != 200 && code != 206) {
+                midFuture.cancel(true);
                 return false;
             }
+            long crLen = parseTotalLengthFromContentRange(resp.header("Content-Range", ""));
+            if (crLen > 0L) {
+                reportedLength = crLen;
+            } else if (reportedLength <= 0L && code == 200) {
+                try {
+                    String cl = resp.header("Content-Length");
+                    if (cl != null && !cl.isEmpty()) {
+                        reportedLength = Long.parseLong(cl.trim());
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {
+            midFuture.cancel(true);
+            return false;
         }
-        return true;
+
+        if (reportedLength > 0L && reportedLength <= 650_000L) {
+            midFuture.cancel(true);
+            return true;
+        }
+        try {
+            int mc = midFuture.get(10, TimeUnit.SECONDS);
+            if (mc == 416 && reportedLength <= 0L) {
+                return true;
+            }
+            return mc == 200 || mc == 206;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private List<String> cleanMatchTokens(String raw) {
@@ -1916,23 +1982,52 @@ public class SonicViewPlaybackService extends Service {
             }
 
             PreloadedStream pre = (videoId != null) ? preloadedStreams.get(videoId) : null;
-            ResolvedStream resolved = (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 15 * 60 * 1000L)
-                ? pre.stream
-                : resolveStreamNative(videoId, quality, title, artist, () -> playSeq.get() != mySeq);
+            ResolvedStream resolved = null;
+            if (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 15 * 60 * 1000L) {
+                resolved = pre.stream;
+            } else if (videoId != null && !videoId.isEmpty() && !videoId.startsWith("local_")) {
+                InFlightResolve tracker = new InFlightResolve();
+                InFlightResolve existingFlight = inFlightResolves.putIfAbsent(videoId, tracker);
+                if (existingFlight != null) {
+                    try {
+                        existingFlight.latch.await(12, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    resolved = existingFlight.result;
+                }
+                if (resolved == null) {
+                    try {
+                        if (videoId.startsWith("jiosaavn:")) {
+                            String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
+                            if (cdnUrl != null && !cdnUrl.isEmpty()) {
+                                resolved = new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
+                            }
+                        } else {
+                            resolved = resolveStreamNative(videoId, quality, title, artist, () -> playSeq.get() != mySeq);
+                        }
+                        if (resolved != null && resolved.url != null && !resolved.url.isEmpty()) {
+                            tracker.result = resolved;
+                            if (preloadedStreams.size() > 16) preloadedStreams.clear();
+                            preloadedStreams.put(videoId, new PreloadedStream(resolved, System.currentTimeMillis()));
+                        }
+                    } finally {
+                        tracker.latch.countDown();
+                        inFlightResolves.remove(videoId, tracker);
+                    }
+                }
+            }
             if (playSeq.get() != mySeq) return;
             if (resolved != null && resolved.url != null && !resolved.url.isEmpty()) {
-                if (videoId != null && !videoId.isEmpty() && !videoId.startsWith("local_") && !videoId.startsWith("jiosaavn:")) {
-                    if (preloadedStreams.size() > 16) preloadedStreams.clear();
-                    preloadedStreams.put(videoId, new PreloadedStream(resolved, System.currentTimeMillis()));
-                }
+                final ResolvedStream finalResolved = resolved;
                 lastError = "";
-                lastEngineSource = (pre != null && resolved == pre.stream)
-                    ? resolved.source + "+Cache"
-                    : resolved.source;
-                activeStreamUserAgent = resolved.userAgent;
+                lastEngineSource = (pre != null && finalResolved == pre.stream)
+                    ? finalResolved.source + "+Cache"
+                    : finalResolved.source;
+                activeStreamUserAgent = finalResolved.userAgent;
                 mainHandler.post(() -> {
                     if (playSeq.get() == mySeq) {
-                        playTrackInternal(resolved.url, title, artist, artUri, false);
+                        playTrackInternal(finalResolved.url, title, artist, artUri, false);
                     }
                 });
             } else {
@@ -1989,7 +2084,7 @@ public class SonicViewPlaybackService extends Service {
 
         prefetchExecutor.execute(() -> {
             for (QueueTrack qt : targets) {
-                if (prefetchEpoch.get() != myEpoch || userPausedOrStopped) return;
+                if (prefetchEpoch.get() != myEpoch || userPausedOrStopped || activeOfflineDownloads.get() > 0) return;
                 prefetchSingleTrack(qt, myEpoch);
             }
         });
@@ -1998,6 +2093,7 @@ public class SonicViewPlaybackService extends Service {
     private void prefetchSingleTrack(QueueTrack track, long myEpoch) {
         if (track == null || track.id == null || track.id.isEmpty()) return;
         if (track.id.startsWith("local_") || track.id.startsWith("jiosaavn:")) return;
+        if (activeOfflineDownloads.get() > 0) return;
         if (getVerifiedOfflineUri(track.id) != null) return;
 
         try {
@@ -2026,7 +2122,7 @@ public class SonicViewPlaybackService extends Service {
                     null,
                     (requestLength, bytesDone, newBytesCached) -> {
                         cachedBytes[0] = bytesDone;
-                        if (prefetchEpoch.get() != myEpoch || bytesDone >= 4L * 1024L * 1024L) {
+                        if (prefetchEpoch.get() != myEpoch || activeOfflineDownloads.get() > 0 || bytesDone >= 4L * 1024L * 1024L) {
                             if (holder[0] != null) holder[0].cancel();
                         }
                     }
@@ -2084,82 +2180,39 @@ public class SonicViewPlaybackService extends Service {
         }
     }
 
-    private long downloadResolvedStreamToFile(ResolvedStream stream, File tmpAudio, OkHttpClient dlClient, String videoId) throws Exception {
-        if (stream == null || stream.url == null || stream.url.isEmpty()) return -1L;
-        if (tmpAudio.exists()) tmpAudio.delete();
-
-        String ua = stream.userAgent != null ? stream.userAgent : CHROME_MOBILE_UA;
-        boolean isGoogleVideo = stream.url.contains("googlevideo.com");
-
-        if (isGoogleVideo) {
-            // Chunked 512KB Range requests bypass YouTube's single-GET ~66KB/s bandwidth throttle
-            final long CHUNK_SIZE = 524288L;
-            long offset = 0L;
-            long totalLen = -1L;
-            try (FileOutputStream fos = new FileOutputStream(tmpAudio)) {
-                while (true) {
-                    long endByte = (totalLen > 0L)
-                        ? Math.min(offset + CHUNK_SIZE - 1L, totalLen - 1L)
-                        : (offset + CHUNK_SIZE - 1L);
-                    okhttp3.Request chunkReq = new okhttp3.Request.Builder()
-                        .url(stream.url)
-                        .get()
-                        .header("User-Agent", ua)
-                        .header("Range", "bytes=" + offset + "-" + endByte)
-                        .build();
-                    long chunkWritten = 0L;
-                    try (Response resp = dlClient.newCall(chunkReq).execute()) {
-                        if (resp.code() == 416) {
-                            break;
-                        }
-                        if (!resp.isSuccessful() || resp.body() == null) {
-                            return -resp.code();
-                        }
-                        String ctype = resp.header("Content-Type", "");
-                        if (ctype != null && ctype.toLowerCase(Locale.ROOT).contains("text/html")) {
-                            return -1L;
-                        }
-                        if (totalLen <= 0L) {
-                            totalLen = parseTotalLengthFromContentRange(resp.header("Content-Range", ""));
-                            if (totalLen <= 0L && resp.code() == 200) {
-                                totalLen = resp.body().contentLength();
-                            }
-                        }
-                        boolean isFullSingleResponse = (resp.code() == 200);
-                        try (InputStream in = resp.body().byteStream()) {
-                            byte[] buf = new byte[32768];
-                            int read;
-                            while ((read = in.read(buf)) != -1) {
-                                fos.write(buf, 0, read);
-                                chunkWritten += read;
-                                offset += read;
-                                if (totalLen > 0L) {
-                                    int pct = (int) Math.min(96L, Math.max(8L, (offset * 88L) / totalLen + 8L));
-                                    offlineDownloadProgress.put(videoId, pct);
-                                } else {
-                                    int pct = (int) Math.min(90L, 12L + (offset / 65536L));
-                                    offlineDownloadProgress.put(videoId, pct);
-                                }
-                            }
-                        }
-                        if (isFullSingleResponse || chunkWritten == 0L) {
-                            break;
-                        }
-                        if (totalLen > 0L && offset >= totalLen) {
-                            break;
-                        }
-                        if (chunkWritten < CHUNK_SIZE && totalLen <= 0L) {
-                            break;
-                        }
-                    }
-                }
-                fos.flush();
+    private static long parseClenFromUrl(String url) {
+        if (url == null || url.isEmpty()) return -1L;
+        try {
+            String clen = Uri.parse(url).getQueryParameter("clen");
+            if (clen != null && !clen.isEmpty()) {
+                long parsed = Long.parseLong(clen.trim());
+                return parsed > 0L ? parsed : -1L;
             }
-            if (offset < 16384L) return -1L;
-            if (totalLen > 0L && offset < (long) (totalLen * 0.90)) return -1L;
-            return offset;
-        }
+        } catch (Throwable ignored) {}
+        return -1L;
+    }
 
+    private void updateOfflineProgressMonotonic(String videoId, AtomicInteger lastPct, long doneBytes, long totalBytes) {
+        if (videoId == null || videoId.isEmpty()) return;
+        int pct;
+        if (totalBytes > 0L) {
+            pct = (int) Math.min(97L, Math.max(10L, (doneBytes * 87L) / totalBytes + 10L));
+        } else {
+            pct = (int) Math.min(92L, 12L + (doneBytes / 65536L));
+        }
+        int prev = lastPct.get();
+        while (pct > prev) {
+            if (lastPct.compareAndSet(prev, pct)) {
+                offlineDownloadProgress.put(videoId, pct);
+                break;
+            }
+            prev = lastPct.get();
+        }
+    }
+
+    private long downloadSingleStreamFallback(ResolvedStream stream, File tmpAudio, OkHttpClient dlClient, String videoId, AtomicInteger lastPct) throws Exception {
+        if (tmpAudio.exists()) tmpAudio.delete();
+        String ua = stream.userAgent != null ? stream.userAgent : CHROME_MOBILE_UA;
         okhttp3.Request audioReq = new okhttp3.Request.Builder()
             .url(stream.url)
             .get()
@@ -2179,18 +2232,12 @@ public class SonicViewPlaybackService extends Service {
             totalLen = resp.body().contentLength();
             try (InputStream in = resp.body().byteStream();
                  FileOutputStream fos = new FileOutputStream(tmpAudio)) {
-                byte[] buf = new byte[32768];
+                byte[] buf = new byte[65536];
                 int read;
                 while ((read = in.read(buf)) != -1) {
                     fos.write(buf, 0, read);
                     written += read;
-                    if (totalLen > 0L) {
-                        int pct = (int) Math.min(96L, Math.max(8L, (written * 90L) / totalLen + 6L));
-                        offlineDownloadProgress.put(videoId, pct);
-                    } else {
-                        int pct = (int) Math.min(90L, 12L + (written / 65536L));
-                        offlineDownloadProgress.put(videoId, pct);
-                    }
+                    updateOfflineProgressMonotonic(videoId, lastPct, written, totalLen);
                 }
                 fos.flush();
             }
@@ -2202,8 +2249,381 @@ public class SonicViewPlaybackService extends Service {
         return written;
     }
 
+    private boolean fetchSingleRangeChunk(
+        String url,
+        String ua,
+        long chunkStart,
+        long chunkEnd,
+        FileChannel channel,
+        AtomicLong discoveredTotalLen,
+        AtomicLong totalDownloaded,
+        AtomicInteger lastPct,
+        AtomicBoolean abortRequested,
+        String videoId,
+        OkHttpClient dlClient
+    ) {
+        for (int attempt = 0; attempt < 3 && !abortRequested.get(); attempt++) {
+            long chunkWritten = 0L;
+            try {
+                okhttp3.Request chunkReq = new okhttp3.Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("User-Agent", ua)
+                    .header("Range", "bytes=" + chunkStart + "-" + chunkEnd)
+                    .build();
+                try (Response resp = dlClient.newCall(chunkReq).execute()) {
+                    if (resp.code() == 416) {
+                        return true;
+                    }
+                    if (!resp.isSuccessful() || resp.body() == null) {
+                        if (resp.code() == 403 || resp.code() == 404 || resp.code() == 410) {
+                            abortRequested.set(true);
+                            return false;
+                        }
+                        continue;
+                    }
+                    String ctype = resp.header("Content-Type", "");
+                    if (ctype != null && ctype.toLowerCase(Locale.ROOT).contains("text/html")) {
+                        abortRequested.set(true);
+                        return false;
+                    }
+                    if (resp.code() == 200) {
+                        // Server ignored Range and returned full body instead of 206
+                        return false;
+                    }
+                    long crTotal = parseTotalLengthFromContentRange(resp.header("Content-Range", ""));
+                    if (crTotal > 0L) {
+                        discoveredTotalLen.set(crTotal);
+                    }
+                    long knownTotal = discoveredTotalLen.get();
+                    long effectiveEnd = (knownTotal > 0L) ? Math.min(chunkEnd, knownTotal - 1L) : chunkEnd;
+                    long expectedLen = Math.max(0L, effectiveEnd - chunkStart + 1L);
+
+                    try (InputStream in = resp.body().byteStream()) {
+                        byte[] buf = new byte[65536];
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            if (abortRequested.get()) {
+                                totalDownloaded.addAndGet(-chunkWritten);
+                                return false;
+                            }
+                            long remainingAllowed = expectedLen - chunkWritten;
+                            int toWrite = (remainingAllowed > 0L && read > remainingAllowed) ? (int) remainingAllowed : read;
+                            if (toWrite > 0) {
+                                ByteBuffer bb = ByteBuffer.wrap(buf, 0, toWrite);
+                                long writePos = chunkStart + chunkWritten;
+                                while (bb.hasRemaining()) {
+                                    writePos += channel.write(bb, writePos);
+                                }
+                                chunkWritten += toWrite;
+                                long doneNow = totalDownloaded.addAndGet(toWrite);
+                                updateOfflineProgressMonotonic(videoId, lastPct, doneNow, discoveredTotalLen.get());
+                            }
+                            if (chunkWritten >= expectedLen) break;
+                        }
+                    }
+                    knownTotal = discoveredTotalLen.get();
+                    if (chunkWritten >= expectedLen || (knownTotal > 0L && chunkStart + chunkWritten >= knownTotal)) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (chunkWritten > 0L) {
+                totalDownloaded.addAndGet(-chunkWritten);
+            }
+            try { Thread.sleep(60L * (attempt + 1)); } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private long downloadResolvedStreamToFile(ResolvedStream stream, File tmpAudio, OkHttpClient dlClient, String videoId) throws Exception {
+        if (stream == null || stream.url == null || stream.url.isEmpty()) return -1L;
+        if (tmpAudio.exists()) tmpAudio.delete();
+
+        final long startTimeMs = System.currentTimeMillis();
+        final String ua = stream.userAgent != null ? stream.userAgent : CHROME_MOBILE_UA;
+        final long chunkSize = 524288L;
+        final int maxWorkers = 8;
+
+        AtomicInteger lastPct = new AtomicInteger(10);
+        long knownTotal = parseClenFromUrl(stream.url);
+
+        if (knownTotal > 0L && knownTotal <= chunkSize) {
+            long singleRes = downloadSingleStreamFallback(stream, tmpAudio, dlClient, videoId, lastPct);
+            if (singleRes >= 16384L) return singleRes;
+        }
+
+        // Fast parallel download using FileChannel + HTTP/1.1 multi-connection Range workers
+        if (knownTotal > chunkSize) {
+            int totalChunks = (int) ((knownTotal + chunkSize - 1L) / chunkSize);
+            int workerCount = Math.min(maxWorkers, totalChunks);
+            AtomicLong discoveredTotalLen = new AtomicLong(knownTotal);
+            AtomicLong totalDownloaded = new AtomicLong(0L);
+            AtomicInteger nextChunkIdx = new AtomicInteger(0);
+            AtomicBoolean abortRequested = new AtomicBoolean(false);
+            AtomicBoolean allOk = new AtomicBoolean(true);
+
+            try (RandomAccessFile raf = new RandomAccessFile(tmpAudio, "rw")) {
+                raf.setLength(knownTotal);
+                try (FileChannel channel = raf.getChannel()) {
+                    List<Future<?>> workers = new ArrayList<>(workerCount);
+                    for (int w = 0; w < workerCount; w++) {
+                        workers.add(downloadWorkerExecutor.submit(() -> {
+                            while (!abortRequested.get()) {
+                                int idx = nextChunkIdx.getAndIncrement();
+                                if (idx >= totalChunks) break;
+                                long curTotal = discoveredTotalLen.get();
+                                long start = (long) idx * chunkSize;
+                                if (curTotal > 0L && start >= curTotal) break;
+                                long end = Math.min(start + chunkSize - 1L, curTotal - 1L);
+                                boolean ok = fetchSingleRangeChunk(
+                                    stream.url, ua, start, end, channel,
+                                    discoveredTotalLen, totalDownloaded, lastPct,
+                                    abortRequested, videoId, dlClient
+                                );
+                                if (!ok) {
+                                    allOk.set(false);
+                                    abortRequested.set(true);
+                                    break;
+                                }
+                            }
+                        }));
+                    }
+                    for (Future<?> f : workers) {
+                        try { f.get(); } catch (Throwable t) {
+                            allOk.set(false);
+                            abortRequested.set(true);
+                        }
+                    }
+                    if (allOk.get()) {
+                        long exactTotal = discoveredTotalLen.get();
+                        long gotBytes = totalDownloaded.get();
+                        if (exactTotal > 0L && gotBytes >= (long) (exactTotal * 0.98)) {
+                            if (exactTotal != knownTotal) {
+                                raf.setLength(exactTotal);
+                            }
+                            channel.force(true);
+                            long elapsed = Math.max(1L, System.currentTimeMillis() - startTimeMs);
+                            Log.i("SonicViewOffline", "ParallelDL videoId=" + videoId
+                                + " bytes=" + gotBytes + " elapsedMs=" + elapsed
+                                + " speedKBps=" + ((gotBytes / 1024.0) / (elapsed / 1000.0))
+                                + " workers=" + workerCount);
+                            return gotBytes;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (tmpAudio.exists()) tmpAudio.delete();
+            return downloadSingleStreamFallback(stream, tmpAudio, dlClient, videoId, lastPct);
+        }
+
+        // Unknown total length (e.g. JioSaavn CDN): Chunk 0 discovers Content-Range on header arrival, then immediately spawns 5 parallel workers
+        final CountDownLatch headerLatch = new CountDownLatch(1);
+        final AtomicBoolean chunk0Handled200Full = new AtomicBoolean(false);
+        final AtomicBoolean chunk0Error = new AtomicBoolean(false);
+        final AtomicLong discoveredTotal = new AtomicLong(-1L);
+        final AtomicLong totalDownloaded = new AtomicLong(0L);
+        final AtomicBoolean abortRequested = new AtomicBoolean(false);
+        final RandomAccessFile[] sharedRaf = new RandomAccessFile[1];
+        final FileChannel[] sharedChannel = new FileChannel[1];
+        final Object rafInitLock = new Object();
+
+        Future<Boolean> chunk0Future = downloadWorkerExecutor.submit(() -> {
+            long chunk0Written = 0L;
+            try {
+                okhttp3.Request req0 = new okhttp3.Request.Builder()
+                    .url(stream.url)
+                    .get()
+                    .header("User-Agent", ua)
+                    .header("Range", "bytes=0-" + (chunkSize - 1L))
+                    .build();
+                try (Response resp0 = dlClient.newCall(req0).execute()) {
+                    if (!resp0.isSuccessful() || resp0.body() == null) {
+                        chunk0Error.set(true);
+                        headerLatch.countDown();
+                        return false;
+                    }
+                    String ctype = resp0.header("Content-Type", "");
+                    if (ctype != null && ctype.toLowerCase(Locale.ROOT).contains("text/html")) {
+                        chunk0Error.set(true);
+                        headerLatch.countDown();
+                        return false;
+                    }
+                    if (resp0.code() == 206) {
+                        long totalLen = parseTotalLengthFromContentRange(resp0.header("Content-Range", ""));
+                        if (totalLen > 0L) {
+                            discoveredTotal.set(totalLen);
+                            synchronized (rafInitLock) {
+                                sharedRaf[0] = new RandomAccessFile(tmpAudio, "rw");
+                                sharedRaf[0].setLength(totalLen);
+                                sharedChannel[0] = sharedRaf[0].getChannel();
+                            }
+                            headerLatch.countDown();
+                            long expected0 = Math.min(chunkSize, totalLen);
+                            try (InputStream in = resp0.body().byteStream()) {
+                                byte[] buf = new byte[65536];
+                                int read;
+                                while ((read = in.read(buf)) != -1) {
+                                    if (abortRequested.get()) return false;
+                                    long rem = expected0 - chunk0Written;
+                                    int toWrite = (rem > 0L && read > rem) ? (int) rem : read;
+                                    if (toWrite > 0) {
+                                        ByteBuffer bb = ByteBuffer.wrap(buf, 0, toWrite);
+                                        long pos = chunk0Written;
+                                        while (bb.hasRemaining()) {
+                                            pos += sharedChannel[0].write(bb, pos);
+                                        }
+                                        chunk0Written += toWrite;
+                                        long done = totalDownloaded.addAndGet(toWrite);
+                                        updateOfflineProgressMonotonic(videoId, lastPct, done, discoveredTotal.get());
+                                    }
+                                    if (chunk0Written >= expected0) break;
+                                }
+                            }
+                            return chunk0Written >= expected0;
+                        }
+                    }
+                    // HTTP 200 or unknown Content-Range: stream linearly on this connection cleanly
+                    chunk0Handled200Full.set(true);
+                    long cl = resp0.body().contentLength();
+                    if (cl > 0L) discoveredTotal.set(cl);
+                    headerLatch.countDown();
+                    try (InputStream in = resp0.body().byteStream();
+                         FileOutputStream fos = new FileOutputStream(tmpAudio)) {
+                        byte[] buf = new byte[65536];
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            fos.write(buf, 0, read);
+                            chunk0Written += read;
+                            long done = totalDownloaded.addAndGet(read);
+                            updateOfflineProgressMonotonic(videoId, lastPct, done, discoveredTotal.get());
+                        }
+                        fos.flush();
+                    }
+                    return chunk0Written >= 16384L;
+                }
+            } catch (Throwable t) {
+                chunk0Error.set(true);
+                headerLatch.countDown();
+                return false;
+            }
+        });
+
+        try {
+            headerLatch.await(15, TimeUnit.SECONDS);
+            long totalLen = discoveredTotal.get();
+            if (!chunk0Error.get() && !chunk0Handled200Full.get() && totalLen > chunkSize && sharedChannel[0] != null) {
+                int totalChunks = (int) ((totalLen + chunkSize - 1L) / chunkSize);
+                AtomicInteger nextIdx = new AtomicInteger(1);
+                int extraWorkers = Math.min(maxWorkers - 1, Math.max(0, totalChunks - 1));
+                AtomicBoolean allWorkersOk = new AtomicBoolean(true);
+                List<Future<?>> workers = new ArrayList<>(extraWorkers);
+                for (int w = 0; w < extraWorkers; w++) {
+                    workers.add(downloadWorkerExecutor.submit(() -> {
+                        while (!abortRequested.get()) {
+                            int idx = nextIdx.getAndIncrement();
+                            if (idx >= totalChunks) break;
+                            long start = (long) idx * chunkSize;
+                            if (start >= totalLen) break;
+                            long end = Math.min(start + chunkSize - 1L, totalLen - 1L);
+                            boolean ok = fetchSingleRangeChunk(
+                                stream.url, ua, start, end, sharedChannel[0],
+                                discoveredTotal, totalDownloaded, lastPct,
+                                abortRequested, videoId, dlClient
+                            );
+                            if (!ok) {
+                                allWorkersOk.set(false);
+                                abortRequested.set(true);
+                                break;
+                            }
+                        }
+                    }));
+                }
+                boolean c0Ok = Boolean.TRUE.equals(chunk0Future.get());
+                for (Future<?> f : workers) {
+                    try { f.get(); } catch (Throwable t) {
+                        allWorkersOk.set(false);
+                        abortRequested.set(true);
+                    }
+                }
+                synchronized (rafInitLock) {
+                    if (sharedChannel[0] != null) {
+                        sharedChannel[0].force(true);
+                        sharedChannel[0].close();
+                    }
+                    if (sharedRaf[0] != null) {
+                        sharedRaf[0].close();
+                    }
+                }
+                long got = totalDownloaded.get();
+                if (c0Ok && allWorkersOk.get() && got >= (long) (totalLen * 0.98)) {
+                    long elapsed = Math.max(1L, System.currentTimeMillis() - startTimeMs);
+                    Log.i("SonicViewOffline", "ParallelCDN videoId=" + videoId
+                        + " bytes=" + got + " elapsedMs=" + elapsed
+                        + " speedKBps=" + ((got / 1024.0) / (elapsed / 1000.0))
+                        + " workers=" + (extraWorkers + 1));
+                    return got;
+                }
+                if (tmpAudio.exists()) tmpAudio.delete();
+                return downloadSingleStreamFallback(stream, tmpAudio, dlClient, videoId, lastPct);
+            }
+
+            boolean ok0 = Boolean.TRUE.equals(chunk0Future.get());
+            synchronized (rafInitLock) {
+                try { if (sharedChannel[0] != null) sharedChannel[0].close(); } catch (Throwable ignored) {}
+                try { if (sharedRaf[0] != null) sharedRaf[0].close(); } catch (Throwable ignored) {}
+            }
+            long got0 = totalDownloaded.get();
+            if (ok0 && got0 >= 16384L && (totalLen <= 0L || got0 >= (long) (totalLen * 0.90))) {
+                return got0;
+            }
+        } catch (Throwable ignored) {
+            abortRequested.set(true);
+            synchronized (rafInitLock) {
+                try { if (sharedChannel[0] != null) sharedChannel[0].close(); } catch (Throwable ignored2) {}
+                try { if (sharedRaf[0] != null) sharedRaf[0].close(); } catch (Throwable ignored2) {}
+            }
+        }
+        if (tmpAudio.exists()) tmpAudio.delete();
+        return downloadSingleStreamFallback(stream, tmpAudio, dlClient, videoId, lastPct);
+    }
+
+    private String fetchAndSaveOfflineArt(String safeId, String artUri) {
+        if (artUri == null || (!artUri.startsWith("http://") && !artUri.startsWith("https://"))) return "";
+        OkHttpClient client = apiHttpClient != null ? apiHttpClient : downloadHttpClient;
+        if (client == null) return "";
+        try {
+            okhttp3.Request imgReq = new okhttp3.Request.Builder()
+                .url(artUri)
+                .get()
+                .header("User-Agent", CHROME_MOBILE_UA)
+                .build();
+            try (Response imgResp = client.newCall(imgReq).execute()) {
+                if (imgResp.isSuccessful() && imgResp.body() != null) {
+                    byte[] imgBytes = imgResp.body().bytes();
+                    if (imgBytes.length > 0 && imgBytes.length <= 350_000) {
+                        File artDir = new File(getFilesDir(), "offline_art");
+                        if (!artDir.exists()) artDir.mkdirs();
+                        File artFile = new File(artDir, safeId + ".jpg");
+                        try (FileOutputStream afos = new FileOutputStream(artFile)) {
+                            afos.write(imgBytes);
+                        }
+                        String mime = imgResp.header("Content-Type", "image/jpeg");
+                        if (mime == null || !mime.startsWith("image/")) mime = "image/jpeg";
+                        return "data:" + mime + ";base64," + Base64.encodeToString(imgBytes, Base64.NO_WRAP);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     public JSONObject downloadTrackOfflineNative(String videoId, String quality, String title, String artist, String artUri) {
         JSONObject res = new JSONObject();
+        activeOfflineDownloads.incrementAndGet();
         try {
             if (videoId == null || videoId.isEmpty() || videoId.startsWith("local_")) {
                 res.put("ok", false);
@@ -2220,7 +2640,7 @@ public class SonicViewPlaybackService extends Service {
                 return res;
             }
 
-            offlineDownloadProgress.put(videoId, 5);
+            offlineDownloadProgress.put(videoId, 8);
 
             String safeId = sanitizeOfflineId(videoId);
             File audioDir = new File(getFilesDir(), "offline_audio");
@@ -2228,52 +2648,84 @@ public class SonicViewPlaybackService extends Service {
             File finalAudio = new File(audioDir, safeId + ".m4a");
             File tmpAudio = new File(audioDir, safeId + ".m4a.tmp");
 
-            OkHttpClient dlClient = new OkHttpClient.Builder()
-                .connectionPool(new ConnectionPool(4, 30, TimeUnit.SECONDS))
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
-                .callTimeout(180, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .build();
+            Future<String> artFuture = (artUri != null && (artUri.startsWith("http://") || artUri.startsWith("https://")))
+                ? downloadWorkerExecutor.submit(() -> fetchAndSaveOfflineArt(safeId, artUri))
+                : null;
 
-            List<ResolvedStream> candidates = new ArrayList<>();
+            OkHttpClient dlClient = downloadHttpClient;
+            if (dlClient == null) {
+                Dispatcher dlDispatcher = new Dispatcher(downloadWorkerExecutor);
+                dlDispatcher.setMaxRequests(48);
+                dlDispatcher.setMaxRequestsPerHost(16);
+                dlClient = new OkHttpClient.Builder()
+                    .dispatcher(dlDispatcher)
+                    .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                    .connectionPool(new ConnectionPool(16, 120, TimeUnit.SECONDS))
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(30, TimeUnit.SECONDS)
+                    .writeTimeout(15, TimeUnit.SECONDS)
+                    .callTimeout(90, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build();
+                downloadHttpClient = dlClient;
+            }
+
+            // 1. Reuse already-resolved playback stream OR await in-flight playback resolve immediately (0ms resolve delay)
+            ResolvedStream cachedStream = null;
             PreloadedStream pre = preloadedStreams.get(videoId);
             if (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 25 * 60 * 1000L && pre.stream != null) {
-                candidates.add(pre.stream);
-            }
-            if (videoId.startsWith("jiosaavn:")) {
-                String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
-                if (cdnUrl != null && !cdnUrl.isEmpty()) {
-                    candidates.add(new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)"));
-                }
+                cachedStream = pre.stream;
             } else {
-                ResolvedStream primary = resolveStreamNative(videoId, quality, title, artist);
-                if (primary != null) candidates.add(primary);
+                InFlightResolve flight = inFlightResolves.get(videoId);
+                if (flight != null) {
+                    try {
+                        flight.latch.await(12, TimeUnit.SECONDS);
+                        cachedStream = flight.result;
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
             }
 
-            offlineDownloadProgress.put(videoId, 12);
             long written = -1L;
-            for (ResolvedStream cand : candidates) {
-                written = downloadResolvedStreamToFile(cand, tmpAudio, dlClient, videoId);
-                if (written >= 16384L) break;
+            if (cachedStream != null) {
+                offlineDownloadProgress.put(videoId, 10);
+                written = downloadResolvedStreamToFile(cachedStream, tmpAudio, dlClient, videoId);
             }
 
-            // Fallback through NewPipe and JioSaavn CDN if primary URL rejected flat GET (e.g. HTTP 403/incomplete)
+            // 2. Only resolve fresh if no cached stream existed or the cached URL failed
+            if (written < 16384L) {
+                if (videoId.startsWith("jiosaavn:")) {
+                    String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
+                    if (cdnUrl != null && !cdnUrl.isEmpty()) {
+                        ResolvedStream cdn = new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
+                        preloadedStreams.put(videoId, new PreloadedStream(cdn, System.currentTimeMillis()));
+                        written = downloadResolvedStreamToFile(cdn, tmpAudio, dlClient, videoId);
+                    }
+                } else {
+                    ResolvedStream primary = resolveStreamNative(videoId, quality, title, artist);
+                    if (primary != null && (cachedStream == null || !primary.url.equals(cachedStream.url))) {
+                        preloadedStreams.put(videoId, new PreloadedStream(primary, System.currentTimeMillis()));
+                        written = downloadResolvedStreamToFile(primary, tmpAudio, dlClient, videoId);
+                    }
+                }
+            }
+
+            // 3. Fallback through NewPipe and JioSaavn CDN if primary URL rejected parallel/fallback GET
             if (written < 16384L && !videoId.startsWith("jiosaavn:")) {
                 ResolvedStream np = resolveNewPipeStreamNative(videoId, quality);
                 if (np != null) {
+                    preloadedStreams.put(videoId, new PreloadedStream(np, System.currentTimeMillis()));
                     written = downloadResolvedStreamToFile(np, tmpAudio, dlClient, videoId);
                 }
             }
             if (written < 16384L) {
                 String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
                 if (cdnUrl != null && !cdnUrl.isEmpty()) {
-                    written = downloadResolvedStreamToFile(
-                        new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)"),
-                        tmpAudio, dlClient, videoId
-                    );
+                    ResolvedStream cdn = new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
+                    preloadedStreams.put(videoId, new PreloadedStream(cdn, System.currentTimeMillis()));
+                    written = downloadResolvedStreamToFile(cdn, tmpAudio, dlClient, videoId);
                 }
             }
 
@@ -2295,29 +2747,9 @@ public class SonicViewPlaybackService extends Service {
             offlineDownloadProgress.put(videoId, 98);
 
             String artDataUrl = "";
-            if (artUri != null && (artUri.startsWith("http://") || artUri.startsWith("https://"))) {
+            if (artFuture != null) {
                 try {
-                    okhttp3.Request imgReq = new okhttp3.Request.Builder()
-                        .url(artUri)
-                        .get()
-                        .header("User-Agent", CHROME_MOBILE_UA)
-                        .build();
-                    try (Response imgResp = dlClient.newCall(imgReq).execute()) {
-                        if (imgResp.isSuccessful() && imgResp.body() != null) {
-                            byte[] imgBytes = imgResp.body().bytes();
-                            if (imgBytes.length > 0 && imgBytes.length <= 350_000) {
-                                File artDir = new File(getFilesDir(), "offline_art");
-                                if (!artDir.exists()) artDir.mkdirs();
-                                File artFile = new File(artDir, safeId + ".jpg");
-                                try (FileOutputStream afos = new FileOutputStream(artFile)) {
-                                    afos.write(imgBytes);
-                                }
-                                String mime = imgResp.header("Content-Type", "image/jpeg");
-                                if (mime == null || !mime.startsWith("image/")) mime = "image/jpeg";
-                                artDataUrl = "data:" + mime + ";base64," + Base64.encodeToString(imgBytes, Base64.NO_WRAP);
-                            }
-                        }
-                    }
+                    artDataUrl = artFuture.get(4, TimeUnit.SECONDS);
                 } catch (Throwable ignored) {}
             }
 
@@ -2325,7 +2757,7 @@ public class SonicViewPlaybackService extends Service {
             res.put("ok", true);
             res.put("audioUri", Uri.fromFile(finalAudio).toString());
             res.put("sizeBytes", written);
-            if (!artDataUrl.isEmpty()) res.put("artDataUrl", artDataUrl);
+            if (artDataUrl != null && !artDataUrl.isEmpty()) res.put("artDataUrl", artDataUrl);
             return res;
         } catch (Throwable t) {
             offlineDownloadProgress.remove(videoId);
@@ -2334,6 +2766,8 @@ public class SonicViewPlaybackService extends Service {
                 res.put("error", t.getMessage() != null ? t.getMessage() : "Offline download failed");
             } catch (Throwable ignored) {}
             return res;
+        } finally {
+            activeOfflineDownloads.decrementAndGet();
         }
     }
 
@@ -2597,6 +3031,7 @@ public class SonicViewPlaybackService extends Service {
         mainHandler.removeCallbacks(stateSyncRunnable);
         resolverExecutor.shutdownNow();
         prefetchExecutor.shutdownNow();
+        downloadWorkerExecutor.shutdownNow();
         releaseLocks();
         if (nativeEqualizer != null) {
             try { nativeEqualizer.release(); } catch (Exception ignored) {}

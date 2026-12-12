@@ -315,7 +315,7 @@ function AppStoreDownloadRing({ progress = 0 }) {
         strokeDasharray={circumference}
         strokeDashoffset={dashOffset}
         transform="rotate(-90 9 9)"
-        style={{ transition: 'stroke-dashoffset 0.14s linear' }}
+        style={{ transition: 'stroke-dashoffset 0.08s linear' }}
       />
       <rect x="6.75" y="6.75" width="4.5" height="4.5" rx="1" fill="#ffffff" />
     </svg>
@@ -4681,12 +4681,12 @@ function App({ onCloseWeb } = {}) {
                       if (offlineSaveState === 'saving' || offlineSaveState === 'saved' || !currentPlayingTrack?.id) return;
                       const trackSnapshot = currentPlayingTrack;
                       setOfflineSaveState('saving');
-                      setOfflineDownloadProgress(6);
+                      setOfflineDownloadProgress(4);
 
                       let pollTimer = null;
                       const finishWithSingleClockwiseSweep = async () => {
                         setOfflineDownloadProgress(100);
-                        await new Promise((r) => setTimeout(r, 340));
+                        await new Promise((r) => setTimeout(r, 240));
                         setOfflineSaveState('saved');
                       };
 
@@ -4696,12 +4696,16 @@ function App({ onCloseWeb } = {}) {
                             if (typeof window !== 'undefined' && typeof window.AndroidAudio?.getOfflineDownloadProgress === 'function') {
                               const nativePct = Number(window.AndroidAudio.getOfflineDownloadProgress(trackSnapshot.id));
                               if (Number.isFinite(nativePct) && nativePct >= 0) {
-                                return Math.max(prev, Math.min(98, nativePct));
+                                // While stream resolution connects (<12%), gently advance visual arc instead of freezing
+                                if (nativePct < 12 && prev < 16) {
+                                  return Math.max(prev + 1, nativePct);
+                                }
+                                return Math.max(prev, Math.min(99, nativePct));
                               }
                             }
-                            return Math.min(55, prev + 2);
+                            return Math.min(20, prev + 1);
                           });
-                        }, 100);
+                        }, 50);
 
                         if (typeof window !== 'undefined' && typeof window.AndroidAudio?.downloadOfflineTrackAsync === 'function') {
                           const nativeRes = await callNativeAsync(
