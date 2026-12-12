@@ -203,7 +203,7 @@ function TrackPlayButton({ track, onPlay }) {
   );
 }
 
-function WavySlider({ value, max, onChange, isPlaying }) {
+function WavySlider({ value, max, onChange, isPlaying, isLoading = false }) {
   const containerRef = useRef(null);
   const percentage = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
 
@@ -240,13 +240,7 @@ function WavySlider({ value, max, onChange, isPlaying }) {
         touchAction: 'none'
       }}
     >
-      <div style={{
-        position: 'absolute',
-        left: 0, right: 0,
-        height: '4px',
-        background: 'rgba(255, 255, 255, 0.15)',
-        borderRadius: '2px'
-      }} />
+      <div className={`sonicview-slider-track ${isLoading ? 'loading' : ''}`} />
       
       <div 
         style={{
@@ -257,9 +251,17 @@ function WavySlider({ value, max, onChange, isPlaying }) {
           background: 'var(--accent-color, #a855f7)',
           boxShadow: '0 0 10px var(--accent-color, #a855f7)',
           borderRadius: '2px',
-          pointerEvents: 'none'
+          pointerEvents: 'none',
+          opacity: isLoading ? 0.45 : 1,
+          transition: 'opacity 0.2s ease'
         }} 
       />
+
+      {isLoading && (
+        <div className="sonicview-timeline-loading-wrap" aria-hidden="true">
+          <div className="sonicview-timeline-loading-beam" />
+        </div>
+      )}
 
       <div style={{
         position: 'absolute',
@@ -270,9 +272,11 @@ function WavySlider({ value, max, onChange, isPlaying }) {
         backgroundColor: '#ffffff',
         borderRadius: '50%',
         transform: 'translate(-50%, -50%)',
-        boxShadow: '0 2px 8px rgba(0,0,0,0.6)',
+        boxShadow: isLoading
+          ? '0 0 12px var(--accent-color, #a855f7), 0 2px 8px rgba(0,0,0,0.6)'
+          : '0 2px 8px rgba(0,0,0,0.6)',
         pointerEvents: 'none',
-        zIndex: 2
+        zIndex: 3
       }} />
     </div>
   );
@@ -2262,6 +2266,7 @@ function App({ onCloseWeb } = {}) {
         setIsLoadingStream(false);
       } else if (event === 'pause') {
         setIsPlaying(false);
+        setIsLoadingStream(false);
       } else if (event === 'error' && currentPlayingTrack?.id && !currentPlayingTrack.isOffline) {
         const failedTrack = currentPlayingTrack;
         const attemptKey = `${playSessionRef.current}:${failedTrack.id}`;
@@ -4168,10 +4173,16 @@ function App({ onCloseWeb } = {}) {
           }}
         >
           {/* Progress bar line at bottom */}
-          <div 
-            className="sonicview-mini-progress"
-            style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
-          />
+          <div className="sonicview-mini-progress-track">
+            <div 
+              className="sonicview-mini-progress"
+              style={{
+                width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%`,
+                opacity: isLoadingStream ? 0.45 : 1
+              }}
+            />
+            {isLoadingStream && <div className="sonicview-mini-glow-beam" aria-hidden="true" />}
+          </div>
 
           <div
             key={`mini-${trackTransition.key}`}
@@ -4552,7 +4563,8 @@ function App({ onCloseWeb } = {}) {
                       value={currentTime} 
                       max={duration || 100} 
                       onChange={handleSeek} 
-                      isPlaying={isPlaying} 
+                      isPlaying={isPlaying}
+                      isLoading={isLoadingStream}
                     />
                   </div>
                   <span className="pill-time">{formatTime(duration)}</span>

@@ -2667,14 +2667,106 @@ body {
   transform: scale(0.985);
 }
 
+.sonicview-mini-progress-track {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  pointer-events: none;
+}
+
 .sonicview-mini-progress {
   position: absolute;
   bottom: 0;
   left: 0;
-  height: 2.5px;
+  height: 3px;
   background: var(--accent-color, #a855f7);
   box-shadow: 0 0 8px var(--accent-color, #a855f7);
   border-radius: 0 2px 2px 0;
+  transition: opacity 0.2s ease;
+}
+
+.sonicview-mini-glow-beam {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 38%;
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--accent-color, #a855f7) 30%,
+    #ffffff 55%,
+    var(--accent-color, #a855f7) 80%,
+    transparent 100%
+  );
+  box-shadow: 0 0 12px var(--accent-color, #a855f7), 0 0 6px rgba(255, 255, 255, 0.85);
+  will-change: transform, opacity;
+  animation: sonicviewTimelineGlow 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.sonicview-slider-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 2px;
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.sonicview-slider-track.loading {
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.08);
+}
+
+.sonicview-timeline-loading-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 16px;
+  transform: translateY(-50%);
+  overflow: hidden;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  z-index: 1;
+}
+
+.sonicview-timeline-loading-beam {
+  width: 36%;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--accent-color, #a855f7) 25%,
+    #ffffff 52%,
+    var(--accent-color, #a855f7) 78%,
+    transparent 100%
+  );
+  box-shadow: 0 0 14px var(--accent-color, #a855f7), 0 0 7px rgba(255, 255, 255, 0.9);
+  will-change: transform, opacity;
+  animation: sonicviewTimelineGlow 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes sonicviewTimelineGlow {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(300%);
+    opacity: 0.75;
+  }
 }
 
 .sonicview-mini-track-stage {
