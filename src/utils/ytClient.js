@@ -131,8 +131,9 @@ const FORBIDDEN_KEYWORDS = [
 ];
 
 const SHORT_WORD_FORBIDDEN = new Set(['mix', 'dj', '8d', 'cover', 'remix', 'lofi', 'live']);
-const EXPLICIT_VARIANT_TOKENS = ['slowed', 'reverb', 'remix', 'lofi', 'lo-fi', 'mashup', 'mixtape', 'cover', 'karaoke', 'instrumental', '8d', 'sped up', 'speed up', 'unplugged', 'live', ' x '];
+const EXPLICIT_VARIANT_TOKENS = ['slowed', 'reverb', 'remix', 'lofi', 'lo-fi', 'mashup', 'mixtape', 'cover', 'karaoke', 'instrumental', '8d', 'sped up', 'speed up', 'unplugged', 'live', ' x ', 'extended'];
 const MASHUP_TITLE_REGEX = /\S+\s+x\s+\S+/i;
+const VARIANT_EDITION_REGEX = /\((?:[^)]*\b(?:live|acoustic|concert|tour|session|sessions|unplugged|tiny desk|victoria'?s secret|vmas|amas|grammys|snl|bbmas|festival|coachella|lollapalooza|glastonbury|performance|rehearsal|soundcheck|medley|karaoke|instrumental|sped up|speed up|slowed|reverb|lofi|lo-fi|remix|nightcore|8d|extended|edit|cover|tribute|remake)\b[^)]*)\)|\[(?:[^\]]*\b(?:live|acoustic|concert|tour|session|sessions|unplugged|remix|slowed|reverb|lofi|lo-fi|cover|karaoke|instrumental|8d|extended|edit)\b[^\]]*)\]|\b(?:live\s+(?:at|from|in|on|performance)\b|official\s+live|extended\s+mix|8d\s+audio)\b/i;
 
 function hasVariantIntent(qClean) {
   return EXPLICIT_VARIANT_TOKENS.some(tok => qClean.includes(tok));
@@ -275,6 +276,9 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
   const subtitle = (track.rawSubtitle || '').toLowerCase();
   const coreStr = `${title} ${artist}`.trim();
 
+  const variantWanted = hasVariantIntent(qLower);
+  const isUnwantedVariant = !variantWanted && VARIANT_EDITION_REGEX.test(title);
+
   const qTokens = cleanTokens(qLower);
   const expTokens = expLower ? cleanTokens(expLower) : [];
   const coreTokens = cleanTokens(coreStr);
@@ -292,19 +296,24 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
 
   let score = 0.0;
 
-  // 1. Exact Phrase & Contiguous Match Hierarchy
-  if (titleClean === qLower || title === qLower) {
-    score += 260.0;
-  } else if (titleClean.startsWith(qLower) || title.startsWith(qLower)) {
-    score += 245.0;
-  } else if (artist === qLower || artist.startsWith(qLower)) {
-    score += 235.0;
-  } else if (expLower && (titleClean === expLower || titleClean.startsWith(expLower))) {
-    score += 225.0;
-  } else if (titleClean.includes(qLower) || title.includes(qLower)) {
-    score += 205.0;
-  } else if (expLower && title.includes(expLower)) {
-    score += 180.0;
+  // 1. Exact Phrase & Contiguous Match Hierarchy (studio tracks earn full exact-title credit; live/variant uploads do not)
+  if (!isUnwantedVariant) {
+    if (titleClean === qLower || title === qLower) {
+      score += 260.0;
+    } else if (titleClean.startsWith(qLower) || title.startsWith(qLower)) {
+      score += 245.0;
+    } else if (artist === qLower || artist.startsWith(qLower)) {
+      score += 235.0;
+    } else if (expLower && (titleClean === expLower || titleClean.startsWith(expLower))) {
+      score += 225.0;
+    } else if (titleClean.includes(qLower) || title.includes(qLower)) {
+      score += 205.0;
+    } else if (expLower && title.includes(expLower)) {
+      score += 180.0;
+    }
+  } else {
+    // Heavily demote unintended live concerts / acoustics / edits so official studio tracks always rank #1
+    score -= 550.0;
   }
 
   // 2. Token + Phrase Similarity
@@ -314,8 +323,9 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
 
   const totalViews = parseTrackViewCount(track);
   const isVerifiedAliasTopResult =
-    (track._isTopCard && !isForbiddenResult(title, artist, qLower)) ||
-    (ytIndex === 0 && totalViews >= 5_000_000);
+    !isUnwantedVariant &&
+    ((track._isTopCard && !isForbiddenResult(title, artist, qLower)) ||
+      (ytIndex === 0 && totalViews >= 5_000_000));
 
   // 3. Heavy suppression for weak partial/unrelated filler, while respecting YouTube Top Card & #0 mega-hits
   if (!isVerifiedAliasTopResult) {
@@ -326,16 +336,26 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
     }
   }
 
-  if (track._isTopCard) {
+  if (track._isTopCard && !isUnwantedVariant) {
     score += 110.0;
   }
-  // Prefer studio Song audio tracks over Video uploads when both match well
-  if (!track._isVideoCard) {
+  // Prefer official Songs-tab studio tracks over Video / ALL-tab uploads when both match well
+  if (!track._isVideoCard && !isUnwantedVariant) {
     score += 75.0;
+  }
+  if (track._fromSongsTab && !isUnwantedVariant) {
+    if (track._songsTabIdx === 0 && (relTitle >= 0.7 || bestCoreRel >= 0.65)) {
+      score += 140.0;
+    } else if (track._songsTabIdx <= 2 && relTitle >= 0.85) {
+      score += 45.0;
+    }
+    if (relTitle >= 0.85 && FAMOUS_ARTISTS.some(fa => artist.includes(fa))) {
+      score += 90.0;
+    }
   }
 
   // 4. Play/View Dominance + Relative Knockoff Cover Suppression
-  if (totalViews > 0) {
+  if (totalViews > 0 && !isUnwantedVariant) {
     score += Math.log10(Math.max(10, totalViews)) * 30.0;
     if (totalViews < 5000) score -= 130.0;
     // Penalize low-play copycats/covers trying to match a massive hit title verbatim
@@ -344,7 +364,7 @@ export function scoreTrackPopularity(track, query, ytIndex = 0, expandedQuery = 
     } else if (maxViewsInBatch >= 20_000_000 && totalViews < maxViewsInBatch * 0.05 && totalViews < 3_000_000 && !track._isTopCard) {
       score -= 75.0;
     }
-  } else {
+  } else if (totalViews <= 0 && !track._fromSongsTab && !track._isTopCard) {
     score -= 30.0;
   }
 
@@ -426,6 +446,8 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0, options = {}) 
             views: viewsStr,
             rawSubtitle: subtitle,
             _isTopCard: true,
+            _fromSongsTab: !fromAllTab,
+            _songsTabIdx: !fromAllTab ? rawIdx : 99,
             _isVideoCard: /\bvideo\b/i.test(subtitle),
             _ytIdx: rawIdx++
           });
@@ -450,6 +472,7 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0, options = {}) 
       const isVideoItem = /^video\b|\bvideo\s*•/i.test(subtitle.trim());
       const isSongItem = /^song\b|\bsong\s*•/i.test(subtitle.trim());
       if (fromAllTab && !isCardSection && !isSongItem && !isVideoItem) continue;
+      const hasViewMeta = /\b(views?|plays?)\b/i.test(subtitle);
 
       const viewMatch = combinedMeta.match(/([\d\.]+)\s*([kmb])\s*(views?|plays?)/i);
       const viewsStr = viewMatch ? `${viewMatch[1]}${viewMatch[2].toUpperCase()}` : '';
@@ -498,7 +521,9 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0, options = {}) 
         year,
         views: viewsStr,
         rawSubtitle: combinedMeta,
-        _isVideoCard: Boolean(fromAllTab && isVideoItem),
+        _fromSongsTab: !fromAllTab,
+        _songsTabIdx: !fromAllTab ? rawIdx : 99,
+        _isVideoCard: Boolean(fromAllTab && !isSongItem && (isVideoItem || hasViewMeta)),
         _ytIdx: rawIdx++
       });
     }
@@ -630,10 +655,13 @@ export async function searchYouTubeMusic(query, options = {}) {
         if (!existing) {
           byId.set(s.id, { ...s });
         } else {
+          const mergedFromSongs = Boolean(existing._fromSongsTab || s._fromSongsTab);
           byId.set(s.id, {
             ...existing,
             _isTopCard: Boolean(existing._isTopCard || s._isTopCard),
-            _isVideoCard: Boolean(existing._isVideoCard && s._isVideoCard),
+            _fromSongsTab: mergedFromSongs,
+            _songsTabIdx: Math.min(existing._songsTabIdx ?? 99, s._songsTabIdx ?? 99),
+            _isVideoCard: mergedFromSongs ? false : Boolean(existing._isVideoCard && s._isVideoCard),
             views: existing.views || s.views,
             year: existing.year || s.year,
             rawSubtitle: (existing.rawSubtitle?.length || 0) >= (s.rawSubtitle?.length || 0) ? existing.rawSubtitle : s.rawSubtitle,
@@ -701,6 +729,7 @@ export async function searchYouTubeMusic(query, options = {}) {
           const rTitle = (rel.title || '').toLowerCase();
           const rArtist = (rel.artist || '').toLowerCase();
           if (isForbiddenResult(rTitle, rArtist, qClean)) continue;
+          if (!variantMode && VARIANT_EDITION_REGEX.test(rTitle)) continue;
           const relKey = normSongKey(rel.title, rel.artist);
           if (relKey && directKeys.has(relKey)) continue;
           const rTitleNorm = rTitle.replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^a-z0-9]/g, '');
