@@ -4694,20 +4694,20 @@ function App({ onCloseWeb } = {}) {
 
             {/* Right: Multi-Tab Experience (Lyrics | Up Next Queue) */}
             <div className="full-player-right">
-              <div className="full-player-tab-bar" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '1.25rem', paddingBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+              <div className="full-player-tab-bar" style={{ display: 'flex', alignItems: 'center', gap: '12px', width: '100%', marginBottom: '1rem', paddingBottom: '0.85rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
                 <button 
                   className={`sonicview-chip ${fullPlayerTab === 'lyrics' ? 'active' : ''}`}
                   onClick={() => setFullPlayerTab('lyrics')}
-                  style={{ gap: '6px', fontSize: '0.85rem' }}
+                  style={{ flex: 1, justifyContent: 'center', gap: '8px', fontSize: '0.96rem', fontWeight: 700, padding: '10px 16px' }}
                 >
-                  <Mic2 size={15} /> Lyrics
+                  <Mic2 size={17} /> Lyrics
                 </button>
                 <button 
                   className={`sonicview-chip ${fullPlayerTab === 'queue' ? 'active' : ''}`}
                   onClick={() => setFullPlayerTab('queue')}
-                  style={{ gap: '6px', fontSize: '0.85rem', marginLeft: '20px' }}
+                  style={{ flex: 1, justifyContent: 'center', gap: '8px', fontSize: '0.96rem', fontWeight: 700, padding: '10px 16px' }}
                 >
-                  <ListMusic size={15} /> Up Next {activeQueue.length > 0 && `(${Math.max(0, activeQueue.length - 1)})`}
+                  <ListMusic size={17} /> Up Next {activeQueue.length > 0 && `(${Math.max(0, activeQueue.length - 1)})`}
                 </button>
               </div>
 

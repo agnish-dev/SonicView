@@ -3001,13 +3001,9 @@ body {
 /* Full Player Multi-Tab Enhancements */
 .full-player-tab-bar {
   display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-}
-.full-player-tab-bar::-webkit-scrollbar {
-  display: none;
+  width: 100%;
+  gap: 12px;
+  overflow: visible;
 }
 
 .full-player-queue-container::-webkit-scrollbar,
@@ -3787,9 +3783,9 @@ body {
   }
 
   .full-player-right {
-    padding: 1rem;
-    height: min(460px, 60dvh);
-    min-height: 360px;
+    padding: 1.1rem;
+    height: min(520px, 64dvh);
+    min-height: 400px;
     overflow: hidden;
     box-sizing: border-box;
   }
@@ -3801,14 +3797,17 @@ body {
   }
 
   .full-player-tab-bar {
-    gap: 6px !important;
+    gap: 10px !important;
+    width: 100%;
   }
 
   .full-player-tab-bar .sonicview-chip {
-    padding: 5px 10px !important;
-    font-size: 0.76rem !important;
+    flex: 1 !important;
+    justify-content: center !important;
+    padding: 10px 14px !important;
+    font-size: 0.94rem !important;
+    font-weight: 700 !important;
     white-space: nowrap;
-    flex-shrink: 0;
   }
 }
 
