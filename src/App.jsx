@@ -415,9 +415,15 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll =
 
   useEffect(() => {
     if (autoScroll && activeIndex !== -1 && containerRef.current) {
-      const activeEl = containerRef.current.querySelector('.lyric-line.active');
+      const container = containerRef.current;
+      const activeEl = container.querySelector('.lyric-line.active');
       if (activeEl) {
-        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const targetTop =
+          activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2;
+        container.scrollTo({
+          top: Math.max(0, targetTop),
+          behavior: 'smooth'
+        });
       }
     }
   }, [activeIndex, autoScroll]);

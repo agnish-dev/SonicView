@@ -3788,9 +3788,16 @@ body {
 
   .full-player-right {
     padding: 1rem;
-    min-height: 380px;
-    overflow: visible;
+    height: min(460px, 60dvh);
+    min-height: 360px;
+    overflow: hidden;
     box-sizing: border-box;
+  }
+
+  .synced-lyrics-container {
+    min-height: 0;
+    padding: 2rem 0.5rem 5rem;
+    overscroll-behavior-y: contain;
   }
 
   .full-player-tab-bar {
