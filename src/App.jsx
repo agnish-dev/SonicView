@@ -273,7 +273,7 @@ function WavySlider({ value, max, onChange, isPlaying, isLoading = false }) {
         borderRadius: '50%',
         transform: 'translate(-50%, -50%)',
         boxShadow: isLoading
-          ? '0 0 12px var(--accent-color, #a855f7), 0 2px 8px rgba(0,0,0,0.6)'
+          ? '0 0 12px rgba(255, 255, 255, 0.9), 0 2px 8px rgba(0,0,0,0.6)'
           : '0 2px 8px rgba(0,0,0,0.6)',
         pointerEvents: 'none',
         zIndex: 3
