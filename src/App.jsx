@@ -1254,7 +1254,7 @@ function App({ onCloseWeb } = {}) {
   }, [activeLanguage, activeRegion]);
 
   const [showFullPlayer, setShowFullPlayer] = useState(false);
-  const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'dna'
+  const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'queue'
   const [currentLyrics, setCurrentLyrics] = useState(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
 
@@ -4726,9 +4726,9 @@ function App({ onCloseWeb } = {}) {
               </div>
             </div>
 
-            {/* Right: Multi-Tab Experience (Lyrics | Up Next Queue | 3D Music DNA) */}
+            {/* Right: Multi-Tab Experience (Lyrics | Up Next Queue) */}
             <div className="full-player-right">
-              <div className="full-player-tab-bar" style={{ display: 'flex', gap: '8px', marginBottom: '1.25rem', paddingBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+              <div className="full-player-tab-bar" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '1.25rem', paddingBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
                 <button 
                   className={`sonicview-chip ${fullPlayerTab === 'lyrics' ? 'active' : ''}`}
                   onClick={() => setFullPlayerTab('lyrics')}
@@ -4739,16 +4739,9 @@ function App({ onCloseWeb } = {}) {
                 <button 
                   className={`sonicview-chip ${fullPlayerTab === 'queue' ? 'active' : ''}`}
                   onClick={() => setFullPlayerTab('queue')}
-                  style={{ gap: '6px', fontSize: '0.85rem' }}
+                  style={{ gap: '6px', fontSize: '0.85rem', marginLeft: '20px' }}
                 >
                   <ListMusic size={15} /> Up Next {activeQueue.length > 0 && `(${Math.max(0, activeQueue.length - 1)})`}
-                </button>
-                <button 
-                  className={`sonicview-chip ${fullPlayerTab === 'dna' ? 'active' : ''}`}
-                  onClick={() => setFullPlayerTab('dna')}
-                  style={{ gap: '6px', fontSize: '0.85rem' }}
-                >
-                  <Activity size={15} /> 3D DNA
                 </button>
               </div>
 
@@ -4895,89 +4888,6 @@ function App({ onCloseWeb } = {}) {
                   </div>
                 );
               })()}
-
-              {fullPlayerTab === 'dna' && (
-                <div className="full-player-dna-tab" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem', paddingRight: '4px' }}>
-                  <div style={{ borderRadius: '16px', overflow: 'hidden', background: 'rgba(0,0,0,0.3)', height: '260px', position: 'relative' }}>
-                    <DNACanvas accentColor={appSettings.accentColor} visualizerStyle={appSettings.visualizerStyle || 'dna'} />
-                  </div>
-
-                  {analysisResult ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      <div className="sonicview-chips-row" style={{ flexWrap: 'wrap' }}>
-                        <span className="sonicview-chip active">{analysisResult.mood}</span>
-                        <span className="sonicview-chip">{analysisResult.language || 'Global'}</span>
-                        <span className="sonicview-chip">Tempo: {analysisResult.stats?.tempo} BPM</span>
-                      </div>
-
-                      <p style={{ color: 'rgba(255, 255, 255, 0.75)', fontSize: '0.9rem', lineHeight: 1.5 }}>
-                        {analysisResult.description}
-                      </p>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', background: 'rgba(255,255,255,0.03)', padding: '1rem', borderRadius: '14px' }}>
-                        <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
-                            <span>Energy</span>
-                            <span>{Math.round((analysisResult.stats?.energy || 0.7) * 100)}%</span>
-                          </div>
-                          <div style={{ height: '5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
-                            <div style={{ width: `${Math.round((analysisResult.stats?.energy || 0.7) * 100)}%`, height: '100%', background: 'var(--accent-color)' }} />
-                          </div>
-                        </div>
-
-                        <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
-                            <span>Danceability</span>
-                            <span>{Math.round((analysisResult.stats?.danceability || 0.65) * 100)}%</span>
-                          </div>
-                          <div style={{ height: '5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
-                            <div style={{ width: `${Math.round((analysisResult.stats?.danceability || 0.65) * 100)}%`, height: '100%', background: '#ff4081' }} />
-                          </div>
-                        </div>
-
-                        <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
-                            <span>Valence (Positivity)</span>
-                            <span>{Math.round((analysisResult.stats?.valence || 0.5) * 100)}%</span>
-                          </div>
-                          <div style={{ height: '5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
-                            <div style={{ width: `${Math.round((analysisResult.stats?.valence || 0.5) * 100)}%`, height: '100%', background: '#ffeb3b' }} />
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* SonicView Signature: Stats for Nerds */}
-                      <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: '14px', padding: '1rem', border: '1px solid rgba(255,255,255,0.06)' }}>
-                        <div style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--accent-color)', fontWeight: 700, marginBottom: '8px' }}>
-                          Stats for Nerds
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.8rem', color: 'rgba(255,255,255,0.7)' }}>
-                          <div>Quality Tier: <strong style={{ color: '#fff' }}>{(appSettings.audioQuality || 'high').toUpperCase()}</strong></div>
-                          <div>Engine: <strong style={{ color: '#fff' }}>{window.AndroidAudio ? (nativeDebugStatus ? nativeDebugStatus.split('|')[0].trim() : 'ExoPlayer Media3') : 'HTML5 / WebAudio'}</strong></div>
-                          <div>Playback Speed: <strong style={{ color: '#fff' }}>{playbackSpeed}x</strong></div>
-                          <div>Normalization: <strong style={{ color: '#fff' }}>{appSettings.loudnessNormalization ? 'Active' : 'Off'}</strong></div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div style={{ textAlign: 'center', padding: '1.5rem 0', color: 'rgba(255,255,255,0.5)' }}>
-                      <button 
-                        onClick={() => {
-                          setIsAnalyzing(true);
-                          synthesizeMusicDNA(currentPlayingTrack).then(dna => {
-                            setAnalysisResult(dna);
-                            setIsAnalyzing(false);
-                          });
-                        }}
-                        className="sonicview-primary-btn"
-                        style={{ margin: '0 auto', fontSize: '0.85rem' }}
-                      >
-                        <Activity size={16} /> Analyze Sound Architecture
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           </div>
         </div>
