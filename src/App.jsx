@@ -4705,38 +4705,6 @@ function App({ onCloseWeb } = {}) {
                       </>
                     )}
                   </button>
-
-                  <button 
-                    onClick={() => {
-                      setShowFullPlayer(false);
-                      handleTrackSelect(currentPlayingTrack);
-                    }}
-                    className="sonicview-chip"
-                    style={{ gap: '6px', fontSize: '0.82rem' }}
-                  >
-                    <Activity size={14} /> View DNA Profile
-                  </button>
-
-                  <button 
-                    onClick={() => {
-                      if (!isDiscoveryMode) {
-                        handleStartDiscoveryStation(currentPlayingTrack);
-                      } else {
-                        setIsDiscoveryMode(false);
-                      }
-                    }}
-                    className={`sonicview-chip ${isDiscoveryMode ? 'active' : ''}`}
-                    style={isDiscoveryMode ? { 
-                      background: 'rgba(168, 85, 247, 0.25)', 
-                      color: '#c084fc', 
-                      borderColor: 'rgba(168, 85, 247, 0.5)',
-                      gap: '6px', 
-                      fontSize: '0.82rem' 
-                    } : { gap: '6px', fontSize: '0.82rem' }}
-                    title="Infinite novelty discovery based on this track's acoustic DNA"
-                  >
-                    <Compass size={14} /> {isDiscoveryMode ? 'Discovery Active' : 'Start Discovery'}
-                  </button>
                 </div>
 
                 {window.AndroidAudio && nativeDebugStatus && (
