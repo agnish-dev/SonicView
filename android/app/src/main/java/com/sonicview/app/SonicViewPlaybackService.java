@@ -183,6 +183,7 @@ public class SonicViewPlaybackService extends Service {
     private volatile String activeStreamUserAgent = CHROME_MOBILE_UA;
     private final ExecutorService prefetchExecutor = Executors.newSingleThreadExecutor();
     private final ConcurrentHashMap<String, PreloadedStream> preloadedStreams = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Integer> offlineDownloadProgress = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> urlUserAgentMap = new ConcurrentHashMap<>();
     private final AtomicLong prefetchEpoch = new AtomicLong(0);
 
@@ -1920,6 +1921,10 @@ public class SonicViewPlaybackService extends Service {
                 : resolveStreamNative(videoId, quality, title, artist, () -> playSeq.get() != mySeq);
             if (playSeq.get() != mySeq) return;
             if (resolved != null && resolved.url != null && !resolved.url.isEmpty()) {
+                if (videoId != null && !videoId.isEmpty() && !videoId.startsWith("local_") && !videoId.startsWith("jiosaavn:")) {
+                    if (preloadedStreams.size() > 16) preloadedStreams.clear();
+                    preloadedStreams.put(videoId, new PreloadedStream(resolved, System.currentTimeMillis()));
+                }
                 lastError = "";
                 lastEngineSource = (pre != null && resolved == pre.stream)
                     ? resolved.source + "+Cache"
@@ -2056,6 +2061,63 @@ public class SonicViewPlaybackService extends Service {
         return id.replaceAll("[^a-zA-Z0-9._-]", "_");
     }
 
+    public int getOfflineDownloadProgress(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return -1;
+        Integer val = offlineDownloadProgress.get(videoId);
+        return val != null ? val : -1;
+    }
+
+    public boolean hasOfflineTrackNative(String videoId) {
+        return getVerifiedOfflineUri(videoId) != null;
+    }
+
+    private long downloadResolvedStreamToFile(ResolvedStream stream, File tmpAudio, OkHttpClient dlClient, String videoId) throws Exception {
+        if (stream == null || stream.url == null || stream.url.isEmpty()) return -1L;
+        if (tmpAudio.exists()) tmpAudio.delete();
+
+        // Try direct GET first (works cleanly on JioSaavn CDN & most YouTube streams; detects 403 immediately)
+        okhttp3.Request audioReq = new okhttp3.Request.Builder()
+            .url(stream.url)
+            .get()
+            .header("User-Agent", stream.userAgent != null ? stream.userAgent : CHROME_MOBILE_UA)
+            .build();
+
+        long written = 0L;
+        long totalLen = -1L;
+        try (Response resp = dlClient.newCall(audioReq).execute()) {
+            if (!resp.isSuccessful() || resp.body() == null) {
+                return -resp.code();
+            }
+            String ctype = resp.header("Content-Type", "");
+            if (ctype != null && ctype.toLowerCase(Locale.ROOT).contains("text/html")) {
+                return -1L;
+            }
+            totalLen = resp.body().contentLength();
+            try (InputStream in = resp.body().byteStream();
+                 FileOutputStream fos = new FileOutputStream(tmpAudio)) {
+                byte[] buf = new byte[32768];
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    fos.write(buf, 0, read);
+                    written += read;
+                    if (totalLen > 0L) {
+                        int pct = (int) Math.min(96L, Math.max(8L, (written * 90L) / totalLen + 6L));
+                        offlineDownloadProgress.put(videoId, pct);
+                    } else {
+                        int pct = (int) Math.min(90L, 12L + (written / 65536L));
+                        offlineDownloadProgress.put(videoId, pct);
+                    }
+                }
+                fos.flush();
+            }
+        }
+        if (written < 16384L) return -1L;
+        if (totalLen > 0L && written < (long) (totalLen * 0.90)) {
+            return -1L;
+        }
+        return written;
+    }
+
     public JSONObject downloadTrackOfflineNative(String videoId, String quality, String title, String artist, String artUri) {
         JSONObject res = new JSONObject();
         try {
@@ -2065,33 +2127,22 @@ public class SonicViewPlaybackService extends Service {
                 return res;
             }
 
-            ResolvedStream resolved = null;
-            PreloadedStream pre = preloadedStreams.get(videoId);
-            if (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 25 * 60 * 1000L) {
-                resolved = pre.stream;
-            }
-            if (resolved == null) {
-                if (videoId.startsWith("jiosaavn:")) {
-                    String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
-                    if (cdnUrl != null && !cdnUrl.isEmpty()) {
-                        resolved = new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
-                    }
-                } else {
-                    resolved = resolveStreamNative(videoId, quality, title, artist);
-                }
-            }
-            if (resolved == null || resolved.url == null || resolved.url.isEmpty()) {
-                res.put("ok", false);
-                res.put("error", "Could not resolve audio stream on device");
+            String existingUri = getVerifiedOfflineUri(videoId);
+            if (existingUri != null) {
+                offlineDownloadProgress.put(videoId, 100);
+                res.put("ok", true);
+                res.put("audioUri", existingUri);
+                res.put("alreadySaved", true);
                 return res;
             }
+
+            offlineDownloadProgress.put(videoId, 5);
 
             String safeId = sanitizeOfflineId(videoId);
             File audioDir = new File(getFilesDir(), "offline_audio");
             if (!audioDir.exists()) audioDir.mkdirs();
             File finalAudio = new File(audioDir, safeId + ".m4a");
             File tmpAudio = new File(audioDir, safeId + ".m4a.tmp");
-            if (tmpAudio.exists()) tmpAudio.delete();
 
             OkHttpClient dlClient = new OkHttpClient.Builder()
                 .connectionPool(new ConnectionPool(4, 30, TimeUnit.SECONDS))
@@ -2103,50 +2154,61 @@ public class SonicViewPlaybackService extends Service {
                 .followSslRedirects(true)
                 .build();
 
-            okhttp3.Request audioReq = new okhttp3.Request.Builder()
-                .url(resolved.url)
-                .get()
-                .header("User-Agent", resolved.userAgent)
-                .build();
+            List<ResolvedStream> candidates = new ArrayList<>();
+            PreloadedStream pre = preloadedStreams.get(videoId);
+            if (pre != null && (System.currentTimeMillis() - pre.resolvedAtMs) < 25 * 60 * 1000L && pre.stream != null) {
+                candidates.add(pre.stream);
+            }
+            if (videoId.startsWith("jiosaavn:")) {
+                String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
+                if (cdnUrl != null && !cdnUrl.isEmpty()) {
+                    candidates.add(new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)"));
+                }
+            } else {
+                ResolvedStream primary = resolveStreamNative(videoId, quality, title, artist);
+                if (primary != null) candidates.add(primary);
+            }
 
-            long written = 0L;
-            try (Response resp = dlClient.newCall(audioReq).execute()) {
-                if (!resp.isSuccessful() || resp.body() == null) {
-                    res.put("ok", false);
-                    res.put("error", "Audio download failed (HTTP " + resp.code() + ")");
-                    return res;
+            offlineDownloadProgress.put(videoId, 12);
+            long written = -1L;
+            for (ResolvedStream cand : candidates) {
+                written = downloadResolvedStreamToFile(cand, tmpAudio, dlClient, videoId);
+                if (written >= 16384L) break;
+            }
+
+            // Fallback through NewPipe and JioSaavn CDN if primary URL rejected flat GET (e.g. HTTP 403/incomplete)
+            if (written < 16384L && !videoId.startsWith("jiosaavn:")) {
+                ResolvedStream np = resolveNewPipeStreamNative(videoId, quality);
+                if (np != null) {
+                    written = downloadResolvedStreamToFile(np, tmpAudio, dlClient, videoId);
                 }
-                String ctype = resp.header("Content-Type", "");
-                if (ctype != null && ctype.toLowerCase(Locale.ROOT).contains("text/html")) {
-                    res.put("ok", false);
-                    res.put("error", "Stream URL returned invalid content");
-                    return res;
-                }
-                try (InputStream in = resp.body().byteStream();
-                     FileOutputStream fos = new FileOutputStream(tmpAudio)) {
-                    byte[] buf = new byte[32768];
-                    int read;
-                    while ((read = in.read(buf)) != -1) {
-                        fos.write(buf, 0, read);
-                        written += read;
-                    }
-                    fos.flush();
+            }
+            if (written < 16384L) {
+                String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
+                if (cdnUrl != null && !cdnUrl.isEmpty()) {
+                    written = downloadResolvedStreamToFile(
+                        new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)"),
+                        tmpAudio, dlClient, videoId
+                    );
                 }
             }
 
             if (written < 16384L) {
-                tmpAudio.delete();
+                if (tmpAudio.exists()) tmpAudio.delete();
+                offlineDownloadProgress.remove(videoId);
                 res.put("ok", false);
-                res.put("error", "Downloaded audio file was incomplete");
+                res.put("error", "Audio stream unavailable for offline download");
                 return res;
             }
             if (finalAudio.exists()) finalAudio.delete();
             if (!tmpAudio.renameTo(finalAudio)) {
                 tmpAudio.delete();
+                offlineDownloadProgress.remove(videoId);
                 res.put("ok", false);
                 res.put("error", "Could not finalize offline audio file");
                 return res;
             }
+            offlineDownloadProgress.put(videoId, 98);
 
             String artDataUrl = "";
             if (artUri != null && (artUri.startsWith("http://") || artUri.startsWith("https://"))) {
@@ -2175,12 +2237,14 @@ public class SonicViewPlaybackService extends Service {
                 } catch (Throwable ignored) {}
             }
 
+            offlineDownloadProgress.put(videoId, 100);
             res.put("ok", true);
             res.put("audioUri", Uri.fromFile(finalAudio).toString());
             res.put("sizeBytes", written);
             if (!artDataUrl.isEmpty()) res.put("artDataUrl", artDataUrl);
             return res;
         } catch (Throwable t) {
+            offlineDownloadProgress.remove(videoId);
             try {
                 res.put("ok", false);
                 res.put("error", t.getMessage() != null ? t.getMessage() : "Offline download failed");

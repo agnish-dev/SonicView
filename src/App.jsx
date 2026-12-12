@@ -282,6 +282,46 @@ function WavySlider({ value, max, onChange, isPlaying, isLoading = false }) {
   );
 }
 
+/** App-Store-style clockwise progress ring (rotates 0 -> 360 deg once without infinite loop). */
+function AppStoreDownloadRing({ progress = 0 }) {
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const pct = Math.max(4, Math.min(100, Number(progress) || 0));
+  const dashOffset = circumference * (1 - pct / 100);
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 18 18"
+      style={{ display: 'block', flexShrink: 0 }}
+      aria-hidden="true"
+    >
+      <circle
+        cx="9"
+        cy="9"
+        r={radius}
+        fill="none"
+        stroke="rgba(255, 255, 255, 0.22)"
+        strokeWidth="2.2"
+      />
+      <circle
+        cx="9"
+        cy="9"
+        r={radius}
+        fill="none"
+        stroke="#ffffff"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={dashOffset}
+        transform="rotate(-90 9 9)"
+        style={{ transition: 'stroke-dashoffset 0.14s linear' }}
+      />
+      <rect x="6.75" y="6.75" width="4.5" height="4.5" rx="1" fill="#ffffff" />
+    </svg>
+  );
+}
+
 const collectUniqueCovers = (tracksList = [], extraUrls = [], max = 4) => {
   const seen = new Set();
   const out = [];
@@ -675,6 +715,40 @@ function App({ onCloseWeb } = {}) {
 
   const [isAutoplayEnabled, setIsAutoplayEnabled] = useState(() => appSettings.continuousAutoplay !== false);
   const [offlineSaveState, setOfflineSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
+  const [offlineDownloadProgress, setOfflineDownloadProgress] = useState(0);
+
+  useEffect(() => {
+    const trackId = currentPlayingTrack?.id;
+    if (!trackId) {
+      setOfflineSaveState('idle');
+      setOfflineDownloadProgress(0);
+      return;
+    }
+    if (currentPlayingTrack?.isOffline) {
+      setOfflineSaveState('saved');
+      setOfflineDownloadProgress(100);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const hasNative = typeof window !== 'undefined' && typeof window.AndroidAudio?.hasOfflineTrack === 'function'
+          ? Boolean(window.AndroidAudio.hasOfflineTrack(trackId))
+          : false;
+        const dbTrack = await getTrackFromDB(trackId).catch(() => null);
+        if (!cancelled) {
+          if (hasNative || dbTrack?.nativeAudioUri || dbTrack?.audioBlob) {
+            setOfflineSaveState('saved');
+            setOfflineDownloadProgress(100);
+          } else {
+            setOfflineSaveState('idle');
+            setOfflineDownloadProgress(0);
+          }
+        }
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, [currentPlayingTrack?.id, currentPlayingTrack?.isOffline]);
 
   useEffect(() => {
     handleOAuthRedirectHash();
@@ -1723,7 +1797,8 @@ function App({ onCloseWeb } = {}) {
         initWebAudioEQ(audioRef.current);
       } catch (e) {}
     }
-    setOfflineSaveState('idle');
+    setOfflineSaveState(track?.isOffline ? 'saved' : 'idle');
+    setOfflineDownloadProgress(track?.isOffline ? 100 : 0);
     setStreamUrl(null);
     setCurrentTime(0);
     setDuration(0);
@@ -4602,35 +4677,60 @@ function App({ onCloseWeb } = {}) {
                     disabled={offlineSaveState === 'saving'}
                     onClick={async (e) => {
                       e.stopPropagation();
-                      if (offlineSaveState === 'saving') return;
+                      if (offlineSaveState === 'saving' || offlineSaveState === 'saved' || !currentPlayingTrack?.id) return;
+                      const trackSnapshot = currentPlayingTrack;
                       setOfflineSaveState('saving');
+                      setOfflineDownloadProgress(6);
+
+                      let pollTimer = null;
+                      const finishWithSingleClockwiseSweep = async () => {
+                        setOfflineDownloadProgress(100);
+                        await new Promise((r) => setTimeout(r, 340));
+                        setOfflineSaveState('saved');
+                      };
+
                       try {
+                        pollTimer = setInterval(() => {
+                          setOfflineDownloadProgress((prev) => {
+                            let target = prev + 4;
+                            if (typeof window !== 'undefined' && typeof window.AndroidAudio?.getOfflineDownloadProgress === 'function') {
+                              const nativePct = Number(window.AndroidAudio.getOfflineDownloadProgress(trackSnapshot.id));
+                              if (Number.isFinite(nativePct) && nativePct >= 0) {
+                                target = Math.max(prev, Math.min(96, nativePct));
+                              }
+                            }
+                            return Math.min(94, Math.max(prev, target));
+                          });
+                        }, 110);
+
                         if (typeof window !== 'undefined' && typeof window.AndroidAudio?.downloadOfflineTrackAsync === 'function') {
                           const nativeRes = await callNativeAsync(
                             'downloadOfflineTrackAsync',
                             [
-                              currentPlayingTrack.id,
+                              trackSnapshot.id,
                               audioQuality,
-                              currentPlayingTrack.title || 'SonicView',
-                              currentPlayingTrack.artist || '',
-                              currentPlayingTrack.art || ''
+                              trackSnapshot.title || 'SonicView',
+                              trackSnapshot.artist || '',
+                              trackSnapshot.art || ''
                             ],
                             180000
                           );
                           if (!nativeRes?.ok || !nativeRes?.audioUri) {
                             throw new Error(nativeRes?.error || 'Audio stream unavailable for offline download');
                           }
-                          await saveTrackToDB(currentPlayingTrack, null, null, {
+                          await saveTrackToDB(trackSnapshot, null, null, {
                             audioUri: nativeRes.audioUri,
-                            artDataUrl: nativeRes.artDataUrl || currentPlayingTrack.art || ''
+                            artDataUrl: nativeRes.artDataUrl || trackSnapshot.art || ''
                           });
-                          setOfflineSaveState('saved');
+                          clearInterval(pollTimer);
+                          pollTimer = null;
+                          await finishWithSingleClockwiseSweep();
                           return;
                         }
 
                         let resolvedUrl = (streamUrl && !streamUrl.startsWith('native://')) ? streamUrl : null;
-                        if (!resolvedUrl && currentPlayingTrack?.id) {
-                          resolvedUrl = await resolveDirectAudioUrlClient(currentPlayingTrack.id, audioQuality);
+                        if (!resolvedUrl && trackSnapshot?.id) {
+                          resolvedUrl = await resolveDirectAudioUrlClient(trackSnapshot.id, audioQuality);
                         }
                         let blob = null;
                         if (resolvedUrl) {
@@ -4648,27 +4748,45 @@ function App({ onCloseWeb } = {}) {
                           if (res.ok) blob = await res.blob();
                         }
                         if (!blob) throw new Error('Audio stream unavailable for offline download');
-                        let imgRes = await fetch(currentPlayingTrack.art).catch(() => null);
+                        let imgRes = await fetch(trackSnapshot.art).catch(() => null);
                         if ((!imgRes || !imgRes.ok) && isReachableBackend(base)) {
-                          imgRes = await customFetch(`${base}/api/proxy_stream?url=${encodeURIComponent(currentPlayingTrack.art)}`);
+                          imgRes = await customFetch(`${base}/api/proxy_stream?url=${encodeURIComponent(trackSnapshot.art)}`);
                         }
                         const imgBlob = imgRes && imgRes.ok ? await imgRes.blob() : null;
-                        await saveTrackToDB(currentPlayingTrack, blob, imgBlob);
-                        setOfflineSaveState('saved');
+                        await saveTrackToDB(trackSnapshot, blob, imgBlob);
+                        clearInterval(pollTimer);
+                        pollTimer = null;
+                        await finishWithSingleClockwiseSweep();
                       } catch {
+                        if (pollTimer) clearInterval(pollTimer);
+                        setOfflineDownloadProgress(0);
                         setOfflineSaveState('error');
                         setTimeout(() => setOfflineSaveState('idle'), 2000);
                       }
                     }}
                     className="sonicview-chip"
-                    style={{ gap: '6px', fontSize: '0.82rem' }}
+                    style={{
+                      gap: '8px',
+                      fontSize: '0.82rem',
+                      ...(offlineSaveState === 'saved' ? {
+                        borderColor: 'rgba(74, 222, 128, 0.4)',
+                        background: 'rgba(74, 222, 128, 0.12)',
+                        color: '#86efac'
+                      } : {})
+                    }}
                   >
                     {offlineSaveState === 'saving' ? (
-                      '⏳ Saving...'
+                      <>
+                        <AppStoreDownloadRing progress={offlineDownloadProgress} />
+                        <span>Downloading...</span>
+                      </>
                     ) : offlineSaveState === 'saved' ? (
-                      '✅ Saved'
+                      <>
+                        <CheckCircle2 size={15} color="#4ade80" />
+                        <span>Downloaded</span>
+                      </>
                     ) : offlineSaveState === 'error' ? (
-                      '❌ Failed'
+                      'Failed — Retry'
                     ) : (
                       <>
                         <Download size={14} /> Download Offline

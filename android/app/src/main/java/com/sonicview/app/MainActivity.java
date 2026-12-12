@@ -692,6 +692,29 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public int getOfflineDownloadProgress(String videoId) {
+            try {
+                SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                return service != null ? service.getOfflineDownloadProgress(videoId) : -1;
+            } catch (Throwable ignored) {
+                return -1;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean hasOfflineTrack(String videoId) {
+            try {
+                SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                if (service != null) return service.hasOfflineTrackNative(videoId);
+                String safeId = videoId != null ? videoId.replaceAll("[^a-zA-Z0-9._-]", "_") : "track";
+                File f = new File(new File(getFilesDir(), "offline_audio"), safeId + ".m4a");
+                return f.exists() && f.isFile() && f.length() >= 16384L;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
         public boolean deleteOfflineTrack(String videoId) {
             try {
                 SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
