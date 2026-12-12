@@ -4693,16 +4693,15 @@ function App({ onCloseWeb } = {}) {
                       try {
                         pollTimer = setInterval(() => {
                           setOfflineDownloadProgress((prev) => {
-                            let target = prev + 4;
                             if (typeof window !== 'undefined' && typeof window.AndroidAudio?.getOfflineDownloadProgress === 'function') {
                               const nativePct = Number(window.AndroidAudio.getOfflineDownloadProgress(trackSnapshot.id));
                               if (Number.isFinite(nativePct) && nativePct >= 0) {
-                                target = Math.max(prev, Math.min(96, nativePct));
+                                return Math.max(prev, Math.min(98, nativePct));
                               }
                             }
-                            return Math.min(94, Math.max(prev, target));
+                            return Math.min(55, prev + 2);
                           });
-                        }, 110);
+                        }, 100);
 
                         if (typeof window !== 'undefined' && typeof window.AndroidAudio?.downloadOfflineTrackAsync === 'function') {
                           const nativeRes = await callNativeAsync(

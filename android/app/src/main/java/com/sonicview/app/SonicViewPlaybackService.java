@@ -2071,15 +2071,99 @@ public class SonicViewPlaybackService extends Service {
         return getVerifiedOfflineUri(videoId) != null;
     }
 
+    private static long parseTotalLengthFromContentRange(String contentRange) {
+        if (contentRange == null) return -1L;
+        int slash = contentRange.lastIndexOf('/');
+        if (slash < 0 || slash >= contentRange.length() - 1) return -1L;
+        String tail = contentRange.substring(slash + 1).trim();
+        if ("*".equals(tail)) return -1L;
+        try {
+            return Long.parseLong(tail);
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
     private long downloadResolvedStreamToFile(ResolvedStream stream, File tmpAudio, OkHttpClient dlClient, String videoId) throws Exception {
         if (stream == null || stream.url == null || stream.url.isEmpty()) return -1L;
         if (tmpAudio.exists()) tmpAudio.delete();
 
-        // Try direct GET first (works cleanly on JioSaavn CDN & most YouTube streams; detects 403 immediately)
+        String ua = stream.userAgent != null ? stream.userAgent : CHROME_MOBILE_UA;
+        boolean isGoogleVideo = stream.url.contains("googlevideo.com");
+
+        if (isGoogleVideo) {
+            // Chunked 512KB Range requests bypass YouTube's single-GET ~66KB/s bandwidth throttle
+            final long CHUNK_SIZE = 524288L;
+            long offset = 0L;
+            long totalLen = -1L;
+            try (FileOutputStream fos = new FileOutputStream(tmpAudio)) {
+                while (true) {
+                    long endByte = (totalLen > 0L)
+                        ? Math.min(offset + CHUNK_SIZE - 1L, totalLen - 1L)
+                        : (offset + CHUNK_SIZE - 1L);
+                    okhttp3.Request chunkReq = new okhttp3.Request.Builder()
+                        .url(stream.url)
+                        .get()
+                        .header("User-Agent", ua)
+                        .header("Range", "bytes=" + offset + "-" + endByte)
+                        .build();
+                    long chunkWritten = 0L;
+                    try (Response resp = dlClient.newCall(chunkReq).execute()) {
+                        if (resp.code() == 416) {
+                            break;
+                        }
+                        if (!resp.isSuccessful() || resp.body() == null) {
+                            return -resp.code();
+                        }
+                        String ctype = resp.header("Content-Type", "");
+                        if (ctype != null && ctype.toLowerCase(Locale.ROOT).contains("text/html")) {
+                            return -1L;
+                        }
+                        if (totalLen <= 0L) {
+                            totalLen = parseTotalLengthFromContentRange(resp.header("Content-Range", ""));
+                            if (totalLen <= 0L && resp.code() == 200) {
+                                totalLen = resp.body().contentLength();
+                            }
+                        }
+                        boolean isFullSingleResponse = (resp.code() == 200);
+                        try (InputStream in = resp.body().byteStream()) {
+                            byte[] buf = new byte[32768];
+                            int read;
+                            while ((read = in.read(buf)) != -1) {
+                                fos.write(buf, 0, read);
+                                chunkWritten += read;
+                                offset += read;
+                                if (totalLen > 0L) {
+                                    int pct = (int) Math.min(96L, Math.max(8L, (offset * 88L) / totalLen + 8L));
+                                    offlineDownloadProgress.put(videoId, pct);
+                                } else {
+                                    int pct = (int) Math.min(90L, 12L + (offset / 65536L));
+                                    offlineDownloadProgress.put(videoId, pct);
+                                }
+                            }
+                        }
+                        if (isFullSingleResponse || chunkWritten == 0L) {
+                            break;
+                        }
+                        if (totalLen > 0L && offset >= totalLen) {
+                            break;
+                        }
+                        if (chunkWritten < CHUNK_SIZE && totalLen <= 0L) {
+                            break;
+                        }
+                    }
+                }
+                fos.flush();
+            }
+            if (offset < 16384L) return -1L;
+            if (totalLen > 0L && offset < (long) (totalLen * 0.90)) return -1L;
+            return offset;
+        }
+
         okhttp3.Request audioReq = new okhttp3.Request.Builder()
             .url(stream.url)
             .get()
-            .header("User-Agent", stream.userAgent != null ? stream.userAgent : CHROME_MOBILE_UA)
+            .header("User-Agent", ua)
             .build();
 
         long written = 0L;
