@@ -31,6 +31,7 @@ import {
   generateUniqueFeed, 
   getInstantPersonalizedFeed,
   invalidateFeedCache,
+  shuffleForSession,
   getTimeOfDayContext 
 } from './utils/personalization.js';
 import { 
@@ -524,6 +525,18 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll =
 const INDIAN_LANGUAGES = ['Hindi', '90s', 'Punjabi', 'Tamil', 'Telugu', 'Bengali', 'Malayalam', 'Kannada', 'Marathi', 'Gujarati', 'Bhojpuri', 'Odia', 'Urdu', 'Haryanvi'];
 const GLOBAL_LANGUAGES = ['English', 'Spanish', 'Korean', 'Japanese', 'French', 'Arabic', 'German', 'Turkish'];
 
+const checkDeviceOnline = () => {
+  try {
+    if (typeof window !== 'undefined' && typeof window.AndroidAudio?.isNetworkAvailable === 'function') {
+      return Boolean(window.AndroidAudio.isNetworkAvailable());
+    }
+  } catch {}
+  if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
+    return navigator.onLine;
+  }
+  return true;
+};
+
 const SONICVIEW_MOODS = [
   { label: 'Trending', icon: Flame },
   { label: 'Energize', icon: Zap },
@@ -622,11 +635,14 @@ function App({ onCloseWeb } = {}) {
   };
 
   // SonicView Navigation: 'home' | 'search' | 'library' | 'settings'
-  const [activeTab, setActiveTab] = useState('home');
+  const [activeTab, setActiveTab] = useState(() => (checkDeviceOnline() ? 'home' : 'library'));
   const [backExitToast, setBackExitToast] = useState(false);
-  const tabHistoryRef = useRef(['home']);
+  const tabHistoryRef = useRef(checkDeviceOnline() ? ['home'] : ['library']);
   const lastBackPressAtRef = useRef(0);
   const backToastTimerRef = useRef(null);
+  const wasOnlineRef = useRef(checkDeviceOnline());
+  const lastFeedRefreshAtRef = useRef(Date.now());
+  const [homeSessionTick, setHomeSessionTick] = useState(0);
 
   const focusSearchInput = () => {
     const applyFocus = () => {
@@ -1124,33 +1140,93 @@ function App({ onCloseWeb } = {}) {
   const [regionalSongs, setRegionalSongs] = useState(() => initialFeed.quickPicks || []);
   const [isRegionalLoading, setIsRegionalLoading] = useState(false);
 
+  const applyFeedSnapshot = (feedData) => {
+    if (!feedData) return;
+    if (feedData.profile) setUserTaste(feedData.profile);
+    if (feedData.listenerDNA) setListenerDNA(feedData.listenerDNA);
+    if (feedData.timeContext) setTimeContext(feedData.timeContext);
+    if (feedData.greeting) setGreetingText(feedData.greeting);
+    if (feedData.greetingSub) setGreetingSubText(feedData.greetingSub);
+
+    if (feedData.quickPicks && feedData.quickPicks.length > 0) {
+      setRegionalSongs(feedData.quickPicks);
+      feedData.quickPicks.slice(0, 3).forEach(s => prefetchTrackStream(s.id));
+    }
+    if (feedData.similarArtistPicks && feedData.similarArtistPicks.length > 0) {
+      setSimilarArtistSongs(feedData.similarArtistPicks);
+    }
+    if (feedData.timeOfDayPicks && feedData.timeOfDayPicks.length > 0) {
+      setTimeOfDaySongs(feedData.timeOfDayPicks);
+    }
+  };
+
   // Load Unique Personalized Feed based on this user's listening history & acoustic DNA
-  const loadPersonalizedFeed = async (taste) => {
+  const loadPersonalizedFeed = async (taste, forceRefresh = false) => {
     try {
-      const feedData = await generateUniqueFeed(appSettings.region || 'English');
-      setUserTaste(feedData.profile);
-      setListenerDNA(feedData.listenerDNA);
-      setTimeContext(feedData.timeContext);
-      setGreetingText(feedData.greeting);
-      setGreetingSubText(feedData.greetingSub);
-      
-      if (feedData.quickPicks && feedData.quickPicks.length > 0) {
-        setRegionalSongs(feedData.quickPicks);
-        feedData.quickPicks.slice(0, 3).forEach(s => prefetchTrackStream(s.id));
-      }
-      if (feedData.similarArtistPicks && feedData.similarArtistPicks.length > 0) {
-        setSimilarArtistSongs(feedData.similarArtistPicks);
-      }
-      if (feedData.timeOfDayPicks && feedData.timeOfDayPicks.length > 0) {
-        setTimeOfDaySongs(feedData.timeOfDayPicks);
+      const feedData = await generateUniqueFeed(
+        appSettings.region || 'English',
+        forceRefresh,
+        (enrichedFeed) => applyFeedSnapshot(enrichedFeed)
+      );
+      applyFeedSnapshot(feedData);
+      lastFeedRefreshAtRef.current = Date.now();
+      if (forceRefresh) {
+        setHomeSessionTick((n) => n + 1);
       }
     } catch (err) {
       console.error('Personalized feed load error:', err);
     }
   };
 
+  const redirectToDownloadedSection = () => {
+    setShowTasteModal(false);
+    setShowAuthModal(false);
+    setSelectedTrack(null);
+    tabHistoryRef.current = ['library'];
+    setActiveTab('library');
+    try {
+      window.dispatchEvent(new CustomEvent('sonicview_force_downloaded_tab'));
+    } catch {}
+  };
+
   useEffect(() => {
-    loadPersonalizedFeed();
+    // Always generate a fresh Home screen on new app launch
+    loadPersonalizedFeed(null, true);
+
+    if (!checkDeviceOnline()) {
+      redirectToDownloadedSection();
+    }
+
+    const handleConnectivityUpdate = (onlineHint) => {
+      const online = typeof onlineHint === 'boolean' ? onlineHint : checkDeviceOnline();
+      const prevOnline = wasOnlineRef.current;
+      wasOnlineRef.current = online;
+      if (!online) {
+        redirectToDownloadedSection();
+      } else if (!prevOnline) {
+        loadPersonalizedFeed(null, true);
+      }
+    };
+
+    const onNativeConnectivity = (e) => handleConnectivityUpdate(e?.detail?.online);
+    const onBrowserOffline = () => handleConnectivityUpdate(false);
+    const onBrowserOnline = () => handleConnectivityUpdate(true);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        const online = checkDeviceOnline();
+        wasOnlineRef.current = online;
+        if (!online) {
+          redirectToDownloadedSection();
+        } else if (Date.now() - lastFeedRefreshAtRef.current > 3 * 60 * 1000) {
+          loadPersonalizedFeed(null, true);
+        }
+      }
+    };
+
+    window.addEventListener('sonicview_connectivity_change', onNativeConnectivity);
+    window.addEventListener('offline', onBrowserOffline);
+    window.addEventListener('online', onBrowserOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     // Check for ?playlist= or ?import= in URL to automatically import on visit
     const handleUrlPlaylist = async () => {
@@ -1179,7 +1255,22 @@ function App({ onCloseWeb } = {}) {
       }
     };
     handleUrlPlaylist();
+    return () => {
+      window.removeEventListener('sonicview_connectivity_change', onNativeConnectivity);
+      window.removeEventListener('offline', onBrowserOffline);
+      window.removeEventListener('online', onBrowserOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
+
+  const rotatedGlobalRadars = useMemo(
+    () => shuffleForSession(GLOBAL_SOUND_RADARS, 11 + homeSessionTick),
+    [homeSessionTick]
+  );
+  const rotatedDiscoveryStations = useMemo(
+    () => shuffleForSession(EDITORIAL_DISCOVERY_STATIONS, 29 + homeSessionTick),
+    [homeSessionTick]
+  );
 
   // Dynamic artist bubbles: user's listened artists at front, followed by curated artists
   const dynamicArtists = [
@@ -1447,7 +1538,7 @@ function App({ onCloseWeb } = {}) {
         setActiveTab(prevTab);
         return true;
       }
-      if (s.activeTab !== 'home') {
+      if (s.activeTab !== 'home' && checkDeviceOnline()) {
         tabHistoryRef.current = ['home'];
         setActiveTab('home');
         return true;
@@ -3309,7 +3400,7 @@ function App({ onCloseWeb } = {}) {
             </div>
 
             <div className="sonicview-carousel">
-              {GLOBAL_SOUND_RADARS.map((radar) => (
+              {rotatedGlobalRadars.map((radar) => (
                 <div 
                   key={radar.id}
                   className="sonicview-radar-card"
@@ -3342,7 +3433,7 @@ function App({ onCloseWeb } = {}) {
             </div>
 
             <div className="sonicview-carousel">
-              {EDITORIAL_DISCOVERY_STATIONS.map((station) => (
+              {rotatedDiscoveryStations.map((station) => (
                 <div 
                   key={station.id}
                   className="sonicview-mix-card"

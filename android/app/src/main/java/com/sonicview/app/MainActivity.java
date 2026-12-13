@@ -9,10 +9,15 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
@@ -65,6 +70,10 @@ public class MainActivity extends BridgeActivity {
     );
     private OkHttpClient bridgeHttpClient;
     private ActivityResultLauncher<Intent> ytLoginLauncher;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingOfflineDispatchRunnable;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
@@ -134,6 +143,7 @@ public class MainActivity extends BridgeActivity {
 
         // Bind cleanly without triggering Android's 5-second startForegroundService timeout while idle
         bindPlaybackService();
+        registerConnectivityMonitor();
 
         // Intercept Android hardware / gesture Back button so tabs, modals, and player step back cleanly
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -226,6 +236,82 @@ public class MainActivity extends BridgeActivity {
                 }
             } catch (Exception ignored) {}
         });
+    }
+
+    public boolean isNetworkConnected() {
+        try {
+            ConnectivityManager cm = connectivityManager != null
+                ? connectivityManager
+                : (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps == null) return false;
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private void dispatchConnectivityToWebView(boolean online) {
+        runOnUiThread(() -> {
+            try {
+                if (!isFinishing() && !isDestroyed() && bridge != null && bridge.getWebView() != null) {
+                    bridge.getWebView().evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('sonicview_connectivity_change',{detail:{online:" + online + "}}));",
+                        null
+                    );
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void scheduleConnectivitySync() {
+        mainHandler.post(() -> {
+            if (pendingOfflineDispatchRunnable != null) {
+                mainHandler.removeCallbacks(pendingOfflineDispatchRunnable);
+                pendingOfflineDispatchRunnable = null;
+            }
+            if (isNetworkConnected()) {
+                dispatchConnectivityToWebView(true);
+            } else {
+                // Brief debounce avoids false offline flicker during Wi-Fi <-> Cellular handoffs
+                pendingOfflineDispatchRunnable = () -> {
+                    pendingOfflineDispatchRunnable = null;
+                    dispatchConnectivityToWebView(isNetworkConnected());
+                };
+                mainHandler.postDelayed(pendingOfflineDispatchRunnable, 350);
+            }
+        });
+    }
+
+    private void registerConnectivityMonitor() {
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    scheduleConnectivitySync();
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    scheduleConnectivitySync();
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    scheduleConnectivitySync();
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Throwable ignored) {}
     }
 
     public void sendAsyncBridgeResult(String requestId, String payloadJson) {
@@ -715,6 +801,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public boolean isNetworkAvailable() {
+            return isNetworkConnected();
+        }
+
+        @JavascriptInterface
         public boolean deleteOfflineTrack(String videoId) {
             try {
                 SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
@@ -1033,6 +1124,16 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        if (pendingOfflineDispatchRunnable != null) {
+            mainHandler.removeCallbacks(pendingOfflineDispatchRunnable);
+            pendingOfflineDispatchRunnable = null;
+        }
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Throwable ignored) {}
+            networkCallback = null;
+        }
         asyncBridgeExecutor.shutdownNow();
         if (isServiceBound) {
             try {

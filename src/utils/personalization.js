@@ -9,6 +9,7 @@ import { searchYouTubeMusic, fetchRadioRecommendationsClient, fetchRegionalTopSo
 
 const LISTENER_SEED_KEY = 'sonicview_listener_unique_id';
 const FEED_CACHE_KEY = 'sonicview_cached_feed_v5';
+let refreshNonce = Math.floor(Math.random() * 2147483646) + 1;
 
 // Purge legacy cache versions if present
 try {
@@ -288,8 +289,18 @@ export function determineUserPersona(profile, timeContext, hash) {
 
 // ----------------------------------------------------
 // INSTANT (<5MS) SYNCHRONOUS PERSONALIZATION ENGINE
-// Computes an entirely unique feed for every single user
+// Computes an entirely fresh feed on every launch/refresh
 // ----------------------------------------------------
+export function shuffleForSession(arr, extraOffset = 0) {
+  const list = Array.isArray(arr) ? [...arr] : [];
+  const prng = createPRNG((refreshNonce + extraOffset) >>> 0);
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(prng() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
+
 export function getInstantPersonalizedFeed(userRegion = 'English') {
   const listenerId = getUniqueListenerId();
   const history = getRecentHistory() || [];
@@ -298,24 +309,25 @@ export function getInstantPersonalizedFeed(userRegion = 'English') {
   const timeContext = getTimeOfDayContext();
 
   const hash = hashString(listenerId);
-  const prng = createPRNG(hash);
+  const sessionHash = (hash ^ refreshNonce) >>> 0;
+  const prng = createPRNG(sessionHash);
 
-  // Determine user's primary, secondary, and tertiary genres
+  // Determine user's primary, secondary, and tertiary genres (rotated per session)
   let g1Key, g2Key, g3Key;
   
   if (profile.hasHistory && profile.topArtists && profile.topArtists.length > 0) {
-    // History-influenced genre picks
-    g1Key = timeContext.preferredGenres[hash % timeContext.preferredGenres.length];
-    g2Key = GENRE_KEYS[(hash + 3) % GENRE_KEYS.length];
-    g3Key = GENRE_KEYS[(hash + 7) % GENRE_KEYS.length];
+    // History-influenced genre picks rotated per launch
+    g1Key = timeContext.preferredGenres[sessionHash % timeContext.preferredGenres.length];
+    g2Key = GENRE_KEYS[(sessionHash + 3) % GENRE_KEYS.length];
+    g3Key = GENRE_KEYS[(sessionHash + 7) % GENRE_KEYS.length];
   } else {
-    // Pure algorithmic selection based on user's unique hash + time of day
+    // Pure algorithmic selection based on user's unique session hash + time of day
     const available = [...timeContext.preferredGenres];
-    g1Key = available[hash % available.length];
+    g1Key = available[sessionHash % available.length];
     
     const others = GENRE_KEYS.filter(k => k !== g1Key);
-    g2Key = others[(hash >> 2) % others.length];
-    g3Key = others[(hash >> 4) % others.length];
+    g2Key = others[(sessionHash >> 2) % others.length];
+    g3Key = others[((sessionHash >> 4) + 5) % others.length];
   }
 
   const g1Tracks = [...(GENRE_SOUNDBANKS[g1Key] || GENRE_SOUNDBANKS.synthwave)];
@@ -452,9 +464,10 @@ export function getInstantPersonalizedFeed(userRegion = 'English') {
 // ----------------------------------------------------
 // ASYNC FEED BUILDER WITH INSTANT HYDRATION & BG ENRICHMENT
 // ----------------------------------------------------
-export async function generateUniqueFeed(userRegion = 'English', forceRefresh = false) {
-  // 1. Check local persistent cache
-  if (!forceRefresh) {
+export async function generateUniqueFeed(userRegion = 'English', forceRefresh = false, onEnriched = null) {
+  if (forceRefresh) {
+    refreshNonce = ((refreshNonce + Math.floor(Math.random() * 999983) + 17) % 2147483646) || 1;
+  } else {
     try {
       const cachedRaw = localStorage.getItem(FEED_CACHE_KEY);
       if (cachedRaw) {
@@ -474,21 +487,21 @@ export async function generateUniqueFeed(userRegion = 'English', forceRefresh = 
   feed.timestamp = Date.now();
   feed.period = feed.timeContext.period;
 
-  // Persist immediately so subsequent launches take 0 ms
+  // Persist immediately so fallback stays populated
   try {
     localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(feed));
   } catch (e) {}
 
-  // 3. Asynchronous Non-Blocking Enrichment (Zero lag on user UI)
+  // 3. Asynchronous Non-Blocking Enrichment (Updates Home live once recs arrive)
   setTimeout(() => {
-    enrichFeedInBackground(feed, userRegion).catch(() => {});
-  }, 100);
+    enrichFeedInBackground(feed, userRegion, onEnriched).catch(() => {});
+  }, 60);
 
   return feed;
 }
 
-// Background enrichment: updates cache without blocking user UI
-async function enrichFeedInBackground(currentFeed, userRegion) {
+// Background enrichment: updates cache & notifies live Home UI without blocking
+async function enrichFeedInBackground(currentFeed, userRegion, onEnriched = null) {
   try {
     const profile = currentFeed.profile;
     const feedback = profile?.trackFeedback || {};
@@ -507,9 +520,9 @@ async function enrichFeedInBackground(currentFeed, userRegion) {
         for (const track of prioritized) {
           const fb = feedback[track.id];
           const isBad = fb && (fb.disliked || (fb.skips >= 2 && fb.completions === 0));
-          if (!seen.has(track.id) && !isBad && added < 5) {
+          if (!seen.has(track.id) && !isBad && added < 6) {
             seen.add(track.id);
-            newPicks.splice(added * 3 + 1, 0, track);
+            newPicks.splice(added * 2 + 1, 0, track);
             added++;
           }
         }
@@ -523,6 +536,9 @@ async function enrichFeedInBackground(currentFeed, userRegion) {
 
         currentFeed.timestamp = Date.now();
         localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(currentFeed));
+        if (typeof onEnriched === 'function') {
+          onEnriched({ ...currentFeed });
+        }
       }
     }
   } catch (e) {}

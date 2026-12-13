@@ -282,10 +282,21 @@ export default function Library({
       } catch {}
     };
     window.addEventListener('sonicview_downloads_updated', handleDownloadsUpdated);
+    const handleForceDownloaded = async () => {
+      setSelectedPlaylist(null);
+      setShowImportModal(false);
+      setActiveFilter('downloaded');
+      try {
+        const offline = await getAllSavedTracks();
+        setSavedTracks(offline || []);
+      } catch {}
+    };
+    window.addEventListener('sonicview_force_downloaded_tab', handleForceDownloaded);
     return () => {
       window.removeEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
       window.removeEventListener('sonicview_stats_updated', handleStatsUpdated);
       window.removeEventListener('sonicview_downloads_updated', handleDownloadsUpdated);
+      window.removeEventListener('sonicview_force_downloaded_tab', handleForceDownloaded);
     };
   }, []);
 
