@@ -643,6 +643,12 @@ function App({ onCloseWeb } = {}) {
   const wasOnlineRef = useRef(checkDeviceOnline());
   const lastFeedRefreshAtRef = useRef(Date.now());
   const [homeSessionTick, setHomeSessionTick] = useState(0);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
+  const [isPullDragging, setIsPullDragging] = useState(false);
+  const homePullRef = useRef({ active: false, blocked: false, startX: 0, startY: 0, distance: 0, threshold: 60 });
+  const triggerHomePullRefreshRef = useRef(null);
+  const pullGuardStateRef = useRef({});
 
   const focusSearchInput = () => {
     const applyFocus = () => {
@@ -1429,6 +1435,130 @@ function App({ onCloseWeb } = {}) {
   const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'queue'
   const [currentLyrics, setCurrentLyrics] = useState(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+
+  pullGuardStateRef.current = {
+    activeTab,
+    selectedTrack,
+    showFullPlayer,
+    showTasteModal,
+    showAuthModal,
+    isPullRefreshing
+  };
+
+  triggerHomePullRefreshRef.current = async () => {
+    if (pullGuardStateRef.current.isPullRefreshing) return;
+    if (!checkDeviceOnline()) {
+      setPullDistance(0);
+      setIsPullDragging(false);
+      redirectToDownloadedSection();
+      return;
+    }
+    setIsPullRefreshing(true);
+    setIsPullDragging(false);
+    setPullDistance(58);
+    try {
+      setHomeMood(null);
+      setRecentHistory(getRecentHistory());
+      setFavorites(getFavorites());
+      await Promise.all([
+        loadPersonalizedFeed(null, true),
+        new Promise((r) => setTimeout(r, 750))
+      ]);
+    } catch {}
+    setIsPullRefreshing(false);
+    setPullDistance(0);
+  };
+
+  useEffect(() => {
+    const getScrollTop = () => {
+      try {
+        return Math.max(window.scrollY || 0, document.documentElement?.scrollTop || 0, document.body?.scrollTop || 0);
+      } catch {
+        return 0;
+      }
+    };
+
+    const onTouchStart = (e) => {
+      const g = pullGuardStateRef.current;
+      if (
+        g.activeTab !== 'home' ||
+        g.selectedTrack ||
+        g.showFullPlayer ||
+        g.showTasteModal ||
+        g.showAuthModal ||
+        g.isPullRefreshing
+      ) {
+        return;
+      }
+      if (!e.touches || e.touches.length !== 1) return;
+      if (getScrollTop() > 2) return;
+      if (e.target?.closest?.('.sonicview-mini-player, .sonicview-bottom-nav, .sonicview-modal, input, textarea')) {
+        return;
+      }
+      homePullRef.current.active = true;
+      homePullRef.current.blocked = false;
+      homePullRef.current.startX = e.touches[0].clientX;
+      homePullRef.current.startY = e.touches[0].clientY;
+      homePullRef.current.distance = 0;
+    };
+
+    const onTouchMove = (e) => {
+      const state = homePullRef.current;
+      if (!state.active || state.blocked || !e.touches || e.touches.length !== 1) return;
+      const g = pullGuardStateRef.current;
+      if (g.activeTab !== 'home' || g.selectedTrack || g.showFullPlayer || g.isPullRefreshing) {
+        state.active = false;
+        return;
+      }
+      const dx = e.touches[0].clientX - state.startX;
+      const dy = e.touches[0].clientY - state.startY;
+      if (state.distance === 0) {
+        if (getScrollTop() > 2 || dy < -4 || Math.abs(dx) > Math.max(8, dy * 0.85)) {
+          state.blocked = true;
+          state.active = false;
+          return;
+        }
+        if (dy < 8) return;
+      }
+      if (dy <= 0) {
+        state.distance = 0;
+        setPullDistance(0);
+        setIsPullDragging(false);
+        return;
+      }
+      if (e.cancelable) e.preventDefault();
+      const damped = Math.min(106, Math.pow(dy, 0.8) * 1.9);
+      state.distance = damped;
+      setIsPullDragging(true);
+      setPullDistance(damped);
+    };
+
+    const onTouchEndOrCancel = () => {
+      const state = homePullRef.current;
+      if (!state.active) return;
+      const pulled = state.distance;
+      state.active = false;
+      state.blocked = false;
+      state.distance = 0;
+      setIsPullDragging(false);
+      if (pulled >= state.threshold) {
+        triggerHomePullRefreshRef.current?.();
+      } else {
+        setPullDistance(0);
+      }
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEndOrCancel, { passive: true });
+    window.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEndOrCancel);
+      window.removeEventListener('touchcancel', onTouchEndOrCancel);
+    };
+  }, []);
 
   // Audio State
   const audioRef = useRef(null);
@@ -3063,7 +3193,53 @@ function App({ onCloseWeb } = {}) {
             TAB 1: HOME (SONICVIEW SPEED DIAL & ACOUSTIC DISCOVERY)
             ======================================================== */}
         {activeTab === 'home' && !selectedTrack && (
-          <div className="sonicview-screen-container">
+          <>
+            {(pullDistance > 0 || isPullRefreshing) && (
+              <div
+                className="sonicview-ptr-indicator"
+                aria-label="Refreshing Home feed"
+                style={{
+                  opacity: Math.min(1, pullDistance / 36),
+                  transform: `translate(-50%, ${Math.round(Math.min(72, pullDistance) - 10)}px) scale(${(0.72 + Math.min(0.28, (pullDistance / 60) * 0.28)).toFixed(3)})`,
+                  transition: isPullDragging ? 'none' : 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease'
+                }}
+              >
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  className={isPullRefreshing ? 'sonicview-ptr-spinner-active' : ''}
+                  style={!isPullRefreshing ? { transform: `rotate(${Math.round(pullDistance * 4.8)}deg)` } : undefined}
+                >
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="8.5"
+                    fill="none"
+                    stroke="rgba(255, 255, 255, 0.14)"
+                    strokeWidth="2.6"
+                  />
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="8.5"
+                    fill="none"
+                    stroke={isPullRefreshing || pullDistance >= 60 ? '#ffffff' : 'var(--accent-color)'}
+                    strokeWidth="2.6"
+                    strokeLinecap="round"
+                    strokeDasharray="53.4"
+                    strokeDashoffset={isPullRefreshing ? '15' : String((53.4 * (1 - Math.min(0.78, Math.max(0.18, pullDistance / 75)))).toFixed(2))}
+                  />
+                </svg>
+              </div>
+            )}
+            <div className="sonicview-screen-container">
+              <div
+                style={{
+                  transform: pullDistance > 0 ? `translateY(${Math.round(pullDistance * 0.65)}px)` : undefined,
+                  transition: isPullDragging ? 'none' : 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)'
+                }}
+              >
             {/* Contextual Greeting Header */}
             <div className="sonicview-header">
               <div>
@@ -3816,7 +3992,9 @@ function App({ onCloseWeb } = {}) {
                 </div>
               </div>
             )}
-          </div>
+              </div>
+            </div>
+          </>
         )}
 
         {/* ========================================================

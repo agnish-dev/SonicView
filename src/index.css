@@ -3812,6 +3812,35 @@ body {
   }
 }
 
+html,
+body {
+  overscroll-behavior-y: contain;
+}
+
+/* Home Pull-to-Refresh Spinning Wheel */
+.sonicview-ptr-indicator {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(20, 18, 30, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52), 0 0 20px var(--accent-glow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 95;
+  pointer-events: none;
+}
+
+.sonicview-ptr-spinner-active {
+  animation: spin 0.72s linear infinite;
+}
+
 
 
 
