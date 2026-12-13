@@ -1964,6 +1964,18 @@ function App({ onCloseWeb } = {}) {
     }
   }, []);
 
+  const destroyYouTubeFallbackPlayer = () => {
+    if (ytPlayerRef.current) {
+      try {
+        if (typeof ytPlayerRef.current.stopVideo === 'function') ytPlayerRef.current.stopVideo();
+      } catch (e) {}
+      try {
+        if (typeof ytPlayerRef.current.destroy === 'function') ytPlayerRef.current.destroy();
+      } catch (e) {}
+      ytPlayerRef.current = null;
+    }
+  };
+
   const initOrUpdateYouTubePlayer = (videoId) => {
     if (!videoId) return;
 
@@ -2014,6 +2026,10 @@ function App({ onCloseWeb } = {}) {
                     handleNextTrackRef.current();
                   }
                 }
+              },
+              onError: () => {
+                setIsPlaying(false);
+                setIsLoadingStream(false);
               }
             }
           });
@@ -2068,9 +2084,7 @@ function App({ onCloseWeb } = {}) {
     if (audioRef.current) {
       try { audioRef.current.pause(); } catch (e) {}
     }
-    if (ytPlayerRef.current && typeof ytPlayerRef.current.stopVideo === 'function') {
-      try { ytPlayerRef.current.stopVideo(); } catch (e) {}
-    }
+    destroyYouTubeFallbackPlayer();
   };
 
   // Centralized playback feedback trigger (Implicit dwell-time & skip penalty)
@@ -2552,9 +2566,7 @@ function App({ onCloseWeb } = {}) {
         !currentPlayingTrack.id.startsWith('jiosaavn:') &&
         !currentPlayingTrack.id.startsWith('local_')
       ) {
-        if (ytPlayerRef.current && typeof ytPlayerRef.current.stopVideo === 'function') {
-          try { ytPlayerRef.current.stopVideo(); } catch (e) {}
-        }
+        destroyYouTubeFallbackPlayer();
         setStreamUrl(`native://${currentPlayingTrack.id}`);
         setIsPlaying(true);
         setIsLoadingStream(true);

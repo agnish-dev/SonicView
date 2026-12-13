@@ -30,12 +30,15 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Iterator;
 import java.util.Locale;
@@ -50,6 +53,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -391,6 +395,28 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static String readBoundedResponse(ResponseBody body, int maxBytes) throws IOException {
+        if (body == null) return "";
+        long cl = body.contentLength();
+        if (cl > maxBytes) {
+            throw new IOException("Bridge HTTP response exceeds size cap");
+        }
+        try (InputStream in = body.byteStream()) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(cl > 0 && cl <= 65536 ? (int) cl : 8192);
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new IOException("Bridge HTTP response exceeded cap");
+                }
+                baos.write(buf, 0, n);
+            }
+            return baos.toString(StandardCharsets.UTF_8.name());
+        }
+    }
+
     private static boolean isAllowedGithubUpdateUrl(String rawUrl, boolean requireRepoPrefix) {
         if (rawUrl == null || rawUrl.isEmpty()) return false;
         try {
@@ -654,7 +680,7 @@ public class MainActivity extends BridgeActivity {
 
                     try (Response resp = bridgeHttpClient.newCall(rb.build()).execute()) {
                         int code = resp.code();
-                        String respBody = resp.body() != null ? resp.body().string() : "";
+                        String respBody = readBoundedResponse(resp.body(), 6 * 1024 * 1024);
                         wrapper.put("ok", resp.isSuccessful());
                         wrapper.put("status", code);
                         wrapper.put("body", respBody);

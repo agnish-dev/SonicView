@@ -344,6 +344,9 @@ public final class BotGuardSession {
         if (old != null) {
             Runnable destroyTask = () -> {
                 try {
+                    old.stopLoading();
+                    old.removeJavascriptInterface(BRIDGE_NAME);
+                    old.setWebViewClient(new WebViewClient());
                     old.loadUrl("about:blank");
                     old.clearHistory();
                     old.destroy();
@@ -373,6 +376,9 @@ public final class BotGuardSession {
         settings.setDomStorageEnabled(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(false);
+        }
         settings.setUserAgentString(WEB_UA);
         wv.addJavascriptInterface(new JsCallbackBridge(attempt), BRIDGE_NAME);
         wv.setWebViewClient(new WebViewClient() {

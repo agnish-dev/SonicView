@@ -7,7 +7,10 @@ import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -29,6 +32,7 @@ public final class NewPipeDownloaderImpl extends Downloader {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
     private static final String EMPTY_NEXT_ENVELOPE =
         "{\"responseContext\":{},\"contents\":{},\"currentVideoEndpoint\":{},\"trackingParams\":\"\"}";
+    private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
     private static volatile NewPipeDownloaderImpl instance;
     private final OkHttpClient client;
@@ -107,7 +111,7 @@ public final class NewPipeDownloaderImpl extends Downloader {
             String message = okResp.message();
             String latestUrl = okResp.request().url().toString();
             ResponseBody respBodyObj = okResp.body();
-            String respBody = respBodyObj != null ? respBodyObj.string() : "";
+            String respBody = readBoundedUtf8(respBodyObj, MAX_RESPONSE_BYTES);
 
             Map<String, List<String>> respHeaders = new HashMap<>();
             Headers okHeaders = okResp.headers();
@@ -116,6 +120,28 @@ public final class NewPipeDownloaderImpl extends Downloader {
             }
 
             return new Response(code, message, respHeaders, respBody, latestUrl);
+        }
+    }
+
+    private static String readBoundedUtf8(ResponseBody body, int maxBytes) throws IOException {
+        if (body == null) return "";
+        long cl = body.contentLength();
+        if (cl > maxBytes) {
+            throw new IOException("Response exceeds safe memory cap (" + cl + " bytes)");
+        }
+        try (InputStream in = body.byteStream()) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(cl > 0 && cl <= 65536 ? (int) cl : 16384);
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new IOException("Response exceeded " + maxBytes + " byte cap");
+                }
+                baos.write(buf, 0, n);
+            }
+            return baos.toString(StandardCharsets.UTF_8.name());
         }
     }
 }

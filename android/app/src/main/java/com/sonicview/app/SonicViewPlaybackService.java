@@ -56,6 +56,7 @@ import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
+import org.schabi.newpipe.extractor.utils.JavaScript;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -80,6 +81,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -117,6 +120,8 @@ public class SonicViewPlaybackService extends Service {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
     private static final String ANDROID_VR_UA =
         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+    private static final String VISIONOS_UA =
+        "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; en_IN)";
     private static final String DEFAULT_ANDROID_STD_UA =
         "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
     private static final String DEFAULT_IOS_UA =
@@ -136,6 +141,10 @@ public class SonicViewPlaybackService extends Service {
     private static SonicViewPlaybackService instance;
     private static SimpleCache downloadCache;
     private static volatile boolean newPipeInitialized = false;
+    private static volatile OffscreenJsEvaluator jsEvaluator;
+    private volatile long throttlingJsDisabledUntilMs = 0L;
+    private volatile long sigJsDisabledUntilMs = 0L;
+    private volatile String lastNotificationSignature = "";
 
     public static SonicViewPlaybackService getInstance() {
         return instance;
@@ -446,8 +455,6 @@ public class SonicViewPlaybackService extends Service {
             } catch (Throwable ignored) {}
             try {
                 ensureNewPipeInitialized();
-                Integer sts = YoutubeJavaScriptPlayerManager.getSignatureTimestamp("dQw4w9WgXcQ");
-                if (sts != null) cachedSignatureTimestamp = sts;
             } catch (Throwable ignored) {}
         });
 
@@ -492,8 +499,8 @@ public class SonicViewPlaybackService extends Service {
         }
 
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(5_000, 120_000, 500, 1_000)
-            .setBackBuffer(30_000, true)
+            .setBufferDurationsMs(5_000, 60_000, 500, 1_000)
+            .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build();
 
@@ -835,6 +842,10 @@ public class SonicViewPlaybackService extends Service {
     }
 
     private void promoteToForeground(boolean isPlaying) {
+        String sig = "FG|" + isPlaying + "|" + (currentTitle != null ? currentTitle : "") + "|" + (currentArtist != null ? currentArtist : "");
+        if (isInForeground && sig.equals(lastNotificationSignature)) {
+            return;
+        }
         try {
             createNotificationChannel();
             Notification notification = buildPlaybackNotification(isPlaying);
@@ -844,6 +855,7 @@ public class SonicViewPlaybackService extends Service {
                 startForeground(NOTIFICATION_ID, notification);
             }
             isInForeground = true;
+            lastNotificationSignature = sig;
         } catch (Throwable t) {
             lastError = "FG: " + t.getClass().getSimpleName() + ": " + t.getMessage();
         }
@@ -851,14 +863,17 @@ public class SonicViewPlaybackService extends Service {
 
     public synchronized void updateForegroundNotification(boolean isPlaying) {
         try {
-            createNotificationChannel();
-            Notification notification = buildPlaybackNotification(isPlaying);
-
             if (isPlaying) {
                 acquireLocks();
                 promoteToForeground(true);
             } else {
                 releaseLocks();
+                String sig = "BG|false|" + (currentTitle != null ? currentTitle : "") + "|" + (currentArtist != null ? currentArtist : "");
+                if (!isInForeground && sig.equals(lastNotificationSignature)) {
+                    return;
+                }
+                createNotificationChannel();
+                Notification notification = buildPlaybackNotification(false);
                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
                 if (nm != null) {
                     nm.notify(NOTIFICATION_ID, notification);
@@ -871,6 +886,7 @@ public class SonicViewPlaybackService extends Service {
                     }
                     isInForeground = false;
                 }
+                lastNotificationSignature = sig;
             }
         } catch (Throwable ignored) {}
     }
@@ -1049,6 +1065,10 @@ public class SonicViewPlaybackService extends Service {
         if (newPipeInitialized) return;
         synchronized (SonicViewPlaybackService.class) {
             if (!newPipeInitialized) {
+                if (jsEvaluator == null) {
+                    jsEvaluator = new OffscreenJsEvaluator(getApplicationContext());
+                }
+                JavaScript.setExternalJavaScriptInterpreter(jsEvaluator);
                 NewPipe.init(NewPipeDownloaderImpl.getInstance(), new Localization("IN", "en"));
                 newPipeInitialized = true;
             }
@@ -1106,14 +1126,51 @@ public class SonicViewPlaybackService extends Service {
 
     private Integer resolveSignatureTimestamp(String videoId) {
         if (cachedSignatureTimestamp != null) return cachedSignatureTimestamp;
-        try {
-            ensureNewPipeInitialized();
-            Integer sts = YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId);
-            if (sts != null) cachedSignatureTimestamp = sts;
-            return sts;
-        } catch (Throwable ignored) {
-            return null;
+        Integer scanned = fetchSignatureTimestampLightweight();
+        if (scanned != null) {
+            cachedSignatureTimestamp = scanned;
+            return scanned;
         }
+        return null;
+    }
+
+    private Integer fetchSignatureTimestampLightweight() {
+        OkHttpClient client = apiHttpClient != null ? apiHttpClient : NewPipeDownloaderImpl.getInstance().getHttpClient();
+        try {
+            String apiJs = httpGetText("https://www.youtube.com/iframe_api", NEWPIPE_UA);
+            if (apiJs == null || apiJs.isEmpty()) return null;
+            Matcher m = Pattern.compile("/s/player/([a-zA-Z0-9_-]+)/").matcher(apiJs);
+            if (!m.find()) return null;
+            String playerHash = m.group(1);
+            String playerUrl = "https://www.youtube.com/s/player/" + playerHash + "/player_ias.vflset/en_US/base.js";
+
+            okhttp3.Request req = new okhttp3.Request.Builder()
+                .url(playerUrl)
+                .get()
+                .header("User-Agent", NEWPIPE_UA)
+                .build();
+            Pattern stsPattern = Pattern.compile("signatureTimestamp[:=](\\d{4,6})");
+            try (Response resp = client.newCall(req).execute()) {
+                if (!resp.isSuccessful() || resp.body() == null) return null;
+                try (InputStream in = resp.body().byteStream()) {
+                    byte[] chunk = new byte[16384];
+                    String tail = "";
+                    int n;
+                    long total = 0L;
+                    while ((n = in.read(chunk)) != -1) {
+                        total += n;
+                        if (total > 6L * 1024L * 1024L) break;
+                        String window = tail + new String(chunk, 0, n, StandardCharsets.UTF_8);
+                        Matcher sm = stsPattern.matcher(window);
+                        if (sm.find()) {
+                            return Integer.valueOf(sm.group(1));
+                        }
+                        tail = window.length() > 64 ? window.substring(window.length() - 64) : window;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private String httpPostJson(String urlStr, String bodyJson, String userAgent, String visitorData) {
@@ -1249,18 +1306,25 @@ public class SonicViewPlaybackService extends Service {
 
     private String resolveFormatUrl(JSONObject format, String videoId, boolean isWebClient) {
         if (format == null) return null;
+        long now = System.currentTimeMillis();
         String direct = format.optString("url", "");
         if (!direct.isEmpty()) {
-            if (isWebClient && videoId != null && !videoId.isEmpty()) {
+            if (isWebClient && videoId != null && !videoId.isEmpty()
+                && (direct.contains("&n=") || direct.contains("?n="))
+                && now >= throttlingJsDisabledUntilMs) {
                 try {
                     ensureNewPipeInitialized();
                     String deobf = YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, direct);
                     if (deobf != null && !deobf.isEmpty()) return deobf;
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                    throttlingJsDisabledUntilMs = now + 30L * 60L * 1000L;
+                    try { YoutubeJavaScriptPlayerManager.clearAllCaches(); } catch (Throwable ignored2) {}
+                }
             }
             return direct;
         }
 
+        if (now < sigJsDisabledUntilMs) return null;
         String cipherRaw = format.optString("signatureCipher", format.optString("cipher", ""));
         if (cipherRaw.isEmpty() || videoId == null || videoId.isEmpty()) return null;
 
@@ -1286,12 +1350,20 @@ public class SonicViewPlaybackService extends Service {
 
             String sep = baseUrl.contains("?") ? "&" : "?";
             String signedUrl = baseUrl + sep + URLEncoder.encode(sigParam, "UTF-8") + "=" + URLEncoder.encode(decSig, "UTF-8");
-            try {
-                String deobf = YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, signedUrl);
-                if (deobf != null && !deobf.isEmpty()) return deobf;
-            } catch (Throwable ignored) {}
+            if (System.currentTimeMillis() >= throttlingJsDisabledUntilMs
+                && (signedUrl.contains("&n=") || signedUrl.contains("?n="))) {
+                try {
+                    String deobf = YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, signedUrl);
+                    if (deobf != null && !deobf.isEmpty()) return deobf;
+                } catch (Throwable ignored) {
+                    throttlingJsDisabledUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L;
+                    try { YoutubeJavaScriptPlayerManager.clearAllCaches(); } catch (Throwable ignored2) {}
+                }
+            }
             return signedUrl;
         } catch (Throwable ignored) {
+            sigJsDisabledUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L;
+            try { YoutubeJavaScriptPlayerManager.clearAllCaches(); } catch (Throwable ignored2) {}
             return null;
         }
     }
@@ -1668,12 +1740,60 @@ public class SonicViewPlaybackService extends Service {
         return null;
     }
 
+    private ResolvedStream resolveVisionOsStreamNative(String videoId, String quality, String vd) {
+        OkHttpClient client = apiHttpClient != null ? apiHttpClient : NewPipeDownloaderImpl.getInstance().getHttpClient();
+        try {
+            JSONObject visClient = new JSONObject()
+                .put("clientName", "VISIONOS")
+                .put("clientVersion", "1.04")
+                .put("deviceMake", "Apple")
+                .put("deviceModel", "RealityDevice17,1")
+                .put("osName", "visionOS")
+                .put("osVersion", "26.6.0.23O770")
+                .put("platform", "MOBILE")
+                .put("hl", "en")
+                .put("gl", "IN");
+            if (vd != null && !vd.isEmpty()) visClient.put("visitorData", vd);
+
+            JSONObject body = new JSONObject()
+                .put("context", new JSONObject().put("client", visClient))
+                .put("videoId", videoId)
+                .put("contentCheckOk", true)
+                .put("racyCheckOk", true);
+
+            okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false&id=" + URLEncoder.encode(videoId, "UTF-8"))
+                .post(RequestBody.create(body.toString(), JSON_MEDIA_TYPE))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", VISIONOS_UA)
+                .header("X-Goog-Api-Format-Version", "2");
+            if (vd != null && !vd.isEmpty()) {
+                rb.header("X-Goog-Visitor-Id", vd);
+            }
+            try (Response resp = client.newCall(rb.build()).execute()) {
+                if (!resp.isSuccessful() || resp.body() == null) return null;
+                JSONObject json = new JSONObject(resp.body().string());
+                JSONObject ps = json.optJSONObject("playabilityStatus");
+                if (ps != null && "OK".equals(ps.optString("status"))) {
+                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
+                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, VISIONOS_UA, true)) {
+                        return new ResolvedStream(direct, VISIONOS_UA, "ExoPlayer(YT-VIS)");
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private ResolvedStream resolveInnerTubeStreamNative(String videoId, String quality, CancelCheck cancelCheck) {
         if (cancelCheck != null && cancelCheck.isCancelled()) return null;
         String vd = getVisitorDataNative();
         try {
-            // 1. WEB_REMIX & MWEB with on-device BotGuard PoToken + in-process JS cipher/n-param solver first
-            // (avoids wasting ~1s on ANDROID/IOS 403 probes on major-label tracks)
+            // 0. VISIONOS direct mobile playback (no cipher, no Rhino, ~500ms, passes >512KB probe cleanly)
+            ResolvedStream vis = resolveVisionOsStreamNative(videoId, quality, vd);
+            if (vis != null) return vis;
+
+            // 1. WEB_REMIX & MWEB with on-device BotGuard PoToken + out-of-process V8 solver
             if (cancelCheck != null && cancelCheck.isCancelled()) return null;
             if (botGuardSession != null && !vd.isEmpty()) {
                 BotGuardSession.TokenPair tokens = botGuardSession.mintTokens(videoId, vd);
@@ -2793,6 +2913,7 @@ public class SonicViewPlaybackService extends Service {
         try {
             String clientParam = Uri.parse(url).getQueryParameter("c");
             if (clientParam != null) {
+                if ("VISIONOS".equalsIgnoreCase(clientParam)) return VISIONOS_UA;
                 if ("ANDROID".equalsIgnoreCase(clientParam)) return androidClientUa;
                 if ("IOS".equalsIgnoreCase(clientParam)) return iosClientUa;
                 if ("ANDROID_VR".equalsIgnoreCase(clientParam)) return ANDROID_VR_UA;
@@ -2956,6 +3077,7 @@ public class SonicViewPlaybackService extends Service {
                 userPausedOrStopped = true;
                 nextVideoId = "";
                 currentVideoId = "";
+                lastNotificationSignature = "";
                 nativeQueue.clear();
                 currentQueueIndex = -1;
                 player.stop();
@@ -3056,6 +3178,11 @@ public class SonicViewPlaybackService extends Service {
         if (botGuardSession != null) {
             try { botGuardSession.shutdown(); } catch (Exception ignored) {}
             botGuardSession = null;
+        }
+        if (jsEvaluator != null) {
+            try { jsEvaluator.shutdown(); } catch (Exception ignored) {}
+            jsEvaluator = null;
+            newPipeInitialized = false;
         }
         if (player != null) {
             try { player.release(); } catch (Exception ignored) {}
