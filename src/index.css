@@ -3843,6 +3843,38 @@ body {
   animation: spin 0.72s linear infinite;
 }
 
+/* Search & Recent Searches Drag-Right "Add to queue" */
+.sonicview-swipe-queue-outer {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+.sonicview-swipe-queue-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  background: linear-gradient(90deg, #1db954 0%, #15803d 100%);
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  gap: 5px;
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.sonicview-swipe-queue-fg {
+  position: relative;
+  z-index: 1;
+  touch-action: pan-y;
+}
+
 
 
 

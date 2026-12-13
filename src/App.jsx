@@ -6,7 +6,7 @@ import {
   CheckCircle, Trash2, Home, Library as LibraryIcon, ChevronDown, Sparkles, 
   Flame, Moon, Headphones, Disc3, Radio, Compass, User, TrendingUp, BarChart2, History,
   Sliders, Settings as SettingsIcon, ShieldCheck, Lock, LogOut, CheckCircle2,
-  Infinity, Plus
+  Infinity, Plus, ListPlus
 } from 'lucide-react';
 import Library from './Library.jsx';
 import Settings from './Settings.jsx';
@@ -320,6 +320,218 @@ function AppStoreDownloadRing({ progress = 0 }) {
       />
       <rect x="6.75" y="6.75" width="4.5" height="4.5" rx="1" fill="#ffffff" />
     </svg>
+  );
+}
+
+/** Spotify-style swipe-right row for Search & Recent Searches: drag right -> "Add to queue". */
+function SwipeToQueueRow({
+  track,
+  onQueue,
+  onClick,
+  className = '',
+  style = undefined,
+  dragBackground = '#12121a',
+  children
+}) {
+  const rowRef = useRef(null);
+  const [dragX, setDragX] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const gestureRef = useRef({
+    active: false,
+    locked: null,
+    startX: 0,
+    startY: 0,
+    distance: 0,
+    lastTouchAt: 0,
+    suppressClickUntil: 0,
+    mouseActive: false
+  });
+  const onQueueRef = useRef(onQueue);
+  onQueueRef.current = onQueue;
+  const trackRef = useRef(track);
+  trackRef.current = track;
+
+  const commitDragEnd = () => {
+    const g = gestureRef.current;
+    if (!g.active) return;
+    const pulled = g.distance;
+    g.active = false;
+    g.locked = null;
+    g.distance = 0;
+    g.mouseActive = false;
+    setIsDragging(false);
+    setDragX(0);
+    if (pulled > 10) {
+      g.suppressClickUntil = Date.now() + 380;
+    }
+    if (pulled >= 62 && trackRef.current && typeof onQueueRef.current === 'function') {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(14);
+        }
+      } catch {}
+      onQueueRef.current(trackRef.current);
+    }
+  };
+
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el || !trackRef.current) return undefined;
+
+    const startGesture = (clientX, clientY, target, isTouch) => {
+      if (target?.closest?.('button, a, input')) return false;
+      const g = gestureRef.current;
+      g.active = true;
+      g.locked = null;
+      g.startX = clientX;
+      g.startY = clientY;
+      g.distance = 0;
+      g.mouseActive = !isTouch;
+      if (isTouch) g.lastTouchAt = Date.now();
+      return true;
+    };
+
+    const moveGesture = (clientX, clientY, ev) => {
+      const g = gestureRef.current;
+      if (!g.active) return;
+      const dx = clientX - g.startX;
+      const dy = clientY - g.startY;
+      if (g.locked === 'vertical') return;
+      if (!g.locked) {
+        if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx) * 0.9) {
+          g.locked = 'vertical';
+          g.active = false;
+          setIsDragging(false);
+          setDragX(0);
+          return;
+        }
+        if (dx < 0 && Math.abs(dx) > 8) {
+          g.locked = 'vertical';
+          g.active = false;
+          setIsDragging(false);
+          setDragX(0);
+          return;
+        }
+        if (dx > 10 && dx > Math.abs(dy) * 1.2) {
+          g.locked = 'horizontal';
+        } else {
+          return;
+        }
+      }
+      if (g.locked === 'horizontal') {
+        if (ev?.cancelable) ev.preventDefault();
+        if (dx <= 0) {
+          g.distance = 0;
+          setDragX(0);
+          return;
+        }
+        const damped = dx <= 80 ? dx : 80 + (dx - 80) * 0.35;
+        const clamped = Math.min(134, damped);
+        g.distance = clamped;
+        setIsDragging(true);
+        setDragX(clamped);
+      }
+    };
+
+    const onTouchStart = (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      startGesture(e.touches[0].clientX, e.touches[0].clientY, e.target, true);
+    };
+    const onTouchMove = (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      moveGesture(e.touches[0].clientX, e.touches[0].clientY, e);
+    };
+    const onTouchEnd = () => commitDragEnd();
+
+    const onMouseDown = (e) => {
+      if (e.button !== 0) return;
+      if (Date.now() - gestureRef.current.lastTouchAt < 700) return;
+      startGesture(e.clientX, e.clientY, e.target, false);
+    };
+    const onWindowMouseMove = (e) => {
+      if (!gestureRef.current.mouseActive) return;
+      moveGesture(e.clientX, e.clientY, e);
+    };
+    const onWindowMouseUp = () => {
+      if (!gestureRef.current.mouseActive) return;
+      commitDragEnd();
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('mouseup', onWindowMouseUp);
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+    };
+  }, [track?.id]);
+
+  const isReady = dragX >= 62;
+  const fgStyle = dragX > 0
+    ? {
+        ...style,
+        background: style?.background || dragBackground,
+        transform: `translateX(${Math.round(dragX)}px)`,
+        transition: isDragging ? 'none' : 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)'
+      }
+    : {
+        ...style,
+        transition: isDragging ? 'none' : 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)'
+      };
+
+  return (
+    <div className="sonicview-swipe-queue-outer">
+      {dragX > 1 && (
+        <div
+          className="sonicview-swipe-queue-bg"
+          aria-hidden="true"
+          style={{
+            opacity: Math.min(1, dragX / 32),
+            background: isReady
+              ? 'linear-gradient(90deg, #1ed760 0%, #16a34a 100%)'
+              : 'linear-gradient(90deg, rgba(29, 185, 84, 0.85) 0%, rgba(21, 128, 61, 0.85) 100%)'
+          }}
+        >
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '7px',
+              transform: isReady ? 'scale(1.06)' : 'scale(0.96)',
+              transition: 'transform 0.14s ease'
+            }}
+          >
+            <ListPlus size={19} strokeWidth={2.4} />
+            <span>Add to queue</span>
+          </span>
+        </div>
+      )}
+      <div
+        ref={rowRef}
+        onClick={(e) => {
+          if (Date.now() < gestureRef.current.suppressClickUntil) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          onClick?.(e);
+        }}
+        className={`${className} sonicview-swipe-queue-fg`.trim()}
+        style={fgStyle}
+      >
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -1609,6 +1821,8 @@ function App({ onCloseWeb } = {}) {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [playlistToast, setPlaylistToast] = useState(null);
   const playlistToastTimerRef = useRef(null);
+  const [queueToast, setQueueToast] = useState('');
+  const queueToastTimerRef = useRef(null);
 
   // Live navigation & modal refs for hardware Back button + Browser popstate
   const navStateRef = useRef({});
@@ -1899,6 +2113,62 @@ function App({ onCloseWeb } = {}) {
     } catch {}
   };
 
+  const handleAddToQueue = (track) => {
+    if (!track || !track.id) return;
+    const queuedItem = { ...track, _manualQueue: true, _queuedAt: Date.now() };
+
+    if (!currentPlayingTrack) {
+      const solo = [queuedItem];
+      activeQueueRef.current = solo;
+      setActiveQueue(solo);
+      syncQueueToNativeAndroid(solo, null);
+      if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function') {
+        try {
+          window.AndroidAudio.setNextTrack(queuedItem.id, audioQuality, queuedItem.title || '', queuedItem.artist || '', queuedItem.art || '');
+        } catch {}
+      }
+    } else {
+      const existing = activeQueueRef.current.length > 0
+        ? [...activeQueueRef.current]
+        : [currentPlayingTrack, ...recommendationsRef.current];
+      let curIdx = existing.findIndex(t => t && t.id === currentPlayingTrack.id);
+      if (curIdx === -1) {
+        existing.unshift(currentPlayingTrack);
+        curIdx = 0;
+      }
+      let insertIdx = curIdx + 1;
+      while (insertIdx < existing.length && existing[insertIdx]?._manualQueue) {
+        insertIdx++;
+      }
+      const nextQueue = existing.filter((t, i) => {
+        if (i < insertIdx) return true;
+        if (!t || t.id !== queuedItem.id) return true;
+        return Boolean(t._manualQueue);
+      });
+      nextQueue.splice(insertIdx, 0, queuedItem);
+
+      activeQueueRef.current = nextQueue;
+      setActiveQueue(nextQueue);
+      syncQueueToNativeAndroid(nextQueue, currentPlayingTrack.id);
+
+      // Preload if queued right after current track so transition at song end is seamless
+      if (insertIdx === curIdx + 1) {
+        if (!queuedItem.isOffline) {
+          prefetchTrackStream(queuedItem.id, audioQuality, true);
+        }
+        if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function') {
+          try {
+            window.AndroidAudio.setNextTrack(queuedItem.id, audioQuality, queuedItem.title || '', queuedItem.artist || '', queuedItem.art || '');
+          } catch {}
+        }
+      }
+    }
+
+    setQueueToast(`Added "${queuedItem.title || 'Track'}" to queue`);
+    if (queueToastTimerRef.current) clearTimeout(queueToastTimerRef.current);
+    queueToastTimerRef.current = setTimeout(() => setQueueToast(''), 2300);
+  };
+
   const handlePlayTrack = (track, queue = null) => {
     if (!track) return;
     if (isWebDemoMode() && !track.isOffline) {
@@ -1934,7 +2204,11 @@ function App({ onCloseWeb } = {}) {
     setRecentHistory(getRecentHistory());
 
     const hasExplicitQueue = Boolean(queue && Array.isArray(queue) && queue.length > 0);
-    const initialQueue = hasExplicitQueue ? queue : [track];
+    const rawInitialQueue = hasExplicitQueue ? queue : [track];
+    const activeInQueueIdx = rawInitialQueue.findIndex(t => t && t.id === track.id);
+    const initialQueue = activeInQueueIdx !== -1 && rawInitialQueue[activeInQueueIdx]?._manualQueue
+      ? rawInitialQueue.map((t, i) => (i === activeInQueueIdx ? { ...t, _manualQueue: false } : t))
+      : rawInitialQueue;
     activeQueueRef.current = initialQueue;
     setActiveQueue(initialQueue);
     if (!hasExplicitQueue) {
@@ -2544,6 +2818,11 @@ function App({ onCloseWeb } = {}) {
         const found = (list || []).find(t => t.id === nextId);
         if (found) {
           skipNextNativePlayRef.current = found.id;
+          if (found._manualQueue && activeQueueRef.current.length > 0) {
+            const consumed = activeQueueRef.current.map((t) => (t && t.id === found.id && t._manualQueue ? { ...t, _manualQueue: false } : t));
+            activeQueueRef.current = consumed;
+            setActiveQueue(consumed);
+          }
           setCurrentPlayingTrack(found);
           setStreamUrl(`native://${found.id}`);
           setIsPlaying(true);
@@ -2777,6 +3056,16 @@ function App({ onCloseWeb } = {}) {
     if (!list || list.length === 0) return;
 
     let idx = list.findIndex(t => t.id === currentPlayingTrack.id);
+
+    // Always play explicitly queued ("Add to queue") track immediately next before Shuffle / Discovery
+    const nextQueuedTrack = (idx !== -1 && idx + 1 < list.length && list[idx + 1]?._manualQueue)
+      ? list[idx + 1]
+      : null;
+    if (nextQueuedTrack) {
+      const consumedQueue = list.map((t, i) => (i === idx + 1 ? { ...t, _manualQueue: false } : t));
+      handlePlayTrack(nextQueuedTrack, consumedQueue);
+      return;
+    }
 
     if (isDiscoveryMode) {
       const nextDisc = getNextContinuousDiscoveryTrack(currentPlayingTrack, activeQueue);
@@ -4078,12 +4367,15 @@ function App({ onCloseWeb } = {}) {
                 {searchResults.map((track, idx) => {
                   const isTopHit = idx === 0 || track.isTopHit;
                   return (
-                    <div 
+                    <SwipeToQueueRow
                       key={track.id}
+                      track={track}
+                      onQueue={handleAddToQueue}
                       onClick={() => {
                         setRecentSearches(addRecentSearch({ query: track.title, track }));
                         handlePlayTrack(track);
                       }}
+                      dragBackground={isTopHit ? '#171124' : '#12121a'}
                       className={`sonicview-list-item ${currentPlayingTrack?.id === track.id ? 'active' : ''}`}
                       style={isTopHit ? {
                         background: 'linear-gradient(90deg, rgba(255, 64, 129, 0.12) 0%, rgba(124, 77, 255, 0.08) 100%)',
@@ -4141,7 +4433,7 @@ function App({ onCloseWeb } = {}) {
                       >
                         <Plus size={16} />
                       </button>
-                    </div>
+                    </SwipeToQueueRow>
                   );
                 })}
               </div>
@@ -4160,21 +4452,9 @@ function App({ onCloseWeb } = {}) {
                     Clear all
                   </button>
                 </div>
-                {recentSearches.map((item) => (
-                  <div
-                    key={item.id || item.query}
-                    onClick={() => {
-                      setShowSuggestions(false);
-                      setRecentSearches(addRecentSearch(item));
-                      if (item.track) {
-                        handlePlayTrack(item.track);
-                        return;
-                      }
-                      setQuery(item.query);
-                      executeLiveSearch(item.query);
-                    }}
-                    className={`sonicview-list-item ${item.track && currentPlayingTrack?.id === item.track.id ? 'active' : ''}`}
-                  >
+                {recentSearches.map((item) => {
+                  const rowBody = (
+                    <>
                     {item.track ? (
                       <div className="sonicview-list-art-box">
                         <img
@@ -4239,8 +4519,40 @@ function App({ onCloseWeb } = {}) {
                     >
                       <X size={16} />
                     </button>
-                  </div>
-                ))}
+                    </>
+                  );
+
+                  const handleRecentClick = () => {
+                    setShowSuggestions(false);
+                    setRecentSearches(addRecentSearch(item));
+                    if (item.track) {
+                      handlePlayTrack(item.track);
+                      return;
+                    }
+                    setQuery(item.query);
+                    executeLiveSearch(item.query);
+                  };
+
+                  return item.track ? (
+                    <SwipeToQueueRow
+                      key={item.id || item.query}
+                      track={item.track}
+                      onQueue={handleAddToQueue}
+                      onClick={handleRecentClick}
+                      className={`sonicview-list-item ${currentPlayingTrack?.id === item.track.id ? 'active' : ''}`}
+                    >
+                      {rowBody}
+                    </SwipeToQueueRow>
+                  ) : (
+                    <div
+                      key={item.id || item.query}
+                      onClick={handleRecentClick}
+                      className="sonicview-list-item"
+                    >
+                      {rowBody}
+                    </div>
+                  );
+                })}
               </div>
             ) : !query && (
               <div className="sonicview-empty-state">
@@ -5200,7 +5512,14 @@ function App({ onCloseWeb } = {}) {
                               </div>
                             </div>
                             <div className="sonic-queue-info">
-                              <div className="sonic-queue-title">{qTrack.title}</div>
+                              <div className="sonic-queue-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{qTrack.title}</span>
+                                {qTrack._manualQueue && (
+                                  <span style={{ fontSize: '0.62rem', fontWeight: 700, padding: '1px 6px', borderRadius: '999px', background: 'rgba(29, 185, 84, 0.18)', color: '#4ade80', border: '1px solid rgba(74, 222, 128, 0.35)', flexShrink: 0 }}>
+                                    Queued
+                                  </span>
+                                )}
+                              </div>
                               <div className="sonic-queue-artist">{qTrack.artist}</div>
                             </div>
                             <span className="sonic-queue-duration">
@@ -5486,6 +5805,39 @@ function App({ onCloseWeb } = {}) {
               </button>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Add to Queue Toast */}
+      {queueToast && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: 'rgba(18, 28, 22, 0.96)',
+            border: '1px solid #1db954',
+            color: '#fff',
+            padding: '10px 18px',
+            borderRadius: '999px',
+            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.6)',
+            zIndex: 9999,
+            fontSize: '0.84rem',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            backdropFilter: 'blur(12px)',
+            pointerEvents: 'none',
+            maxWidth: '90vw',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis'
+          }}
+        >
+          <ListPlus size={16} color="#1db954" />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{queueToast}</span>
         </div>
       )}
 
