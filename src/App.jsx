@@ -3246,11 +3246,6 @@ function App({ onCloseWeb } = {}) {
                 <h1 className="sonicview-greeting-title">
                   {homeMood ? `${homeMood} Music` : greetingText}
                 </h1>
-                <p className="sonicview-greeting-sub">
-                  {homeMood 
-                    ? `Handpicked ${homeMood.toLowerCase()} tracks & dynamic mixes` 
-                    : greetingSubText}
-                </p>
               </div>
             </div>
 
