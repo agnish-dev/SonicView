@@ -182,7 +182,14 @@ export const saveTrackToDB = async (track, audioBlob, imageBlob, nativeMeta = nu
       savedAt: Date.now()
     };
     const request = store.put(item);
-    request.onsuccess = () => resolve(true);
+    request.onsuccess = () => {
+      try {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('sonicview_downloads_updated'));
+        }
+      } catch {}
+      resolve(true);
+    };
     request.onerror = () => reject(request.error);
   });
 };
@@ -204,7 +211,12 @@ export const getAllSavedTracks = async () => {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
     const request = store.getAll();
-    request.onsuccess = () => resolve(request.result || []);
+    request.onsuccess = () => {
+      const items = (request.result || []).slice().sort((a, b) => {
+        return (Number(b?.savedAt) || 0) - (Number(a?.savedAt) || 0);
+      });
+      resolve(items);
+    };
     request.onerror = () => reject(request.error);
   });
 };

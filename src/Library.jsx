@@ -275,9 +275,17 @@ export default function Library({
     window.addEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
     const handleStatsUpdated = () => setStatsSummary(getListeningStatsSummary());
     window.addEventListener('sonicview_stats_updated', handleStatsUpdated);
+    const handleDownloadsUpdated = async () => {
+      try {
+        const offline = await getAllSavedTracks();
+        setSavedTracks(offline || []);
+      } catch {}
+    };
+    window.addEventListener('sonicview_downloads_updated', handleDownloadsUpdated);
     return () => {
       window.removeEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
       window.removeEventListener('sonicview_stats_updated', handleStatsUpdated);
+      window.removeEventListener('sonicview_downloads_updated', handleDownloadsUpdated);
     };
   }, []);
 
