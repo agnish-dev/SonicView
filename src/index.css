@@ -2132,8 +2132,10 @@ img.canvas-iframe {
 
 /* User Profile Avatar Pill */
 .sonicview-avatar-btn {
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
+  margin-right: 8px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: linear-gradient(135deg, var(--accent-color, #a855f7) 0%, rgba(255, 255, 255, 0.15) 100%);
   border: 1.5px solid var(--accent-color, rgba(255, 255, 255, 0.2));
