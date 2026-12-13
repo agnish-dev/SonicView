@@ -1,5 +1,9 @@
 {
-  "version": 1,
+  "version": 2,
+  "visionOsVersion": "1.04",
+  "visionOsModel": "RealityDevice17,1",
+  "visionOsOsVersion": "26.6.0.23O770",
+  "visionOsUserAgent": "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; en_IN)",
   "webRemixVersion": "1.20250212.01.00",
   "androidVersion": "20.10.38",
   "androidSdkVersion": 30,

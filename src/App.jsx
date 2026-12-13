@@ -1644,9 +1644,82 @@ function App({ onCloseWeb } = {}) {
   }, [activeLanguage, activeRegion]);
 
   const [showFullPlayer, setShowFullPlayer] = useState(false);
+  const [ambientBlob, setAmbientBlob] = useState({ url: '', preblurred: false });
+  const ambientBlobCacheRef = useRef(new Map());
   const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'queue'
   const [currentLyrics, setCurrentLyrics] = useState(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+
+  useEffect(() => {
+    const rawArt = currentPlayingTrack?.art;
+    if (!showFullPlayer || !rawArt) return;
+
+    const thumbUrl = (rawArt.includes('googleusercontent.com') && rawArt.includes('='))
+      ? rawArt.split('=')[0] + '=w180-h180-l80-rj'
+      : rawArt;
+    const fallbackUrl = getHighResArt(rawArt);
+
+    const cached = ambientBlobCacheRef.current.get(thumbUrl);
+    if (cached) {
+      setAmbientBlob(cached);
+      return;
+    }
+
+    let cancelled = false;
+    setAmbientBlob({ url: fallbackUrl, preblurred: false });
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (cancelled) return;
+      try {
+        const size = 64;
+        const small = document.createElement('canvas');
+        small.width = 16;
+        small.height = 16;
+        const sctx = small.getContext('2d');
+        if (!sctx) return;
+        sctx.imageSmoothingEnabled = true;
+        sctx.drawImage(img, 0, 0, 16, 16);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.imageSmoothingEnabled = true;
+        if ('filter' in ctx) {
+          ctx.filter = 'blur(8px) saturate(165%) brightness(0.68)';
+        }
+        ctx.drawImage(small, 0, 0, size, size);
+        ctx.filter = 'none';
+
+        ctx.globalCompositeOperation = 'destination-in';
+        const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2 - 1);
+        grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+        grad.addColorStop(0.42, 'rgba(0, 0, 0, 0.55)');
+        grad.addColorStop(0.75, 'rgba(0, 0, 0, 0.14)');
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, size, size);
+
+        const dataUrl = canvas.toDataURL('image/png');
+        const entry = { url: dataUrl, preblurred: true };
+        if (ambientBlobCacheRef.current.size >= 20) {
+          const oldest = ambientBlobCacheRef.current.keys().next().value;
+          if (oldest) ambientBlobCacheRef.current.delete(oldest);
+        }
+        ambientBlobCacheRef.current.set(thumbUrl, entry);
+        if (!cancelled) setAmbientBlob(entry);
+      } catch {}
+    };
+    img.onerror = () => {};
+    img.src = thumbUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showFullPlayer, currentPlayingTrack?.art]);
 
   pullGuardStateRef.current = {
     activeTab,
@@ -4905,9 +4978,18 @@ function App({ onCloseWeb } = {}) {
           {/* SonicView Fluid Liquid Glow Background */}
           <div className="canvas-video-container">
             <div className="sonic-fluid-canvas">
-              <div className="fluid-blob fluid-blob-1" style={{ backgroundImage: `url(${getHighResArt(currentPlayingTrack.art)})` }}></div>
-              <div className="fluid-blob fluid-blob-2" style={{ backgroundImage: `url(${getHighResArt(currentPlayingTrack.art)})` }}></div>
-              <div className="fluid-blob fluid-blob-3" style={{ backgroundImage: `url(${getHighResArt(currentPlayingTrack.art)})` }}></div>
+              {(() => {
+                const blobUrl = ambientBlob.url || getHighResArt(currentPlayingTrack.art);
+                const blobModeClass = ambientBlob.preblurred ? 'fluid-blob--preblurred' : 'fluid-blob--fallback';
+                const blobStyle = { backgroundImage: `url(${blobUrl})` };
+                return (
+                  <>
+                    <div className={`fluid-blob ${blobModeClass} fluid-blob-1`} style={blobStyle}></div>
+                    <div className={`fluid-blob ${blobModeClass} fluid-blob-2`} style={blobStyle}></div>
+                    <div className={`fluid-blob ${blobModeClass} fluid-blob-3`} style={blobStyle}></div>
+                  </>
+                );
+              })()}
             </div>
           </div>
           <div className="canvas-overlay"></div>

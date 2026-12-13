@@ -33,6 +33,17 @@ public final class NewPipeDownloaderImpl extends Downloader {
     private static final String EMPTY_NEXT_ENVELOPE =
         "{\"responseContext\":{},\"contents\":{},\"currentVideoEndpoint\":{},\"trackingParams\":\"\"}";
     private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_PLAYER_SCRIPT_BYTES = 16 * 1024 * 1024;
+
+    private static int getMaxResponseBytesForUrl(String url) {
+        if (url == null) return MAX_RESPONSE_BYTES;
+        int q = url.indexOf('?');
+        String clean = q >= 0 ? url.substring(0, q) : url;
+        if (clean.contains("/s/player/") && clean.endsWith(".js")) {
+            return MAX_PLAYER_SCRIPT_BYTES;
+        }
+        return MAX_RESPONSE_BYTES;
+    }
 
     private static volatile NewPipeDownloaderImpl instance;
     private final OkHttpClient client;
@@ -111,7 +122,7 @@ public final class NewPipeDownloaderImpl extends Downloader {
             String message = okResp.message();
             String latestUrl = okResp.request().url().toString();
             ResponseBody respBodyObj = okResp.body();
-            String respBody = readBoundedUtf8(respBodyObj, MAX_RESPONSE_BYTES);
+            String respBody = readBoundedUtf8(respBodyObj, getMaxResponseBytesForUrl(latestUrl));
 
             Map<String, List<String>> respHeaders = new HashMap<>();
             Headers okHeaders = okResp.headers();

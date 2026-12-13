@@ -8,6 +8,10 @@ const YT_INNERTUBE_VISITOR = 'https://youtubei.googleapis.com/youtubei/v1/visito
 const REMOTE_CONFIG_STORAGE_KEY = 'sonicview_remote_client_config';
 
 const DEFAULT_CLIENT_CONFIG = {
+  visionOsVersion: '1.04',
+  visionOsModel: 'RealityDevice17,1',
+  visionOsOsVersion: '26.6.0.23O770',
+  visionOsUserAgent: 'com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; en_IN)',
   webRemixVersion: '1.20260401.01.00',
   androidVersion: '20.10.38',
   androidSdkVersion: 30,
@@ -34,7 +38,7 @@ const RAW_REMOTE_CONFIG_URL = 'https://raw.githubusercontent.com/agnish-dev/Soni
 export async function syncRemoteClientConfig() {
   try {
     const cached = getDynamicClientConfig();
-    if (cached.updatedAt && (Date.now() - cached.updatedAt < 12 * 3600 * 1000)) return;
+    if (cached.updatedAt && cached.visionOsVersion && (Date.now() - cached.updatedAt < 12 * 3600 * 1000)) return;
 
     const isNative = Boolean(
       typeof window !== 'undefined' && (window.AndroidAudio || window.Capacitor?.isNativePlatform?.())

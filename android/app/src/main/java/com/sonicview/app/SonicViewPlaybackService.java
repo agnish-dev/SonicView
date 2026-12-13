@@ -120,13 +120,17 @@ public class SonicViewPlaybackService extends Service {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
     private static final String ANDROID_VR_UA =
         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
-    private static final String VISIONOS_UA =
+    private static final String DEFAULT_VISIONOS_UA =
         "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; en_IN)";
     private static final String DEFAULT_ANDROID_STD_UA =
         "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
     private static final String DEFAULT_IOS_UA =
         "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
+    private volatile String visionOsClientVersion = "1.04";
+    private volatile String visionOsClientModel = "RealityDevice17,1";
+    private volatile String visionOsOsVersion = "26.6.0.23O770";
+    private volatile String visionOsClientUa = DEFAULT_VISIONOS_UA;
     private volatile String androidClientVersion = "20.10.38";
     private volatile int androidClientSdkVersion = 30;
     private volatile String androidClientUa = DEFAULT_ANDROID_STD_UA;
@@ -143,7 +147,9 @@ public class SonicViewPlaybackService extends Service {
     private static volatile boolean newPipeInitialized = false;
     private static volatile OffscreenJsEvaluator jsEvaluator;
     private volatile long throttlingJsDisabledUntilMs = 0L;
+    private volatile int throttlingJsConsecutiveFails = 0;
     private volatile long sigJsDisabledUntilMs = 0L;
+    private volatile int sigJsConsecutiveFails = 0;
     private volatile String lastNotificationSignature = "";
 
     public static SonicViewPlaybackService getInstance() {
@@ -499,8 +505,9 @@ public class SonicViewPlaybackService extends Service {
         }
 
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(5_000, 60_000, 500, 1_000)
-            .setBackBuffer(15_000, true)
+            .setBufferDurationsMs(5_000, 120_000, 500, 1_000)
+            .setTargetBufferBytes(8 * 1024 * 1024)
+            .setBackBuffer(20_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build();
 
@@ -1096,6 +1103,14 @@ public class SonicViewPlaybackService extends Service {
     }
 
     private void applyRemoteClientConfigObject(JSONObject obj) {
+        String vv = obj.optString("visionOsVersion", "");
+        if (!vv.isEmpty()) visionOsClientVersion = vv;
+        String vm = obj.optString("visionOsModel", "");
+        if (!vm.isEmpty()) visionOsClientModel = vm;
+        String vos = obj.optString("visionOsOsVersion", "");
+        if (!vos.isEmpty()) visionOsOsVersion = vos;
+        String vua = obj.optString("visionOsUserAgent", "");
+        if (!vua.isEmpty()) visionOsClientUa = vua;
         String av = obj.optString("androidVersion", "");
         if (!av.isEmpty()) androidClientVersion = av;
         int sdk = obj.optInt("androidSdkVersion", 0);
@@ -1159,7 +1174,7 @@ public class SonicViewPlaybackService extends Service {
                     long total = 0L;
                     while ((n = in.read(chunk)) != -1) {
                         total += n;
-                        if (total > 6L * 1024L * 1024L) break;
+                        if (total > 16L * 1024L * 1024L) break;
                         String window = tail + new String(chunk, 0, n, StandardCharsets.UTF_8);
                         Matcher sm = stsPattern.matcher(window);
                         if (sm.find()) {
@@ -1304,6 +1319,22 @@ public class SonicViewPlaybackService extends Service {
         return null;
     }
 
+    private static long computeJsBackoffMs(int consecutiveFails, Throwable err) {
+        String msg = err != null ? String.valueOf(err.getMessage()).toLowerCase(Locale.US) : "";
+        boolean transientErr = (err instanceof InterruptedException)
+            || msg.contains("timed out")
+            || msg.contains("timeout")
+            || msg.contains("disposed");
+        if (transientErr) {
+            if (consecutiveFails <= 1) return 30_000L;
+            if (consecutiveFails == 2) return 120_000L;
+            return 15L * 60L * 1000L;
+        }
+        if (consecutiveFails <= 1) return 120_000L;
+        if (consecutiveFails == 2) return 5L * 60L * 1000L;
+        return 15L * 60L * 1000L;
+    }
+
     private String resolveFormatUrl(JSONObject format, String videoId, boolean isWebClient) {
         if (format == null) return null;
         long now = System.currentTimeMillis();
@@ -1315,9 +1346,13 @@ public class SonicViewPlaybackService extends Service {
                 try {
                     ensureNewPipeInitialized();
                     String deobf = YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, direct);
-                    if (deobf != null && !deobf.isEmpty()) return deobf;
-                } catch (Throwable ignored) {
-                    throttlingJsDisabledUntilMs = now + 30L * 60L * 1000L;
+                    if (deobf != null && !deobf.isEmpty()) {
+                        throttlingJsConsecutiveFails = 0;
+                        return deobf;
+                    }
+                } catch (Throwable err) {
+                    int fails = ++throttlingJsConsecutiveFails;
+                    throttlingJsDisabledUntilMs = now + computeJsBackoffMs(fails, err);
                     try { YoutubeJavaScriptPlayerManager.clearAllCaches(); } catch (Throwable ignored2) {}
                 }
             }
@@ -1347,6 +1382,7 @@ public class SonicViewPlaybackService extends Service {
             ensureNewPipeInitialized();
             String decSig = YoutubeJavaScriptPlayerManager.deobfuscateSignature(videoId, encSig);
             if (decSig == null || decSig.isEmpty()) return null;
+            sigJsConsecutiveFails = 0;
 
             String sep = baseUrl.contains("?") ? "&" : "?";
             String signedUrl = baseUrl + sep + URLEncoder.encode(sigParam, "UTF-8") + "=" + URLEncoder.encode(decSig, "UTF-8");
@@ -1354,15 +1390,20 @@ public class SonicViewPlaybackService extends Service {
                 && (signedUrl.contains("&n=") || signedUrl.contains("?n="))) {
                 try {
                     String deobf = YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, signedUrl);
-                    if (deobf != null && !deobf.isEmpty()) return deobf;
-                } catch (Throwable ignored) {
-                    throttlingJsDisabledUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L;
+                    if (deobf != null && !deobf.isEmpty()) {
+                        throttlingJsConsecutiveFails = 0;
+                        return deobf;
+                    }
+                } catch (Throwable err) {
+                    int fails = ++throttlingJsConsecutiveFails;
+                    throttlingJsDisabledUntilMs = System.currentTimeMillis() + computeJsBackoffMs(fails, err);
                     try { YoutubeJavaScriptPlayerManager.clearAllCaches(); } catch (Throwable ignored2) {}
                 }
             }
             return signedUrl;
-        } catch (Throwable ignored) {
-            sigJsDisabledUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L;
+        } catch (Throwable err) {
+            int fails = ++sigJsConsecutiveFails;
+            sigJsDisabledUntilMs = System.currentTimeMillis() + computeJsBackoffMs(fails, err);
             try { YoutubeJavaScriptPlayerManager.clearAllCaches(); } catch (Throwable ignored2) {}
             return null;
         }
@@ -1742,14 +1783,15 @@ public class SonicViewPlaybackService extends Service {
 
     private ResolvedStream resolveVisionOsStreamNative(String videoId, String quality, String vd) {
         OkHttpClient client = apiHttpClient != null ? apiHttpClient : NewPipeDownloaderImpl.getInstance().getHttpClient();
+        String visUa = visionOsClientUa;
         try {
             JSONObject visClient = new JSONObject()
                 .put("clientName", "VISIONOS")
-                .put("clientVersion", "1.04")
+                .put("clientVersion", visionOsClientVersion)
                 .put("deviceMake", "Apple")
-                .put("deviceModel", "RealityDevice17,1")
+                .put("deviceModel", visionOsClientModel)
                 .put("osName", "visionOS")
-                .put("osVersion", "26.6.0.23O770")
+                .put("osVersion", visionOsOsVersion)
                 .put("platform", "MOBILE")
                 .put("hl", "en")
                 .put("gl", "IN");
@@ -1765,7 +1807,7 @@ public class SonicViewPlaybackService extends Service {
                 .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false&id=" + URLEncoder.encode(videoId, "UTF-8"))
                 .post(RequestBody.create(body.toString(), JSON_MEDIA_TYPE))
                 .header("Content-Type", "application/json")
-                .header("User-Agent", VISIONOS_UA)
+                .header("User-Agent", visUa)
                 .header("X-Goog-Api-Format-Version", "2");
             if (vd != null && !vd.isEmpty()) {
                 rb.header("X-Goog-Visitor-Id", vd);
@@ -1776,8 +1818,8 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
                     String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
-                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, VISIONOS_UA, true)) {
-                        return new ResolvedStream(direct, VISIONOS_UA, "ExoPlayer(YT-VIS)");
+                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, visUa, true)) {
+                        return new ResolvedStream(direct, visUa, "ExoPlayer(YT-VIS)");
                     }
                 }
             }
@@ -2913,7 +2955,7 @@ public class SonicViewPlaybackService extends Service {
         try {
             String clientParam = Uri.parse(url).getQueryParameter("c");
             if (clientParam != null) {
-                if ("VISIONOS".equalsIgnoreCase(clientParam)) return VISIONOS_UA;
+                if ("VISIONOS".equalsIgnoreCase(clientParam)) return visionOsClientUa;
                 if ("ANDROID".equalsIgnoreCase(clientParam)) return androidClientUa;
                 if ("IOS".equalsIgnoreCase(clientParam)) return iosClientUa;
                 if ("ANDROID_VR".equalsIgnoreCase(clientParam)) return ANDROID_VR_UA;
