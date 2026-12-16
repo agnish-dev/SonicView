@@ -3584,14 +3584,14 @@ function App({ onCloseWeb } = {}) {
             <span className="sonicview-brand-name">SonicView</span>
           </div>
         ) : activeTab === 'search' && !selectedTrack ? (
-          <h1 className="sonicview-greeting-title" style={{ margin: 0, paddingLeft: '0.35rem' }}>
+          <h1 className="sonicview-greeting-title" style={{ margin: 0, paddingLeft: '0.35rem', flexShrink: 0, whiteSpace: 'nowrap' }}>
             Search
           </h1>
         ) : (
           <div aria-hidden="true" />
         )}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexShrink: 1, justifyContent: 'flex-end' }}>
           {isWebDemoMode() ? (
             <>
               <a
@@ -3649,18 +3649,25 @@ function App({ onCloseWeb } = {}) {
                     background: 'rgba(168, 85, 247, 0.22)',
                     borderColor: 'rgba(168, 85, 247, 0.55)',
                     color: '#f3e8ff',
-                    padding: '6px 12px',
-                    fontSize: '0.76rem',
-                    fontWeight: 700
+                    padding: '6px 10px',
+                    fontSize: '0.74rem',
+                    fontWeight: 700,
+                    maxWidth: activeTab === 'search' ? '104px' : '152px',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 1
                   }}
                   title={`Tap to update directly to SonicView v${availableUpdate.latestVersion}`}
                 >
-                  <Download size={13} />
+                  <Download size={13} style={{ flexShrink: 0 }} />
                   {inAppUpdateState?.state === 'downloading'
                     ? `${inAppUpdateState.progress || 0}%`
                     : inAppUpdateState?.state === 'verifying'
                       ? 'Verifying...'
-                      : `Update v${availableUpdate.latestVersion}`}
+                      : activeTab === 'search'
+                        ? 'Update'
+                        : `Update v${availableUpdate.latestVersion}`}
                 </button>
               )}
               {/* User Profile Avatar / Music Taste Profile / Google Account */}

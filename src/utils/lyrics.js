@@ -10,7 +10,8 @@ const NOT_FOUND_TTL_MS = 10 * 60 * 1000;
 const IDB_NOT_FOUND_TTL_MS = 6 * 60 * 60 * 1000;
 const BASE_PROVIDER_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_PROVIDER_COOLDOWN_MS = 20 * 60 * 1000;
-const CURRENT_CACHE_SCHEMA = 4;
+const CURRENT_CACHE_SCHEMA = 5;
+const MIN_SYNCED_CACHE_SCHEMA = 4;
 const MIN_SYNCED_LINES = 3;
 
 function _isProviderCoolingDown(providerKey) {
@@ -594,6 +595,62 @@ async function fetchLrclibSynced(cleanTitle, cleanArtist, durationSec, matchCont
   return null;
 }
 
+async function fetchLrclibStrictTitleFallback(cleanTitle, durationSec, matchContext = {}) {
+  if (!cleanTitle || !durationSec || durationSec <= 0) return null;
+  const rawTitle = matchContext.rawTitle || cleanTitle;
+  const cleanAlbum = normalizeMatchText(stripTitleParens(matchContext.cleanAlbum || ''));
+  const normTarget = normalizeMatchText(stripTitleParens(cleanTitle));
+  const tWords = normTarget.split(' ').filter(Boolean);
+  // Single-word titles require album/movie overlap when artist differs so random tracks never collide.
+  if (tWords.length <= 1 && cleanAlbum.length < 3) return null;
+
+  try {
+    let url = `https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}`;
+    if (cleanAlbum.length >= 3) {
+      url += `&q=${encodeURIComponent(`${cleanTitle} ${matchContext.cleanAlbum}`.trim())}`;
+    }
+    const results = await _providerFetchJson('lrclib', url, { timeoutMs: 3500 });
+    if (!Array.isArray(results) || results.length === 0) return null;
+
+    let best = null;
+    let bestDiff = Infinity;
+    for (const r of results) {
+      if (!r?.syncedLyrics || r.syncedLyrics.split('\n').length < MIN_SYNCED_LINES) continue;
+      const candTitle = r.trackName || r.name || '';
+      const normCand = normalizeMatchText(stripTitleParens(candTitle));
+      if (!normCand || normCand !== normTarget) continue;
+      const titleScore = getTitleMatchScore(candTitle, cleanTitle, rawTitle);
+      if (titleScore < 95) continue;
+
+      const candDur = Number(r.duration || 0);
+      if (candDur <= 0) continue;
+      const durDiff = Math.abs(candDur - durationSec);
+      if (durDiff > 4) continue;
+
+      if (cleanAlbum.length >= 3) {
+        const albumHaystack = normalizeMatchText(`${r.albumName || ''} ${candTitle}`);
+        const albumWords = cleanAlbum.split(' ').filter(w => w.length >= 3);
+        const albumMatched = albumWords.length > 0 && albumWords.every(w => albumHaystack.includes(w));
+        if (!albumMatched && tWords.length <= 1) continue;
+      }
+
+      if (durDiff < bestDiff) {
+        bestDiff = durDiff;
+        best = r;
+      }
+    }
+
+    if (best?.syncedLyrics) {
+      const parsed = parseLrc(best.syncedLyrics);
+      if (hasUsableSyncedLines(parsed)) {
+        return { hasTimestamps: true, lyrics: parsed, source: 'lrclib' };
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
 async function fetchLyricsPlusSynced(cleanTitle, cleanArtist, durationSec, matchContext = {}) {
   if (!cleanTitle) return null;
   const rawTitle = matchContext.rawTitle || cleanTitle;
@@ -733,12 +790,14 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
   let artist = '';
   let duration = '';
   let trackId = '';
+  let album = '';
 
   if (typeof trackOrTitle === 'object' && trackOrTitle !== null) {
     title = trackOrTitle.title || '';
     artist = trackOrTitle.artist || '';
     duration = trackOrTitle.duration || '';
     trackId = trackOrTitle.id || '';
+    album = trackOrTitle.album || '';
   } else {
     title = trackOrTitle || '';
     artist = maybeArtistOrApiBase || '';
@@ -752,7 +811,8 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
   const durationSec = parseDurationToSeconds(duration);
   const matchContext = {
     rawTitle: title,
-    targetArtists: splitArtistTokens(artist)
+    targetArtists: splitArtistTokens(artist),
+    cleanAlbum: cleanTrackTitle(album, '')
   };
   const cacheKey = trackId || `${cleanTitle.toLowerCase()}::${cleanArtist.toLowerCase()}`;
 
@@ -762,7 +822,7 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   if (cached) {
     const cachedSchema = Number(cached.cacheSchema) || 1;
-    if ((cachedSchema >= CURRENT_CACHE_SCHEMA || !isOnline) && cached.hasTimestamps && hasUsableSyncedLines(cached.lyrics)) {
+    if ((cachedSchema >= MIN_SYNCED_CACHE_SCHEMA || !isOnline) && cached.hasTimestamps && hasUsableSyncedLines(cached.lyrics)) {
       return { hasTimestamps: true, lyrics: cached.lyrics, source: cached.source || 'cache' };
     }
     if (cachedSchema >= CURRENT_CACHE_SCHEMA && cached.notFound) {
@@ -870,6 +930,14 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
     if (asianCdnHit) {
       return cacheAndReturn(asianCdnHit);
     }
+
+    // 5. Final guarded fallback for composer-credited soundtracks (exact title + <=4s duration, or 1-word + album)
+    try {
+      const relaxedHit = await fetchLrclibStrictTitleFallback(cleanTitle, durationSec, matchContext);
+      if (relaxedHit?.hasTimestamps && hasUsableSyncedLines(relaxedHit.lyrics)) {
+        return cacheAndReturn(relaxedHit);
+      }
+    } catch {}
 
     // Persist negative cache only when providers were healthy (no transient rate-limit cooldown)
     if (!_anyExternalProviderCoolingDown()) {
