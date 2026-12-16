@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { 
   Music, ArrowLeft, Play, Activity, RefreshCw, Pause, SkipBack, SkipForward, 
   Shuffle, X, Repeat, Heart, Mic2, ListMusic, Volume2, VolumeX, Network, ArrowRight, 
@@ -610,16 +610,34 @@ const formatTime = (time) => {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 };
 
+const findActiveLyricIndex = (timedLines, ms) => {
+  if (!Array.isArray(timedLines) || timedLines.length === 0) return -1;
+  let newIndex = -1;
+  for (let i = 0; i < timedLines.length; i++) {
+    const lineTime = timedLines[i].startMs ?? (parseInt(timedLines[i].startTime, 10) || 0);
+    if (ms >= lineTime) {
+      newIndex = i;
+    } else {
+      break;
+    }
+  }
+  return newIndex;
+};
+
 function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll = true, romanize = false }) {
   const containerRef = useRef(null);
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const [displayMs, setDisplayMs] = useState(() => (currentTime || 0) * 1000);
-  const syncAnchorRef = useRef({ baseMs: (currentTime || 0) * 1000, ts: performance.now() });
+  const hasInitialScrollRef = useRef(false);
+  const initialMs = (currentTime || 0) * 1000;
 
   const timedLines = useMemo(() => {
     if (!lyricsData || !lyricsData.hasTimestamps || !Array.isArray(lyricsData.lyrics)) return [];
     return buildWordTimings(lyricsData.lyrics);
   }, [lyricsData]);
+  const prevTimedLinesRef = useRef(timedLines);
+
+  const [displayMs, setDisplayMs] = useState(initialMs);
+  const [activeIndex, setActiveIndex] = useState(() => findActiveLyricIndex(timedLines, initialMs));
+  const syncAnchorRef = useRef({ baseMs: initialMs, ts: performance.now() });
 
   // Anchor to authoritative player time updates
   useEffect(() => {
@@ -646,40 +664,39 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll =
   }, [isPlaying, timedLines]);
 
   useEffect(() => {
-    if (timedLines.length === 0) {
-      setActiveIndex(-1);
-      return;
-    }
-
-    let newIndex = -1;
-    for (let i = 0; i < timedLines.length; i++) {
-      const lineTime = timedLines[i].startMs ?? (parseInt(timedLines[i].startTime, 10) || 0);
-      if (displayMs >= lineTime) {
-        newIndex = i;
-      } else {
-        break;
-      }
-    }
-
+    const newIndex = findActiveLyricIndex(timedLines, displayMs);
     if (newIndex !== activeIndex) {
       setActiveIndex(newIndex);
     }
   }, [displayMs, timedLines, activeIndex]);
 
-  useEffect(() => {
-    if (autoScroll && activeIndex !== -1 && containerRef.current) {
-      const container = containerRef.current;
-      const activeEl = container.querySelector('.lyric-line.active');
-      if (activeEl) {
-        const targetTop =
-          activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2;
-        container.scrollTo({
-          top: Math.max(0, targetTop),
-          behavior: 'smooth'
-        });
-      }
+  useLayoutEffect(() => {
+    if (prevTimedLinesRef.current !== timedLines) {
+      prevTimedLinesRef.current = timedLines;
+      hasInitialScrollRef.current = false;
     }
-  }, [activeIndex, autoScroll]);
+    if (!autoScroll || activeIndex === -1 || !containerRef.current) return;
+    const container = containerRef.current;
+    if (container.clientHeight <= 0) return;
+    const activeEl = container.querySelector('.lyric-line.active');
+    if (!activeEl) return;
+
+    const targetTop = Math.max(
+      0,
+      activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2
+    );
+
+    if (!hasInitialScrollRef.current) {
+      // Snap directly to the active synced line on open/load so lyrics never sweep from top to bottom
+      container.scrollTop = targetTop;
+      hasInitialScrollRef.current = true;
+    } else {
+      container.scrollTo({
+        top: targetTop,
+        behavior: 'smooth'
+      });
+    }
+  }, [activeIndex, autoScroll, timedLines]);
 
   if (!lyricsData) return <div className="lyrics-text">Lyrics are not available for this track.</div>;
 
