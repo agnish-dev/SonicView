@@ -1182,6 +1182,11 @@ header p {
   box-sizing: border-box;
   box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.85), 0 30px 60px rgba(0,0,0,0.6);
   align-self: center;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform;
+  animation: spin-record 10s linear infinite;
 }
 
 .full-player-art-image {
@@ -1190,6 +1195,9 @@ header p {
   border-radius: 50%;
   object-fit: cover;
   display: block;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   /* Creates the two faint white rings inside the black vinyl */
   box-shadow: 
     0 0 0 12px #0a0a0a,
@@ -1204,11 +1212,10 @@ header p {
 }
 
 .full-player-art-wrapper.rotating {
-  animation: spin-record 10s linear infinite;
+  animation-play-state: running;
 }
 
 .full-player-art-wrapper.paused {
-  animation: spin-record 10s linear infinite;
   animation-play-state: paused;
 }
 
@@ -2788,7 +2795,6 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
-  will-change: transform, opacity;
 }
 
 .full-player-modal {
@@ -2796,6 +2802,8 @@ body {
   overscroll-behavior-x: none;
   user-select: none;
   -webkit-user-select: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .full-player-left {
@@ -2808,7 +2816,6 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  will-change: transform, opacity;
 }
 
 .track-enter-next {
@@ -2848,6 +2855,9 @@ body {
   object-fit: cover;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
   flex-shrink: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform: translateZ(0);
 }
 
 .sonicview-mini-info {
@@ -2950,9 +2960,20 @@ body {
   }
 
   .sonicview-chip,
-  .sonicview-search-bar-wrap {
+  .sonicview-search-bar-wrap,
+  .full-player-modal {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+  }
+
+  .fluid-blob--fallback {
+    filter: blur(22px) saturate(145%) brightness(0.55);
+    animation: none;
+  }
+
+  .fluid-blob-2.fluid-blob--fallback,
+  .fluid-blob-3.fluid-blob--fallback {
+    display: none;
   }
 }
 

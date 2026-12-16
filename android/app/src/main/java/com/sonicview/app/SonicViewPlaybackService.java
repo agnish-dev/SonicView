@@ -9,6 +9,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Binder;
@@ -262,6 +267,12 @@ public class SonicViewPlaybackService extends Service {
     private volatile boolean cachedIsPlaying = false;
     private volatile boolean cachedIsBuffering = false;
     private volatile boolean userPausedOrStopped = true;
+    private volatile boolean pausedByNetworkLoss = false;
+    private volatile long pausedNetworkResumePosMs = 0L;
+    private volatile boolean networkWasLost = false;
+    private volatile Network lastNetworkHandle = null;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback playbackNetworkCallback;
     private boolean isInForeground = false;
 
     private PowerManager.WakeLock wakeLock;
@@ -552,10 +563,12 @@ public class SonicViewPlaybackService extends Service {
                         updateForegroundNotification(false);
                         notifyWebview("pause");
                     } else {
-                        if (isInForeground) {
+                        String activeSig = "FG|true|" + (currentTitle != null ? currentTitle : "") + "|" + (currentArtist != null ? currentArtist : "");
+                        if (isInForeground && !activeSig.equals(lastNotificationSignature)) {
                             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
                             if (nm != null) {
                                 nm.notify(NOTIFICATION_ID, buildPlaybackNotification(true));
+                                lastNotificationSignature = activeSig;
                             }
                         }
                     }
@@ -685,54 +698,79 @@ public class SonicViewPlaybackService extends Service {
                 final String failedArt = currentArtUri != null ? currentArtUri : "";
                 final String prevSource = lastEngineSource != null ? lastEngineSource : "";
                 final long errSeq = playSeq.get();
+                long livePos = 0L;
+                try {
+                    if (player != null) livePos = Math.max(0L, player.getCurrentPosition());
+                } catch (Throwable ignored) {}
+                final long resumePosMs = Math.max(livePos, Math.max(cachedPositionMs, pausedNetworkResumePosMs));
 
                 if (!failedVid.isEmpty()) {
                     preloadedStreams.remove(failedVid);
                 }
                 attachedNextVideoId = "";
 
-                // Self-healing native recovery: keep foreground service alive in background and switch
-                // seamlessly to clean JioSaavn CDN or alternate InnerTube extractor without dropping to WebView IFrame.
-                if (!userPausedOrStopped && consecutiveErrorRetries < 2
-                    && !failedVid.isEmpty() && !failedVid.startsWith("local_") && !failedVid.startsWith("jiosaavn:")) {
-                    consecutiveErrorRetries++;
-                    cachedIsPlaying = false;
-                    cachedIsBuffering = true;
-                    lastError = "Recovering(" + error.getErrorCodeName() + ")";
-                    syncPlayerStateOnMainThread();
+                if (!userPausedOrStopped && !failedVid.isEmpty() && !failedVid.startsWith("local_") && !failedVid.startsWith("jiosaavn:")) {
+                    if (!isNetworkAvailable()) {
+                        pauseForNetworkLoss(resumePosMs);
+                        return;
+                    }
 
-                    resolverExecutor.execute(() -> {
-                        if (playSeq.get() != errSeq || userPausedOrStopped) return;
-                        ResolvedStream recovered = resolveRecoveryStreamNative(
-                            failedVid, failedQual, failedTitle, failedArtist, prevSource,
-                            () -> playSeq.get() != errSeq || userPausedOrStopped
-                        );
-                        if (playSeq.get() != errSeq || userPausedOrStopped) return;
-                        if (recovered != null && recovered.url != null && !recovered.url.isEmpty()) {
-                            lastError = "";
-                            lastEngineSource = recovered.source + "+Retry";
-                            activeStreamUserAgent = recovered.userAgent;
-                            rememberStreamUserAgent(recovered);
+                    // Network may have switched/reconnected with a new IP or stale socket: evict pools & old-IP stream URLs
+                    evictStaleNetworkState(true);
+
+                    if (consecutiveErrorRetries < 2) {
+                        consecutiveErrorRetries++;
+                        cachedIsPlaying = false;
+                        cachedIsBuffering = true;
+                        lastError = "Recovering(" + error.getErrorCodeName() + ")";
+                        syncPlayerStateOnMainThread();
+
+                        resolverExecutor.execute(() -> {
+                            if (playSeq.get() != errSeq || userPausedOrStopped) return;
+                            if (!isNetworkAvailable()) {
+                                mainHandler.post(() -> {
+                                    if (playSeq.get() == errSeq && !userPausedOrStopped) {
+                                        pauseForNetworkLoss(resumePosMs);
+                                    }
+                                });
+                                return;
+                            }
+                            ResolvedStream recovered = resolveRecoveryStreamNative(
+                                failedVid, failedQual, failedTitle, failedArtist, prevSource,
+                                () -> playSeq.get() != errSeq || userPausedOrStopped
+                            );
+                            if (playSeq.get() != errSeq || userPausedOrStopped) return;
+                            if (recovered != null && recovered.url != null && !recovered.url.isEmpty()) {
+                                lastError = "";
+                                lastEngineSource = recovered.source + "+Retry";
+                                activeStreamUserAgent = recovered.userAgent;
+                                rememberStreamUserAgent(recovered);
+                                mainHandler.post(() -> {
+                                    if (playSeq.get() == errSeq && !userPausedOrStopped) {
+                                        playTrackInternal(recovered.url, failedTitle, failedArtist, failedArt, false, resumePosMs);
+                                    }
+                                });
+                                return;
+                            }
                             mainHandler.post(() -> {
                                 if (playSeq.get() == errSeq && !userPausedOrStopped) {
-                                    playTrackInternal(recovered.url, failedTitle, failedArtist, failedArt, false);
+                                    if (!isNetworkAvailable()) {
+                                        pauseForNetworkLoss(resumePosMs);
+                                    } else {
+                                        failPlaybackToWebview("ExoPlayer: " + error.getErrorCodeName());
+                                    }
                                 }
                             });
-                            return;
-                        }
-                        mainHandler.post(() -> {
-                            if (playSeq.get() == errSeq) {
-                                failPlaybackToWebview("ExoPlayer: " + error.getErrorCodeName());
-                            }
                         });
-                    });
-                    return;
+                        return;
+                    }
                 }
 
                 failPlaybackToWebview("ExoPlayer: " + error.getErrorCodeName());
             }
 
             private void failPlaybackToWebview(String errMessage) {
+                pausedByNetworkLoss = false;
                 userPausedOrStopped = true;
                 cachedIsPlaying = false;
                 cachedIsBuffering = false;
@@ -818,6 +856,186 @@ public class SonicViewPlaybackService extends Service {
         mediaSession = new MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(pendingIntent)
             .build();
+
+        registerNetworkCallback();
+    }
+
+    private boolean isNetworkAvailable() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            }
+            @SuppressWarnings("deprecation")
+            NetworkInfo info = cm.getActiveNetworkInfo();
+            return info != null && info.isConnected();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private void evictStaleNetworkState(boolean clearPreloadedStreams) {
+        if (clearPreloadedStreams) {
+            preloadedStreams.clear();
+            attachedNextVideoId = "";
+        }
+        prefetchExecutor.execute(() -> {
+            try {
+                if (streamHttpClient != null) streamHttpClient.connectionPool().evictAll();
+                if (apiHttpClient != null) apiHttpClient.connectionPool().evictAll();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void pauseForNetworkLoss(long resumePosMs) {
+        if (userPausedOrStopped) return;
+        pausedByNetworkLoss = true;
+        networkWasLost = true;
+        pausedNetworkResumePosMs = Math.max(pausedNetworkResumePosMs, Math.max(0L, resumePosMs));
+        cachedIsPlaying = false;
+        cachedIsBuffering = true;
+        lastError = "Waiting for internet...";
+        syncPlayerStateOnMainThread();
+        notifyWebview("pause");
+    }
+
+    private void registerNetworkCallback() {
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            playbackNetworkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(@NonNull Network network) {
+                    boolean changed = lastNetworkHandle != null && !network.equals(lastNetworkHandle);
+                    boolean hadLost = networkWasLost;
+                    lastNetworkHandle = network;
+                    networkWasLost = false;
+                    if (!hadLost && !changed) return;
+
+                    evictStaleNetworkState(true);
+
+                    if (pausedByNetworkLoss && !userPausedOrStopped
+                        && currentVideoId != null && !currentVideoId.isEmpty()) {
+                        final String vid = currentVideoId;
+                        final String qual = currentQuality;
+                        final String title = currentTitle;
+                        final String artist = currentArtist;
+                        final String art = currentArtUri;
+                        final long resumeAt = pausedNetworkResumePosMs;
+                        final String prevSrc = lastEngineSource;
+                        pausedByNetworkLoss = false;
+                        mainHandler.postDelayed(() -> {
+                            if (!userPausedOrStopped && vid.equals(currentVideoId) && isNetworkAvailable()) {
+                                recoverPlaybackAtPosition(vid, qual, title, artist, art, resumeAt, prevSrc);
+                            }
+                        }, 450);
+                    } else if (!userPausedOrStopped && cachedIsPlaying && player != null) {
+                        scheduleUpcomingPrefetch();
+                    }
+                }
+
+                @Override
+                public void onLost(@NonNull Network network) {
+                    if (!isNetworkAvailable()) {
+                        networkWasLost = true;
+                    }
+                }
+            };
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                connectivityManager.registerDefaultNetworkCallback(playbackNetworkCallback);
+            } else {
+                NetworkRequest req = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+                connectivityManager.registerNetworkCallback(req, playbackNetworkCallback);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void unregisterNetworkCallback() {
+        if (connectivityManager != null && playbackNetworkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(playbackNetworkCallback);
+            } catch (Throwable ignored) {}
+            playbackNetworkCallback = null;
+        }
+    }
+
+    private void recoverPlaybackAtPosition(
+        String videoId,
+        String quality,
+        String title,
+        String artist,
+        String artUri,
+        long resumePosMs,
+        String prevSource
+    ) {
+        if (videoId == null || videoId.isEmpty()) return;
+        final long mySeq = playSeq.incrementAndGet();
+        consecutiveErrorRetries = 0;
+        preloadedStreams.remove(videoId);
+        mainHandler.post(() -> {
+            if (playSeq.get() != mySeq) return;
+            pausedByNetworkLoss = false;
+            userPausedOrStopped = false;
+            cachedIsBuffering = true;
+            cachedIsPlaying = false;
+            lastError = "Reconnecting...";
+            acquireLocks();
+            promoteToForeground(true);
+            startStateSyncLoop();
+        });
+
+        resolverExecutor.execute(() -> {
+            String offlineUri = getVerifiedOfflineUri(videoId);
+            if (offlineUri != null) {
+                if (playSeq.get() != mySeq || userPausedOrStopped) return;
+                lastError = "";
+                lastEngineSource = "ExoPlayer(Offline)";
+                mainHandler.post(() -> {
+                    if (playSeq.get() == mySeq && !userPausedOrStopped) {
+                        playTrackInternal(offlineUri, title, artist, artUri, false, resumePosMs);
+                    }
+                });
+                return;
+            }
+            ResolvedStream recovered = resolveStreamNative(videoId, quality, title, artist, () -> playSeq.get() != mySeq || userPausedOrStopped);
+            if (playSeq.get() != mySeq || userPausedOrStopped) return;
+            if (recovered != null && recovered.url != null && !recovered.url.isEmpty()) {
+                cachePreloadedStream(videoId, recovered);
+                lastError = "";
+                lastEngineSource = recovered.source + "+Reconnect";
+                activeStreamUserAgent = recovered.userAgent;
+                mainHandler.post(() -> {
+                    if (playSeq.get() == mySeq && !userPausedOrStopped) {
+                        playTrackInternal(recovered.url, title, artist, artUri, false, resumePosMs);
+                    }
+                });
+            } else if (!isNetworkAvailable()) {
+                mainHandler.post(() -> {
+                    if (playSeq.get() == mySeq && !userPausedOrStopped) {
+                        pauseForNetworkLoss(resumePosMs);
+                    }
+                });
+            } else {
+                mainHandler.post(() -> {
+                    if (playSeq.get() == mySeq) {
+                        pausedByNetworkLoss = false;
+                        userPausedOrStopped = true;
+                        cachedIsPlaying = false;
+                        cachedIsBuffering = false;
+                        lastError = "Reconnect failed";
+                        syncPlayerStateOnMainThread();
+                        updateForegroundNotification(false);
+                        notifyWebview("error");
+                    }
+                });
+            }
+        });
     }
 
     @Nullable
@@ -1013,7 +1231,7 @@ public class SonicViewPlaybackService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        if (!userPausedOrStopped) {
+        if (!userPausedOrStopped || pausedByNetworkLoss) {
             return;
         }
         releaseLocks();
@@ -2280,6 +2498,8 @@ public class SonicViewPlaybackService extends Service {
     public void resolveAndPlayVideo(String videoId, String quality, String title, String artist, String artUri) {
         final long mySeq = playSeq.incrementAndGet();
         consecutiveErrorRetries = 0;
+        pausedByNetworkLoss = false;
+        pausedNetworkResumePosMs = 0L;
         mainHandler.post(() -> {
             this.currentVideoId = videoId != null ? videoId : "";
             this.currentQuality = (quality != null && !quality.isEmpty()) ? quality : "high";
@@ -3281,12 +3501,18 @@ public class SonicViewPlaybackService extends Service {
     }
 
     private synchronized void playTrackInternal(String url, String title, String artist, String artUri, boolean incrementSeq) {
+        playTrackInternal(url, title, artist, artUri, incrementSeq, 0L);
+    }
+
+    private synchronized void playTrackInternal(String url, String title, String artist, String artUri, boolean incrementSeq, long startPositionMs) {
         if (player == null || !isAllowedPlaybackUri(url)) return;
 
         try {
             if (incrementSeq) {
                 playSeq.incrementAndGet(); // Cancel any older pending native resolution
             }
+            this.pausedByNetworkLoss = false;
+            this.pausedNetworkResumePosMs = 0L;
             this.userPausedOrStopped = false;
             this.attachedNextVideoId = "";
             this.currentTitle = title != null ? title : "SonicView";
@@ -3306,14 +3532,19 @@ public class SonicViewPlaybackService extends Service {
                 }
             }
 
+            long safeStartMs = Math.max(0L, startPositionMs);
             cachedIsPlaying = true;
-            cachedPositionMs = 0;
+            cachedPositionMs = safeStartMs;
             currentFadeVolume = crossfadeSec > 0.5 ? 0.08f : 1.0f;
             player.setVolume(currentFadeVolume);
             player.setRepeatMode("one".equals(repeatMode) ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
             acquireLocks();
             promoteToForeground(true);
-            player.setMediaItem(mediaItem);
+            if (safeStartMs > 0L) {
+                player.setMediaItem(mediaItem, safeStartMs);
+            } else {
+                player.setMediaItem(mediaItem);
+            }
             player.prepare();
             player.play();
             startStateSyncLoop();
@@ -3341,6 +3572,18 @@ public class SonicViewPlaybackService extends Service {
     public synchronized void resumeAudio() {
         if (player != null) {
             try {
+                boolean needsFreshRecovery = pausedByNetworkLoss
+                    || player.getPlayerError() != null
+                    || (player.getPlaybackState() == Player.STATE_IDLE
+                        && currentVideoId != null && !currentVideoId.isEmpty() && !currentVideoId.startsWith("local_"));
+                if (needsFreshRecovery && currentVideoId != null && !currentVideoId.isEmpty()) {
+                    long resumeAt = Math.max(cachedPositionMs, pausedNetworkResumePosMs);
+                    pausedByNetworkLoss = false;
+                    evictStaleNetworkState(true);
+                    recoverPlaybackAtPosition(currentVideoId, currentQuality, currentTitle, currentArtist, currentArtUri, resumeAt, lastEngineSource);
+                    return;
+                }
+                pausedByNetworkLoss = false;
                 userPausedOrStopped = false;
                 cachedIsPlaying = true;
                 acquireLocks();
@@ -3355,6 +3598,7 @@ public class SonicViewPlaybackService extends Service {
     public synchronized void pauseAudio() {
         if (player != null) {
             try {
+                pausedByNetworkLoss = false;
                 userPausedOrStopped = true;
                 cachedIsPlaying = false;
                 player.pause();
@@ -3378,6 +3622,8 @@ public class SonicViewPlaybackService extends Service {
         if (player != null) {
             try {
                 playSeq.incrementAndGet();
+                pausedByNetworkLoss = false;
+                pausedNetworkResumePosMs = 0L;
                 userPausedOrStopped = true;
                 nextVideoId = "";
                 attachedNextVideoId = "";
@@ -3455,6 +3701,7 @@ public class SonicViewPlaybackService extends Service {
     @Override
     public void onDestroy() {
         instance = null;
+        unregisterNetworkCallback();
         mainHandler.removeCallbacks(stateSyncRunnable);
         resolverExecutor.shutdownNow();
         prefetchExecutor.shutdownNow();

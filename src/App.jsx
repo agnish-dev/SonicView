@@ -1669,6 +1669,12 @@ function App({ onCloseWeb } = {}) {
   const [currentLyrics, setCurrentLyrics] = useState(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
 
+  const fluidBlobUrl = ambientBlob.url || getHighResArt(currentPlayingTrack?.art);
+  const fluidBlobStyle = useMemo(
+    () => (fluidBlobUrl ? { backgroundImage: `url(${fluidBlobUrl})` } : undefined),
+    [fluidBlobUrl]
+  );
+
   useEffect(() => {
     const rawArt = currentPlayingTrack?.art;
     if (!showFullPlayer || !rawArt) return;
@@ -1874,6 +1880,11 @@ function App({ onCloseWeb } = {}) {
   const [canvasVideoUrl, setCanvasVideoUrl] = useState(null);
   const [isLoadingStream, setIsLoadingStream] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const isPlayingRef = useRef(false);
+  isPlayingRef.current = isPlaying;
+  const nativeBufferingSinceRef = useRef(0);
+  const lastReportedTimeRef = useRef(-1);
+  const lastReportedDurRef = useRef(-1);
   const [nativeDebugStatus, setNativeDebugStatus] = useState('');
   const manualToggleLockUntilRef = useRef(0);
   const skipNextNativePlayRef = useRef(null);
@@ -1894,6 +1905,10 @@ function App({ onCloseWeb } = {}) {
   const currentPlaybackBlobUrlRef = useRef(null);
   const recommendationsRef = useRef([]);
   recommendationsRef.current = recommendations;
+  const searchResultsRef = useRef([]);
+  searchResultsRef.current = searchResults;
+  const regionalSongsRef = useRef([]);
+  regionalSongsRef.current = regionalSongs;
   const handleNextTrackRef = useRef(null);
   const handlePrevTrackRef = useRef(null);
   const miniPlayerRef = useRef(null);
@@ -2942,29 +2957,47 @@ function App({ onCloseWeb } = {}) {
   // Native Android Media Service Synchronizer (Polls time & receives notification action events)
   useEffect(() => {
     if (!window.AndroidAudio) return;
+    nativeBufferingSinceRef.current = 0;
 
-    const interval = streamUrl && currentPlayingTrack ? setInterval(() => {
+    const interval = streamUrl && currentPlayingTrack?.id ? setInterval(() => {
       try {
         const posMs = window.AndroidAudio.getCurrentPosition();
         const durMs = window.AndroidAudio.getDuration();
-        if (durMs > 0) setDuration(durMs / 1000);
+        if (durMs > 0) {
+          const durSec = durMs / 1000;
+          if (Math.abs(durSec - lastReportedDurRef.current) >= 0.4) {
+            lastReportedDurRef.current = durSec;
+            setDuration(durSec);
+          }
+        }
         if (posMs >= 0) {
           const currentSec = posMs / 1000;
-          setCurrentTime(currentSec);
+          if (Math.abs(currentSec - lastReportedTimeRef.current) >= 0.25) {
+            lastReportedTimeRef.current = currentSec;
+            setCurrentTime(currentSec);
+          }
           trackDwellSecondsRef.current = currentSec;
         }
         const nativePlaying = window.AndroidAudio.isPlaying();
-        const nativeBuffering = window.AndroidAudio.isBuffering && window.AndroidAudio.isBuffering();
-        if (Date.now() > manualToggleLockUntilRef.current && !nativeBuffering && nativePlaying !== isPlaying) {
+        const nativeBuffering = Boolean(window.AndroidAudio.isBuffering && window.AndroidAudio.isBuffering());
+        if (Date.now() > manualToggleLockUntilRef.current && !nativeBuffering && nativePlaying !== isPlayingRef.current) {
           setIsPlaying(nativePlaying);
         }
         if (nativeBuffering) {
-          setIsLoadingStream(true);
-        } else if (nativePlaying) {
-          setIsLoadingStream(false);
+          if (!nativeBufferingSinceRef.current) nativeBufferingSinceRef.current = Date.now();
+          // Show loading immediately at track start, but debounce tiny mid-song stalls so cover/UI never flickers
+          if (posMs < 500 || Date.now() - nativeBufferingSinceRef.current >= 700) {
+            setIsLoadingStream(prev => (prev ? prev : true));
+          }
+        } else {
+          nativeBufferingSinceRef.current = 0;
+          if (nativePlaying) {
+            setIsLoadingStream(prev => (prev ? false : prev));
+          }
         }
         if (window.AndroidAudio.getDebugStatus) {
-          setNativeDebugStatus(window.AndroidAudio.getDebugStatus() || '');
+          const nextDbg = window.AndroidAudio.getDebugStatus() || '';
+          setNativeDebugStatus(prev => (prev === nextDbg ? prev : nextDbg));
         }
         if (Date.now() > manualVolumeLockUntilRef.current && typeof window.AndroidAudio.getSystemVolume === 'function') {
           const sysVol = window.AndroidAudio.getSystemVolume();
@@ -2982,7 +3015,7 @@ function App({ onCloseWeb } = {}) {
         const prefixLen = event.startsWith('auto_next:') ? 'auto_next:'.length : 'track_changed:'.length;
         const nextId = event.slice(prefixLen);
         let list = activeQueueRef.current.length > 0 ? activeQueueRef.current : recommendationsRef.current;
-        if (!list || list.length === 0) list = searchResults.length > 0 ? searchResults : regionalSongs;
+        if (!list || list.length === 0) list = searchResultsRef.current.length > 0 ? searchResultsRef.current : regionalSongsRef.current;
         const found = (list || []).find(t => t.id === nextId);
         if (found) {
           skipNextNativePlayRef.current = found.id;
@@ -3074,7 +3107,7 @@ function App({ onCloseWeb } = {}) {
       if (interval) clearInterval(interval);
       window.onNativeAudioEvent = null;
     };
-  }, [isPlaying, currentPlayingTrack, streamUrl, activeQueue, recommendations, searchResults, regionalSongs]);
+  }, [streamUrl, currentPlayingTrack?.id]);
 
   // Lyrics fetch (IndexedDB Cache -> LRCLIB -> On-Device YTMusic Lyrics -> Optional Backend)
   useEffect(() => {
@@ -3550,6 +3583,10 @@ function App({ onCloseWeb } = {}) {
             <img src="/dna.png" alt="SonicView Logo" className="sonicview-brand-logo" />
             <span className="sonicview-brand-name">SonicView</span>
           </div>
+        ) : activeTab === 'search' && !selectedTrack ? (
+          <h1 className="sonicview-greeting-title" style={{ margin: 0, paddingLeft: '0.35rem' }}>
+            Search
+          </h1>
         ) : (
           <div aria-hidden="true" />
         )}
@@ -4486,9 +4523,7 @@ function App({ onCloseWeb } = {}) {
             TAB 2: SEARCH / EXPLORE
             ======================================================== */}
         {activeTab === 'search' && !selectedTrack && (
-          <div className="sonicview-screen-container">
-            <h1 className="sonicview-greeting-title" style={{ marginBottom: '1.25rem' }}>Search</h1>
-            
+          <div className="sonicview-screen-container" style={{ paddingTop: '0.55rem' }}>
             <form onSubmit={handleSearchSubmit}>
               <div className="sonicview-search-bar-wrap">
                 <Search size={20} color="rgba(255, 255, 255, 0.5)" />
@@ -5039,7 +5074,10 @@ function App({ onCloseWeb } = {}) {
               src={currentPlayingTrack.art || '/dna.png'} 
               alt={currentPlayingTrack.title} 
               draggable={false}
-              className={`sonicview-mini-art ${isPlaying && !isLoadingStream ? 'rotating' : 'paused'}`} 
+              referrerPolicy="no-referrer"
+              onLoad={handleArtworkLoad}
+              onError={(e) => handleArtworkError(e, currentPlayingTrack.id)}
+              className={`sonicview-mini-art ${isPlaying ? 'rotating' : 'paused'}`} 
             />
 
             <div className="sonicview-mini-info">
@@ -5095,14 +5133,12 @@ function App({ onCloseWeb } = {}) {
           <div className="canvas-video-container">
             <div className="sonic-fluid-canvas">
               {(() => {
-                const blobUrl = ambientBlob.url || getHighResArt(currentPlayingTrack.art);
                 const blobModeClass = ambientBlob.preblurred ? 'fluid-blob--preblurred' : 'fluid-blob--fallback';
-                const blobStyle = { backgroundImage: `url(${blobUrl})` };
                 return (
                   <>
-                    <div className={`fluid-blob ${blobModeClass} fluid-blob-1`} style={blobStyle}></div>
-                    <div className={`fluid-blob ${blobModeClass} fluid-blob-2`} style={blobStyle}></div>
-                    <div className={`fluid-blob ${blobModeClass} fluid-blob-3`} style={blobStyle}></div>
+                    <div className={`fluid-blob ${blobModeClass} fluid-blob-1`} style={fluidBlobStyle}></div>
+                    <div className={`fluid-blob ${blobModeClass} fluid-blob-2`} style={fluidBlobStyle}></div>
+                    <div className={`fluid-blob ${blobModeClass} fluid-blob-3`} style={fluidBlobStyle}></div>
                   </>
                 );
               })()}
@@ -5353,6 +5389,9 @@ function App({ onCloseWeb } = {}) {
                     src={getHighResArt(currentPlayingTrack.art)}
                     alt={currentPlayingTrack.title}
                     draggable={false}
+                    referrerPolicy="no-referrer"
+                    onLoad={handleArtworkLoad}
+                    onError={(e) => handleArtworkError(e, currentPlayingTrack.id)}
                     className="full-player-art-image"
                   />
                 </div>
