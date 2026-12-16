@@ -1860,6 +1860,11 @@ function App({ onCloseWeb } = {}) {
   const skipNextNativePlayRef = useRef(null);
   const currentTrackIdRef = useRef(null);
   currentTrackIdRef.current = currentPlayingTrack?.id || null;
+  const sleepTimerRef = useRef(null);
+  sleepTimerRef.current = sleepTimer;
+  const isAutoplayEnabledRef = useRef(true);
+  isAutoplayEnabledRef.current = isAutoplayEnabled;
+  const autoExtendQueueInFlightRef = useRef(false);
   const playSessionRef = useRef(0);
   const jsFallbackAttemptedRef = useRef(null);
   const prefetchTimeoutRef = useRef(null);
@@ -2182,7 +2187,7 @@ function App({ onCloseWeb } = {}) {
     if (!Array.isArray(list) || list.length === 0) return;
     try {
       const cleanList = list
-        .filter(t => t && t.id && !t.id.startsWith('local_') && !t.id.startsWith('jiosaavn:') && !String(t.audioUrl || '').startsWith('blob:'))
+        .filter(t => t && t.id && !t.id.startsWith('local_') && !String(t.audioUrl || '').startsWith('blob:'))
         .slice(0, 60)
         .map(t => ({
           id: t.id,
@@ -2312,11 +2317,11 @@ function App({ onCloseWeb } = {}) {
       const idx = list.findIndex(t => t.id === track.id);
       if (idx !== -1 && idx < list.length - 1) {
         const nextT = list[idx + 1];
-        if (!nextT?.isOffline) {
-          prefetchTrackStream(nextT.id, audioQuality, true);
-        }
-        if (idx + 2 < list.length && list[idx + 2]?.id && !list[idx + 2]?.isOffline) {
-          prefetchTrackStream(list[idx + 2].id, audioQuality, false);
+        for (let step = 1; step <= 3; step++) {
+          const cand = list[idx + step];
+          if (cand?.id && !cand.isOffline && !cand.id.startsWith('local_')) {
+            prefetchTrackStream(cand.id, audioQuality, step === 1);
+          }
         }
         if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function' && nextT?.id) {
           try {
@@ -2604,7 +2609,21 @@ function App({ onCloseWeb } = {}) {
           setStreamUrl(currentPlayingTrack.audioUrl);
           setIsLoadingStream(false);
           const isNativePlayableUri = !String(currentPlayingTrack.audioUrl).startsWith('blob:');
-          if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function' && isNativePlayableUri) {
+          const hasNativeOfflineFile = Boolean(
+            window.AndroidAudio?.hasOfflineTrack &&
+            window.AndroidAudio?.playVideo &&
+            window.AndroidAudio.hasOfflineTrack(currentPlayingTrack.id)
+          );
+          if (hasNativeOfflineFile) {
+            window.AndroidAudio.playVideo(
+              currentPlayingTrack.id,
+              audioQuality,
+              currentPlayingTrack.title,
+              currentPlayingTrack.artist,
+              currentPlayingTrack.art || ''
+            );
+            setIsPlaying(true);
+          } else if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function' && isNativePlayableUri) {
             window.AndroidAudio.play(
               currentPlayingTrack.audioUrl,
               currentPlayingTrack.title,
@@ -2856,6 +2875,19 @@ function App({ onCloseWeb } = {}) {
     };
   }, []);
 
+  // Keep native playback service aligned with repeat, shuffle, and sleep end-of-track flags
+  useEffect(() => {
+    if (!window.AndroidAudio) return;
+    try {
+      if (typeof window.AndroidAudio.setRepeatMode === 'function') {
+        window.AndroidAudio.setRepeatMode(repeatMode);
+      }
+      if (typeof window.AndroidAudio.setPlaybackFlags === 'function') {
+        window.AndroidAudio.setPlaybackFlags(Boolean(isShuffle), Boolean(sleepTimer?.endOfTrack));
+      }
+    } catch {}
+  }, [repeatMode, isShuffle, sleepTimer?.endOfTrack]);
+
   // Native Android Media Service Synchronizer (Polls time & receives notification action events)
   useEffect(() => {
     if (!window.AndroidAudio) return;
@@ -2911,11 +2943,43 @@ function App({ onCloseWeb } = {}) {
           setCurrentPlayingTrack(found);
           setStreamUrl(`native://${found.id}`);
           setIsPlaying(true);
-          setIsLoadingStream(true);
+          const alreadyPlayingGapless = Boolean(
+            window.AndroidAudio?.isPlaying?.() && !window.AndroidAudio?.isBuffering?.()
+          );
+          setIsLoadingStream(!alreadyPlayingGapless);
           const idx = (list || []).findIndex(t => t.id === found.id);
           if (idx !== -1 && idx + 1 < list.length && window.AndroidAudio?.setNextTrack) {
             const nxt = list[idx + 1];
             try { window.AndroidAudio.setNextTrack(nxt.id, audioQuality, nxt.title || '', nxt.artist || '', nxt.art || ''); } catch {}
+          }
+          // Proactively top up upcoming queue while rolling precache stays ahead of the listener
+          if (
+            isAutoplayEnabledRef.current &&
+            idx !== -1 &&
+            list.length - 1 - idx <= 3 &&
+            !autoExtendQueueInFlightRef.current
+          ) {
+            autoExtendQueueInFlightRef.current = true;
+            getSonicViewRecommendations({
+              seedTrack: found,
+              activeQueue: list,
+              limit: 20
+            }).then((moreRecs) => {
+              if (moreRecs && moreRecs.length > 0) {
+                setRecommendations(moreRecs);
+                const base = activeQueueRef.current.length > 0 ? activeQueueRef.current : list;
+                const seenIds = new Set(base.map(t => t?.id).filter(Boolean));
+                const novel = moreRecs.filter(t => t?.id && !seenIds.has(t.id));
+                if (novel.length > 0) {
+                  const extended = [...base, ...novel];
+                  activeQueueRef.current = extended;
+                  setActiveQueue(extended);
+                  syncQueueToNativeAndroid(extended, found.id);
+                }
+              }
+            }).catch(() => {}).finally(() => {
+              autoExtendQueueInFlightRef.current = false;
+            });
           }
         }
       } else if (event === 'next') {

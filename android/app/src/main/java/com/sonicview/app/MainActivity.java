@@ -587,6 +587,30 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setRepeatMode(String mode) {
+            runOnUiThread(() -> {
+                try {
+                    SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                    if (service != null) {
+                        service.setRepeatMode(mode);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void setPlaybackFlags(boolean shuffleEnabled, boolean endOfTrackStop) {
+            runOnUiThread(() -> {
+                try {
+                    SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                    if (service != null) {
+                        service.setPlaybackFlags(shuffleEnabled, endOfTrackStop);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
         public void play(String url, String title, String artist, String art) {
             runOnUiThread(() -> {
                 try {

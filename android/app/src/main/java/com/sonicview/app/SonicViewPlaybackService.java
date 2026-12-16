@@ -196,8 +196,17 @@ public class SonicViewPlaybackService extends Service {
     private final AtomicLong playSeq = new AtomicLong(0);
     private volatile int consecutiveErrorRetries = 0;
 
+    private static final int PREFETCH_LOOKAHEAD_TRACKS = 3;
+    private static final long PREFETCH_BYTES_IMMEDIATE_NEXT = 6L * 1024L * 1024L;
+    private static final long PREFETCH_BYTES_LOOKAHEAD = 3L * 1024L * 1024L;
+
     private final CopyOnWriteArrayList<QueueTrack> nativeQueue = new CopyOnWriteArrayList<>();
+    private final ConcurrentHashMap<String, QueueTrack> attachedTrackMetaMap = new ConcurrentHashMap<>();
     private volatile int currentQueueIndex = -1;
+    private volatile String repeatMode = "off";
+    private volatile boolean shuffleEnabled = false;
+    private volatile boolean endOfTrackStop = false;
+    private volatile String attachedNextVideoId = "";
 
     private ExoPlayer player;
     private MediaSession mediaSession;
@@ -554,6 +563,81 @@ public class SonicViewPlaybackService extends Service {
             }
 
             @Override
+            public void onMediaItemTransition(@Nullable MediaItem mediaItem, int reason) {
+                if (mediaItem == null) return;
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                    && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                    return;
+                }
+                String newId = mediaItem.mediaId != null ? mediaItem.mediaId : "";
+                if (newId.isEmpty() || newId.equals(currentVideoId)) {
+                    return;
+                }
+
+                try {
+                    int curIdx = player.getCurrentMediaItemIndex();
+                    if (curIdx > 0) {
+                        player.removeMediaItems(0, curIdx);
+                    }
+                } catch (Throwable ignored) {}
+
+                playSeq.incrementAndGet();
+                consecutiveErrorRetries = 0;
+                currentVideoId = newId;
+                attachedNextVideoId = "";
+                nextVideoId = "";
+
+                QueueTrack meta = findTrackMetadata(newId, mediaItem);
+                if (meta != null) {
+                    currentTitle = meta.title;
+                    currentArtist = meta.artist;
+                    currentArtUri = meta.art;
+                    currentQuality = meta.quality;
+                } else if (mediaItem.mediaMetadata != null) {
+                    CharSequence t = mediaItem.mediaMetadata.title;
+                    CharSequence a = mediaItem.mediaMetadata.artist;
+                    currentTitle = t != null ? t.toString() : "SonicView";
+                    currentArtist = a != null ? a.toString() : "";
+                    currentArtUri = mediaItem.mediaMetadata.artworkUri != null
+                        ? mediaItem.mediaMetadata.artworkUri.toString() : "";
+                }
+
+                String itemUriStr = mediaItem.localConfiguration != null
+                    ? mediaItem.localConfiguration.uri.toString() : "";
+                if (!itemUriStr.isEmpty()) {
+                    String mappedUa = urlUserAgentMap.get(itemUriStr);
+                    activeStreamUserAgent = (mappedUa != null && !mappedUa.isEmpty())
+                        ? mappedUa
+                        : inferUserAgentForUrl(itemUriStr);
+                }
+
+                PreloadedStream pre = preloadedStreams.get(newId);
+                if (itemUriStr.startsWith("file:")) {
+                    lastEngineSource = "ExoPlayer(Offline+Gapless)";
+                } else if (pre != null && pre.stream != null && pre.stream.source != null) {
+                    lastEngineSource = pre.stream.source + "+Gapless";
+                } else {
+                    lastEngineSource = "ExoPlayer(Gapless)";
+                }
+
+                lastError = "";
+                syncQueueIndexToVideoId(newId);
+                cachedPositionMs = 0;
+                long dur = player != null ? player.getDuration() : 0;
+                cachedDurationMs = dur > 0 ? dur : 0;
+                cachedIsPlaying = true;
+                cachedIsBuffering = player != null && player.getPlaybackState() == Player.STATE_BUFFERING;
+                if (player != null) {
+                    currentFadeVolume = crossfadeSec > 0.5 ? 0.08f : 1.0f;
+                    player.setVolume(currentFadeVolume);
+                }
+                syncPlayerStateOnMainThread();
+                updateForegroundNotification(true);
+                notifyWebview("auto_next:" + newId);
+                scheduleUpcomingPrefetch();
+            }
+
+            @Override
             public void onPlaybackStateChanged(int playbackState) {
                 syncPlayerStateOnMainThread();
                 if (playbackState == Player.STATE_IDLE) lastPlaybackStateName = "IDLE";
@@ -605,6 +689,7 @@ public class SonicViewPlaybackService extends Service {
                 if (!failedVid.isEmpty()) {
                     preloadedStreams.remove(failedVid);
                 }
+                attachedNextVideoId = "";
 
                 // Self-healing native recovery: keep foreground service alive in background and switch
                 // seamlessly to clean JioSaavn CDN or alternate InnerTube extractor without dropping to WebView IFrame.
@@ -942,32 +1027,111 @@ public class SonicViewPlaybackService extends Service {
     public synchronized void setQueue(String queueJson, int startIndex) {
         if (queueJson == null || queueJson.isEmpty()) return;
         try {
+            String prevSig = computeUpcomingSignature();
             JSONArray arr = new JSONArray(queueJson);
             List<QueueTrack> parsed = new ArrayList<>();
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject obj = arr.optJSONObject(i);
                 if (obj == null) continue;
                 String id = obj.optString("id", "");
-                if (id.isEmpty() || id.startsWith("local_") || id.startsWith("jiosaavn:")) continue;
-                parsed.add(new QueueTrack(
+                if (id.isEmpty() || id.startsWith("local_")) continue;
+                QueueTrack qt = new QueueTrack(
                     id,
                     obj.optString("quality", currentQuality),
                     obj.optString("title", "SonicView"),
                     obj.optString("artist", ""),
                     obj.optString("art", "")
-                ));
+                );
+                parsed.add(qt);
+                if (attachedTrackMetaMap.size() > 128) attachedTrackMetaMap.clear();
+                attachedTrackMetaMap.put(id, qt);
             }
             nativeQueue.clear();
             nativeQueue.addAll(parsed);
             currentQueueIndex = -1;
-            this.nextVideoId = "";
             if (startIndex >= 0 && startIndex < nativeQueue.size()) {
                 currentQueueIndex = startIndex;
             } else {
                 syncQueueIndexToVideoId(currentVideoId);
             }
-            scheduleUpcomingPrefetch();
+            String nextSig = computeUpcomingSignature();
+            if (!nextSig.equals(prevSig) || attachedNextVideoId.isEmpty()) {
+                scheduleUpcomingPrefetch();
+            }
         } catch (Throwable ignored) {}
+    }
+
+    public synchronized void setRepeatMode(String mode) {
+        String normalized = "one".equalsIgnoreCase(mode) ? "one" : ("all".equalsIgnoreCase(mode) ? "all" : "off");
+        if (normalized.equals(this.repeatMode)) return;
+        this.repeatMode = normalized;
+        if (player != null) {
+            mainHandler.post(() -> {
+                if (player != null) {
+                    try {
+                        player.setRepeatMode("one".equals(normalized) ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+        if ("one".equals(normalized)) {
+            clearAttachedUpcomingMediaItems();
+        } else {
+            scheduleUpcomingPrefetch();
+        }
+    }
+
+    public synchronized void setPlaybackFlags(boolean shuffle, boolean stopAfterTrack) {
+        boolean changed = (this.shuffleEnabled != shuffle) || (this.endOfTrackStop != stopAfterTrack);
+        this.shuffleEnabled = shuffle;
+        this.endOfTrackStop = stopAfterTrack;
+        if (!changed) return;
+        if (stopAfterTrack || shuffle) {
+            clearAttachedUpcomingMediaItems();
+        }
+        if (!stopAfterTrack) {
+            scheduleUpcomingPrefetch();
+        }
+    }
+
+    private String computeUpcomingSignature() {
+        List<QueueTrack> targets = buildUpcomingTargets();
+        if (targets.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (QueueTrack qt : targets) {
+            sb.append(qt.id).append(',');
+        }
+        return sb.toString();
+    }
+
+    private QueueTrack findTrackMetadata(String videoId, MediaItem mediaItem) {
+        if (videoId == null || videoId.isEmpty()) return null;
+        for (QueueTrack qt : nativeQueue) {
+            if (videoId.equals(qt.id)) return qt;
+        }
+        QueueTrack mapped = attachedTrackMetaMap.get(videoId);
+        if (mapped != null) return mapped;
+        if (mediaItem != null && mediaItem.mediaMetadata != null) {
+            String t = mediaItem.mediaMetadata.title != null ? mediaItem.mediaMetadata.title.toString() : "SonicView";
+            String a = mediaItem.mediaMetadata.artist != null ? mediaItem.mediaMetadata.artist.toString() : "";
+            String art = mediaItem.mediaMetadata.artworkUri != null ? mediaItem.mediaMetadata.artworkUri.toString() : "";
+            return new QueueTrack(videoId, currentQuality, t, a, art);
+        }
+        return null;
+    }
+
+    private void clearAttachedUpcomingMediaItems() {
+        attachedNextVideoId = "";
+        mainHandler.post(() -> {
+            if (player == null) return;
+            try {
+                int curIdx = player.getCurrentMediaItemIndex();
+                int count = player.getMediaItemCount();
+                if (curIdx >= 0 && count > curIdx + 1) {
+                    player.removeMediaItems(curIdx + 1, count);
+                }
+            } catch (Throwable ignored) {}
+        });
     }
 
     private void syncQueueIndexToVideoId(String videoId) {
@@ -1133,8 +1297,13 @@ public class SonicViewPlaybackService extends Service {
 
     private void rememberStreamUserAgent(ResolvedStream stream) {
         if (stream == null || stream.url == null || stream.url.isEmpty()) return;
-        if (urlUserAgentMap.size() > 64) {
-            urlUserAgentMap.clear();
+        if (urlUserAgentMap.size() > 128) {
+            int removed = 0;
+            for (String key : urlUserAgentMap.keySet()) {
+                if (removed >= 32) break;
+                urlUserAgentMap.remove(key);
+                removed++;
+            }
         }
         urlUserAgentMap.put(stream.url, stream.userAgent);
     }
@@ -2055,7 +2224,17 @@ public class SonicViewPlaybackService extends Service {
     }
 
     private ResolvedStream resolveStreamNative(String videoId, String quality, String title, String artist, CancelCheck cancelCheck) {
-        if (videoId == null || videoId.isEmpty() || videoId.startsWith("local_") || videoId.startsWith("jiosaavn:")) {
+        if (videoId == null || videoId.isEmpty() || videoId.startsWith("local_")) {
+            return null;
+        }
+        if (cancelCheck != null && cancelCheck.isCancelled()) return null;
+        if (videoId.startsWith("jiosaavn:")) {
+            String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
+            if (cdnUrl != null && !cdnUrl.isEmpty()) {
+                ResolvedStream cdn = new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
+                rememberStreamUserAgent(cdn);
+                return cdn;
+            }
             return null;
         }
         if (cancelCheck != null && cancelCheck.isCancelled()) return null;
@@ -2113,6 +2292,7 @@ public class SonicViewPlaybackService extends Service {
             this.cachedPositionMs = 0;
             this.cachedDurationMs = 0;
             this.nextVideoId = "";
+            this.attachedNextVideoId = "";
             if (player != null) {
                 try {
                     player.pause();
@@ -2160,18 +2340,10 @@ public class SonicViewPlaybackService extends Service {
                 }
                 if (resolved == null) {
                     try {
-                        if (videoId.startsWith("jiosaavn:")) {
-                            String cdnUrl = resolveJioSaavnStreamNative(title, artist, quality);
-                            if (cdnUrl != null && !cdnUrl.isEmpty()) {
-                                resolved = new ResolvedStream(cdnUrl, CHROME_MOBILE_UA, "ExoPlayer(CDN)");
-                            }
-                        } else {
-                            resolved = resolveStreamNative(videoId, quality, title, artist, () -> playSeq.get() != mySeq);
-                        }
+                        resolved = resolveStreamNative(videoId, quality, title, artist, () -> playSeq.get() != mySeq);
                         if (resolved != null && resolved.url != null && !resolved.url.isEmpty()) {
                             tracker.result = resolved;
-                            if (preloadedStreams.size() > 16) preloadedStreams.clear();
-                            preloadedStreams.put(videoId, new PreloadedStream(resolved, System.currentTimeMillis()));
+                            cachePreloadedStream(videoId, resolved);
                         }
                     } finally {
                         tracker.latch.countDown();
@@ -2207,68 +2379,122 @@ public class SonicViewPlaybackService extends Service {
         });
     }
 
+    private void cachePreloadedStream(String videoId, ResolvedStream stream) {
+        if (videoId == null || videoId.isEmpty() || stream == null || stream.url == null || stream.url.isEmpty()) return;
+        if (preloadedStreams.size() > 24) {
+            String oldestKey = null;
+            long oldestTs = Long.MAX_VALUE;
+            for (Map.Entry<String, PreloadedStream> e : preloadedStreams.entrySet()) {
+                if (e.getValue() != null && e.getValue().resolvedAtMs < oldestTs) {
+                    oldestTs = e.getValue().resolvedAtMs;
+                    oldestKey = e.getKey();
+                }
+            }
+            if (oldestKey != null) preloadedStreams.remove(oldestKey);
+        }
+        preloadedStreams.put(videoId, new PreloadedStream(stream, System.currentTimeMillis()));
+    }
+
     public synchronized void setNextTrackInfo(String videoId, String quality, String title, String artist, String artUri) {
-        this.nextVideoId = videoId != null ? videoId : "";
-        this.nextQuality = quality != null ? quality : "high";
+        String cleanVid = videoId != null ? videoId : "";
+        String cleanQual = quality != null ? quality : "high";
+        boolean unchanged = cleanVid.equals(this.nextVideoId) && cleanQual.equals(this.nextQuality);
+        this.nextVideoId = cleanVid;
+        this.nextQuality = cleanQual;
         this.nextTitle = title != null ? title : "";
         this.nextArtist = artist != null ? artist : "";
         this.nextArtUri = artUri != null ? artUri : "";
+        if (!cleanVid.isEmpty()) {
+            attachedTrackMetaMap.put(cleanVid, new QueueTrack(cleanVid, cleanQual, this.nextTitle, this.nextArtist, this.nextArtUri));
+        }
+        if (unchanged && (!cleanVid.isEmpty() ? cleanVid.equals(attachedNextVideoId) : attachedNextVideoId.isEmpty())) {
+            return;
+        }
         scheduleUpcomingPrefetch();
+    }
+
+    private List<QueueTrack> buildUpcomingTargets() {
+        List<QueueTrack> targets = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        String activeVid = currentVideoId != null ? currentVideoId : "";
+
+        if (nextVideoId != null && !nextVideoId.isEmpty() && !nextVideoId.equals(activeVid)) {
+            QueueTrack explicitNext = new QueueTrack(nextVideoId, nextQuality, nextTitle, nextArtist, nextArtUri);
+            targets.add(explicitNext);
+            seen.add(nextVideoId);
+        }
+
+        int size = nativeQueue.size();
+        if (size > 0) {
+            int idx = currentQueueIndex;
+            if (idx < 0) {
+                syncQueueIndexToVideoId(activeVid);
+                idx = currentQueueIndex;
+            }
+            if (idx >= 0) {
+                boolean wrap = "all".equals(repeatMode);
+                int maxSteps = wrap ? Math.min(size, PREFETCH_LOOKAHEAD_TRACKS + 2) : Math.min(size - 1 - idx, PREFETCH_LOOKAHEAD_TRACKS + 2);
+                for (int step = 1; step <= maxSteps && targets.size() < PREFETCH_LOOKAHEAD_TRACKS; step++) {
+                    int candidateIdx = idx + step;
+                    if (candidateIdx >= size) {
+                        if (!wrap) break;
+                        candidateIdx = candidateIdx % size;
+                    }
+                    QueueTrack qt = nativeQueue.get(candidateIdx);
+                    if (qt == null || qt.id.isEmpty() || qt.id.equals(activeVid) || seen.contains(qt.id)) continue;
+                    targets.add(qt);
+                    seen.add(qt.id);
+                }
+            }
+        }
+        return targets;
     }
 
     private void scheduleUpcomingPrefetch() {
         final long myEpoch = prefetchEpoch.incrementAndGet();
-        final List<QueueTrack> targets = new ArrayList<>();
-        int idx = currentQueueIndex;
-        if (idx < 0) {
-            syncQueueIndexToVideoId(currentVideoId);
-            idx = currentQueueIndex;
+        final long myPlaySeq = playSeq.get();
+        final List<QueueTrack> targets = buildUpcomingTargets();
+        if (targets.isEmpty()) {
+            clearAttachedUpcomingMediaItems();
+            return;
         }
-        if (idx >= 0 && !nativeQueue.isEmpty()) {
-            int nextIdx = idx + 1;
-            if (nextIdx < nativeQueue.size()) {
-                targets.add(nativeQueue.get(nextIdx));
-            }
-        }
-        if (nextVideoId != null && !nextVideoId.isEmpty()) {
-            boolean alreadyIncluded = false;
-            for (QueueTrack qt : targets) {
-                if (nextVideoId.equals(qt.id)) {
-                    alreadyIncluded = true;
-                    break;
-                }
-            }
-            if (!alreadyIncluded) {
-                targets.add(0, new QueueTrack(nextVideoId, nextQuality, nextTitle, nextArtist, nextArtUri));
-            }
-        }
-        if (targets.isEmpty()) return;
 
         prefetchExecutor.execute(() -> {
-            for (QueueTrack qt : targets) {
-                if (prefetchEpoch.get() != myEpoch || userPausedOrStopped || activeOfflineDownloads.get() > 0) return;
-                prefetchSingleTrack(qt, myEpoch);
+            for (int slot = 0; slot < targets.size(); slot++) {
+                if (prefetchEpoch.get() != myEpoch || playSeq.get() != myPlaySeq
+                    || userPausedOrStopped || activeOfflineDownloads.get() > 0) {
+                    return;
+                }
+                prefetchSingleTrack(targets.get(slot), slot, myEpoch, myPlaySeq);
             }
         });
     }
 
-    private void prefetchSingleTrack(QueueTrack track, long myEpoch) {
-        if (track == null || track.id == null || track.id.isEmpty()) return;
-        if (track.id.startsWith("local_") || track.id.startsWith("jiosaavn:")) return;
+    private void prefetchSingleTrack(QueueTrack track, int slotIndex, long myEpoch, long expectedPlaySeq) {
+        if (track == null || track.id == null || track.id.isEmpty() || track.id.startsWith("local_")) return;
         if (activeOfflineDownloads.get() > 0) return;
-        if (getVerifiedOfflineUri(track.id) != null) return;
 
         try {
+            attachedTrackMetaMap.put(track.id, track);
+            String offlineUri = getVerifiedOfflineUri(track.id);
+            if (offlineUri != null) {
+                if (slotIndex == 0) {
+                    attachNextMediaItemGaplessly(track, offlineUri, CHROME_MOBILE_UA, expectedPlaySeq, myEpoch);
+                }
+                return;
+            }
+
             PreloadedStream existing = preloadedStreams.get(track.id);
             ResolvedStream resolved = (existing != null && (System.currentTimeMillis() - existing.resolvedAtMs) < 15 * 60 * 1000L)
                 ? existing.stream
                 : resolveStreamNative(track.id, track.quality, track.title, track.artist,
-                    () -> prefetchEpoch.get() != myEpoch || userPausedOrStopped);
+                    () -> prefetchEpoch.get() != myEpoch || playSeq.get() != expectedPlaySeq || userPausedOrStopped);
 
             if (resolved == null || resolved.url == null || resolved.url.isEmpty()) return;
-            if (prefetchEpoch.get() != myEpoch) return;
+            if (prefetchEpoch.get() != myEpoch || playSeq.get() != expectedPlaySeq) return;
 
             rememberStreamUserAgent(resolved);
+            final long targetCacheBytes = (slotIndex == 0) ? PREFETCH_BYTES_IMMEDIATE_NEXT : PREFETCH_BYTES_LOOKAHEAD;
             boolean cacheVerified = true;
             if (cacheDataSourceFactory != null && downloadCache != null) {
                 cacheVerified = false;
@@ -2284,7 +2510,10 @@ public class SonicViewPlaybackService extends Service {
                     null,
                     (requestLength, bytesDone, newBytesCached) -> {
                         cachedBytes[0] = bytesDone;
-                        if (prefetchEpoch.get() != myEpoch || activeOfflineDownloads.get() > 0 || bytesDone >= 4L * 1024L * 1024L) {
+                        if (prefetchEpoch.get() != myEpoch
+                            || playSeq.get() != expectedPlaySeq
+                            || activeOfflineDownloads.get() > 0
+                            || bytesDone >= targetCacheBytes) {
                             if (holder[0] != null) holder[0].cancel();
                         }
                     }
@@ -2293,21 +2522,60 @@ public class SonicViewPlaybackService extends Service {
                     holder[0].cache();
                     cacheVerified = true;
                 } catch (Throwable cacheErr) {
-                    // Cancel after >= 128KB is expected when epoch shifts; failing at <128KB indicates a 403/IO trap
+                    // Stopping early once target/usable chunk is cached is expected; <128KB indicates a 403/IO trap
                     cacheVerified = cachedBytes[0] >= 128L * 1024L;
                 }
             }
-            if (cacheVerified && prefetchEpoch.get() == myEpoch) {
-                if (preloadedStreams.size() > 12) {
-                    preloadedStreams.clear();
+            if (cacheVerified && prefetchEpoch.get() == myEpoch && playSeq.get() == expectedPlaySeq) {
+                cachePreloadedStream(track.id, resolved);
+                if (slotIndex == 0) {
+                    attachNextMediaItemGaplessly(track, resolved.url, resolved.userAgent, expectedPlaySeq, myEpoch);
                 }
-                preloadedStreams.put(track.id, new PreloadedStream(resolved, System.currentTimeMillis()));
-            } else {
+            } else if (!cacheVerified) {
                 preloadedStreams.remove(track.id);
             }
         } catch (Throwable ignored) {
             preloadedStreams.remove(track.id);
         }
+    }
+
+    private void attachNextMediaItemGaplessly(
+        QueueTrack nextTrack,
+        String playableUrl,
+        String userAgent,
+        long expectedPlaySeq,
+        long expectedEpoch
+    ) {
+        if (nextTrack == null || playableUrl == null || !isAllowedPlaybackUri(playableUrl)) return;
+        mainHandler.post(() -> {
+            if (player == null || userPausedOrStopped || endOfTrackStop || "one".equals(repeatMode)) return;
+            if (shuffleEnabled && !nextTrack.id.equals(nextVideoId)) return;
+            if (playSeq.get() != expectedPlaySeq || prefetchEpoch.get() != expectedEpoch) return;
+            if (nextTrack.id.equals(currentVideoId)) return;
+
+            int state = player.getPlaybackState();
+            if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) return;
+
+            try {
+                int curIdx = player.getCurrentMediaItemIndex();
+                if (curIdx < 0) return;
+                int count = player.getMediaItemCount();
+                if (count > curIdx + 1) {
+                    MediaItem existingNext = player.getMediaItemAt(curIdx + 1);
+                    if (existingNext != null && nextTrack.id.equals(existingNext.mediaId)) {
+                        attachedNextVideoId = nextTrack.id;
+                        return;
+                    }
+                    player.removeMediaItems(curIdx + 1, count);
+                }
+                if (userAgent != null && !userAgent.isEmpty()) {
+                    urlUserAgentMap.put(playableUrl, userAgent);
+                }
+                MediaItem nextItem = buildMediaItem(nextTrack.id, playableUrl, nextTrack.title, nextTrack.artist, nextTrack.art);
+                player.addMediaItem(nextItem);
+                attachedNextVideoId = nextTrack.id;
+            } catch (Throwable ignored) {}
+        });
     }
 
     // ========================================================
@@ -2992,6 +3260,26 @@ public class SonicViewPlaybackService extends Service {
         }
     }
 
+    private MediaItem buildMediaItem(String videoId, String url, String title, String artist, String artUri) {
+        MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
+            .setTitle(title != null ? title : "SonicView")
+            .setArtist(artist != null ? artist : "");
+
+        if (artUri != null && !artUri.isEmpty()) {
+            try {
+                metaBuilder.setArtworkUri(Uri.parse(artUri));
+            } catch (Exception ignored) {}
+        }
+
+        MediaItem.Builder itemBuilder = new MediaItem.Builder()
+            .setUri(Uri.parse(url))
+            .setMediaMetadata(metaBuilder.build());
+        if (videoId != null && !videoId.isEmpty()) {
+            itemBuilder.setMediaId(videoId);
+        }
+        return itemBuilder.build();
+    }
+
     private synchronized void playTrackInternal(String url, String title, String artist, String artUri, boolean incrementSeq) {
         if (player == null || !isAllowedPlaybackUri(url)) return;
 
@@ -3000,24 +3288,12 @@ public class SonicViewPlaybackService extends Service {
                 playSeq.incrementAndGet(); // Cancel any older pending native resolution
             }
             this.userPausedOrStopped = false;
+            this.attachedNextVideoId = "";
             this.currentTitle = title != null ? title : "SonicView";
             this.currentArtist = artist != null ? artist : "";
             this.currentArtUri = artUri != null ? artUri : "";
 
-            MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
-                .setTitle(this.currentTitle)
-                .setArtist(this.currentArtist);
-
-            if (!this.currentArtUri.isEmpty()) {
-                try {
-                    metaBuilder.setArtworkUri(Uri.parse(this.currentArtUri));
-                } catch (Exception ignored) {}
-            }
-
-            MediaItem mediaItem = new MediaItem.Builder()
-                .setUri(Uri.parse(url))
-                .setMediaMetadata(metaBuilder.build())
-                .build();
+            MediaItem mediaItem = buildMediaItem(this.currentVideoId, url, this.currentTitle, this.currentArtist, this.currentArtUri);
 
             if (!isInForeground) {
                 try {
@@ -3034,6 +3310,7 @@ public class SonicViewPlaybackService extends Service {
             cachedPositionMs = 0;
             currentFadeVolume = crossfadeSec > 0.5 ? 0.08f : 1.0f;
             player.setVolume(currentFadeVolume);
+            player.setRepeatMode("one".equals(repeatMode) ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
             acquireLocks();
             promoteToForeground(true);
             player.setMediaItem(mediaItem);
@@ -3057,22 +3334,7 @@ public class SonicViewPlaybackService extends Service {
     public synchronized void queueNextTrack(String url, String title, String artist, String artUri) {
         if (player == null || !isAllowedPlaybackUri(url)) return;
         try {
-            MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
-                .setTitle(title != null ? title : "SonicView")
-                .setArtist(artist != null ? artist : "");
-
-            if (artUri != null && !artUri.isEmpty()) {
-                try {
-                    metaBuilder.setArtworkUri(Uri.parse(artUri));
-                } catch (Exception ignored) {}
-            }
-
-            MediaItem nextItem = new MediaItem.Builder()
-                .setUri(Uri.parse(url))
-                .setMediaMetadata(metaBuilder.build())
-                .build();
-
-            player.addMediaItem(nextItem);
+            player.addMediaItem(buildMediaItem("", url, title, artist, artUri));
         } catch (Throwable ignored) {}
     }
 
@@ -3118,6 +3380,7 @@ public class SonicViewPlaybackService extends Service {
                 playSeq.incrementAndGet();
                 userPausedOrStopped = true;
                 nextVideoId = "";
+                attachedNextVideoId = "";
                 currentVideoId = "";
                 lastNotificationSignature = "";
                 nativeQueue.clear();
