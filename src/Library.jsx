@@ -672,7 +672,7 @@ export default function Library({
             <button 
               className="sonicview-shelf-action-btn"
               onClick={() => setShowImportModal(true)}
-              style={{ background: 'rgba(255, 0, 85, 0.12)', borderColor: 'rgba(255, 0, 85, 0.35)', color: '#ff4b72' }}
+              style={{ background: 'rgba(255, 255, 255, 0.10)', borderColor: 'rgba(255, 255, 255, 0.65)', color: '#ffffff' }}
             >
               <Plus size={14} /> Import YouTube
             </button>
