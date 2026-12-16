@@ -955,6 +955,8 @@ function App({ onCloseWeb } = {}) {
   const [currentUser, setCurrentUser] = useState(() => getStoredUser());
   const [isDiscoveryMode, setIsDiscoveryMode] = useState(false);
   const [isDiscoveryLoading, setIsDiscoveryLoading] = useState(false);
+  const [isLockedQueue, setIsLockedQueue] = useState(false);
+  const [lockedQueueLabel, setLockedQueueLabel] = useState('');
   // App Settings (Theme, Audio Engine, Regional Content, Lyrics, Storage)
   const [appSettings, setAppSettings] = useState(() => {
     const s = getAppSettings();
@@ -1887,6 +1889,9 @@ function App({ onCloseWeb } = {}) {
   const prefetchTimeoutRef = useRef(null);
   const activeQueueRef = useRef([]);
   activeQueueRef.current = activeQueue;
+  const isLockedQueueRef = useRef(false);
+  isLockedQueueRef.current = isLockedQueue;
+  const currentPlaybackBlobUrlRef = useRef(null);
   const recommendationsRef = useRef([]);
   recommendationsRef.current = recommendations;
   const handleNextTrackRef = useRef(null);
@@ -2278,7 +2283,7 @@ function App({ onCloseWeb } = {}) {
     queueToastTimerRef.current = setTimeout(() => setQueueToast(''), 2300);
   };
 
-  const handlePlayTrack = (track, queue = null) => {
+  const handlePlayTrack = (track, queue = null, options = null) => {
     if (!track) return;
     if (isWebDemoMode() && !track.isOffline) {
       setDemoDownloadTrack(track);
@@ -2313,6 +2318,17 @@ function App({ onCloseWeb } = {}) {
     setRecentHistory(getRecentHistory());
 
     const hasExplicitQueue = Boolean(queue && Array.isArray(queue) && queue.length > 0);
+    const shouldLockQueue = typeof options?.lockQueue === 'boolean'
+      ? options.lockQueue
+      : (hasExplicitQueue ? isLockedQueueRef.current : false);
+    isLockedQueueRef.current = shouldLockQueue;
+    setIsLockedQueue(shouldLockQueue);
+    if (typeof options?.queueLabel === 'string') {
+      setLockedQueueLabel(options.queueLabel);
+    } else if (!shouldLockQueue) {
+      setLockedQueueLabel('');
+    }
+
     const rawInitialQueue = hasExplicitQueue ? queue : [track];
     const activeInQueueIdx = rawInitialQueue.findIndex(t => t && t.id === track.id);
     const initialQueue = activeInQueueIdx !== -1 && rawInitialQueue[activeInQueueIdx]?._manualQueue
@@ -2320,10 +2336,10 @@ function App({ onCloseWeb } = {}) {
       : rawInitialQueue;
     activeQueueRef.current = initialQueue;
     setActiveQueue(initialQueue);
-    if (!hasExplicitQueue) {
+    if (!hasExplicitQueue || shouldLockQueue) {
       setIsDiscoveryMode(false);
     }
-    if (!hasExplicitQueue || initialQueue.length <= 1) {
+    if (shouldLockQueue || !hasExplicitQueue || initialQueue.length <= 1) {
       recommendationsRef.current = [];
       setRecommendations([]);
     }
@@ -2350,32 +2366,36 @@ function App({ onCloseWeb } = {}) {
       }
     };
 
-    // Fetch & Rank recommendations using the full SonicView Engine
-    getSonicViewRecommendations({
-      seedTrack: track,
-      activeQueue: initialQueue,
-      limit: 30
-    }).then(sonicviewRecs => {
-      if (playSessionRef.current !== myPlaySeq) return;
-      if (sonicviewRecs && sonicviewRecs.length > 0) {
-        recommendationsRef.current = sonicviewRecs;
-        setRecommendations(sonicviewRecs);
-        setActiveQueue(prev => {
-          let nextQueue;
-          if (!prev || prev.length <= 1 || (prev.length === 1 && prev[0]?.id === track.id)) {
-            nextQueue = [track, ...sonicviewRecs];
-          } else {
-            const existingIds = new Set(prev.map(t => t.id));
-            const novelTracks = sonicviewRecs.filter(t => !existingIds.has(t.id));
-            nextQueue = [...prev, ...novelTracks];
-          }
-          activeQueueRef.current = nextQueue;
-          syncQueueToNativeAndroid(nextQueue, track.id);
-          queueNextInNativeAndPrefetch(nextQueue);
-          return nextQueue;
-        });
-      }
-    }).catch(() => {});
+    if (shouldLockQueue) {
+      queueNextInNativeAndPrefetch(initialQueue);
+    } else {
+      // Fetch & Rank recommendations using the full SonicView Engine
+      getSonicViewRecommendations({
+        seedTrack: track,
+        activeQueue: initialQueue,
+        limit: 30
+      }).then(sonicviewRecs => {
+        if (playSessionRef.current !== myPlaySeq || isLockedQueueRef.current) return;
+        if (sonicviewRecs && sonicviewRecs.length > 0) {
+          recommendationsRef.current = sonicviewRecs;
+          setRecommendations(sonicviewRecs);
+          setActiveQueue(prev => {
+            let nextQueue;
+            if (!prev || prev.length <= 1 || (prev.length === 1 && prev[0]?.id === track.id)) {
+              nextQueue = [track, ...sonicviewRecs];
+            } else {
+              const existingIds = new Set(prev.map(t => t.id));
+              const novelTracks = sonicviewRecs.filter(t => !existingIds.has(t.id));
+              nextQueue = [...prev, ...novelTracks];
+            }
+            activeQueueRef.current = nextQueue;
+            syncQueueToNativeAndroid(nextQueue, track.id);
+            queueNextInNativeAndPrefetch(nextQueue);
+            return nextQueue;
+          });
+        }
+      }).catch(() => {});
+    }
 
     // If this is the user's first play or a new top artist, refresh their personalized feed!
     if (!userTaste?.hasHistory || (updatedTaste?.topArtists?.[0]?.name !== userTaste?.topArtists?.[0]?.name)) {
@@ -2430,11 +2450,12 @@ function App({ onCloseWeb } = {}) {
     loadPersonalizedFeed(fresh);
   };
 
-  const handlePlayAll = (trackList) => {
+  const handlePlayAll = (trackList, options = null) => {
     if (!trackList || trackList.length === 0) return;
+    const lock = Boolean(options?.lockQueue);
     setActiveQueue(trackList);
-    setRecommendations(trackList.slice(1));
-    handlePlayTrack(trackList[0], trackList);
+    setRecommendations(lock ? [] : trackList.slice(1));
+    handlePlayTrack(trackList[0], trackList, options);
   };
 
   const handleStartDiscoveryStation = async (seedTrack = null) => {
@@ -2621,16 +2642,27 @@ function App({ onCloseWeb } = {}) {
 
     const fetchFullAudio = async () => {
       // 1. Check Offline Database First (Play directly through ExoPlayer / Web Audio for offline files)
-      if (currentPlayingTrack.isOffline && currentPlayingTrack.audioUrl) {
-        if (active) {
-          setStreamUrl(currentPlayingTrack.audioUrl);
+      const hasNativeOfflineFile = Boolean(
+        currentPlayingTrack?.id &&
+        window.AndroidAudio?.hasOfflineTrack &&
+        window.AndroidAudio?.playVideo &&
+        window.AndroidAudio.hasOfflineTrack(currentPlayingTrack.id)
+      );
+      if (currentPlayingTrack.isOffline || currentPlayingTrack.nativeAudioUri || currentPlayingTrack.audioBlob || currentPlayingTrack.fileBlob || hasNativeOfflineFile) {
+        let resolvedOfflineUrl = currentPlayingTrack.audioUrl || currentPlayingTrack.nativeAudioUri || '';
+        const blobSource = currentPlayingTrack.fileBlob || currentPlayingTrack.audioBlob;
+        if (!resolvedOfflineUrl && blobSource instanceof Blob) {
+          const nextBlobUrl = URL.createObjectURL(blobSource);
+          if (currentPlaybackBlobUrlRef.current && currentPlaybackBlobUrlRef.current !== nextBlobUrl) {
+            try { URL.revokeObjectURL(currentPlaybackBlobUrlRef.current); } catch {}
+          }
+          currentPlaybackBlobUrlRef.current = nextBlobUrl;
+          resolvedOfflineUrl = nextBlobUrl;
+        }
+        if (active && (resolvedOfflineUrl || hasNativeOfflineFile)) {
+          setStreamUrl(resolvedOfflineUrl || `native://${currentPlayingTrack.id}`);
           setIsLoadingStream(false);
-          const isNativePlayableUri = !String(currentPlayingTrack.audioUrl).startsWith('blob:');
-          const hasNativeOfflineFile = Boolean(
-            window.AndroidAudio?.hasOfflineTrack &&
-            window.AndroidAudio?.playVideo &&
-            window.AndroidAudio.hasOfflineTrack(currentPlayingTrack.id)
-          );
+          const isNativePlayableUri = Boolean(resolvedOfflineUrl && !String(resolvedOfflineUrl).startsWith('blob:'));
           if (hasNativeOfflineFile) {
             window.AndroidAudio.playVideo(
               currentPlayingTrack.id,
@@ -2640,22 +2672,24 @@ function App({ onCloseWeb } = {}) {
               currentPlayingTrack.art || ''
             );
             setIsPlaying(true);
+            return;
           } else if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function' && isNativePlayableUri) {
             window.AndroidAudio.play(
-              currentPlayingTrack.audioUrl,
+              resolvedOfflineUrl,
               currentPlayingTrack.title,
               currentPlayingTrack.artist,
               currentPlayingTrack.art || ''
             );
             setIsPlaying(true);
-          } else if (audioRef.current) {
-            audioRef.current.src = currentPlayingTrack.audioUrl;
+            return;
+          } else if (audioRef.current && resolvedOfflineUrl) {
+            audioRef.current.src = resolvedOfflineUrl;
             audioRef.current.load();
             audioRef.current.play().catch(() => {});
             setIsPlaying(true);
+            return;
           }
         }
-        return;
       }
 
       // 2. Web Browser Demo Mode: Replicates full UI, progress & controls without playing audio
@@ -2969,8 +3003,9 @@ function App({ onCloseWeb } = {}) {
             const nxt = list[idx + 1];
             try { window.AndroidAudio.setNextTrack(nxt.id, audioQuality, nxt.title || '', nxt.artist || '', nxt.art || ''); } catch {}
           }
-          // Proactively top up upcoming queue while rolling precache stays ahead of the listener
+          // Proactively top up upcoming queue while rolling precache stays ahead of the listener (only when not locked to a playlist/collection)
           if (
+            !isLockedQueueRef.current &&
             isAutoplayEnabledRef.current &&
             idx !== -1 &&
             list.length - 1 - idx <= 3 &&
@@ -3229,16 +3264,16 @@ function App({ onCloseWeb } = {}) {
       : null;
     if (nextQueuedTrack) {
       const consumedQueue = list.map((t, i) => (i === idx + 1 ? { ...t, _manualQueue: false } : t));
-      handlePlayTrack(nextQueuedTrack, consumedQueue);
+      handlePlayTrack(nextQueuedTrack, consumedQueue, { lockQueue: isLockedQueueRef.current });
       return;
     }
 
-    if (isDiscoveryMode) {
+    if (isDiscoveryMode && !isLockedQueueRef.current) {
       const nextDisc = getNextContinuousDiscoveryTrack(currentPlayingTrack, activeQueue);
       if (nextDisc) {
         const updated = [...activeQueue, nextDisc];
         setActiveQueue(updated);
-        handlePlayTrack(nextDisc, updated);
+        handlePlayTrack(nextDisc, updated, { lockQueue: false });
         return;
       }
     }
@@ -3248,15 +3283,15 @@ function App({ onCloseWeb } = {}) {
       do {
         randIdx = Math.floor(Math.random() * list.length);
       } while (randIdx === idx && list.length > 1);
-      handlePlayTrack(list[randIdx], list);
+      handlePlayTrack(list[randIdx], list, { lockQueue: isLockedQueueRef.current });
       return;
     }
 
     if (idx !== -1 && idx < list.length - 1) {
-      handlePlayTrack(list[idx + 1], list);
+      handlePlayTrack(list[idx + 1], list, { lockQueue: isLockedQueueRef.current });
     } else if (repeatMode === 'all' && list.length > 0) {
-      handlePlayTrack(list[0], list);
-    } else if (isAutoplayEnabled) {
+      handlePlayTrack(list[0], list, { lockQueue: isLockedQueueRef.current });
+    } else if (isAutoplayEnabled && !isLockedQueueRef.current) {
       // Endless Radio: Fetch SonicView recommendations for current track
       getSonicViewRecommendations({
         seedTrack: currentPlayingTrack,
@@ -3306,7 +3341,7 @@ function App({ onCloseWeb } = {}) {
 
     let idx = list.findIndex(t => t.id === currentPlayingTrack.id);
     if (idx > 0) {
-      handlePlayTrack(list[idx - 1], list);
+      handlePlayTrack(list[idx - 1], list, { lockQueue: isLockedQueueRef.current });
     } else {
       handleSeek(0);
     }
@@ -5567,7 +5602,13 @@ function App({ onCloseWeb } = {}) {
                   onClick={() => setFullPlayerTab('queue')}
                   style={{ flex: 1, justifyContent: 'center', gap: '8px', fontSize: '0.96rem', fontWeight: 700, padding: '10px 16px' }}
                 >
-                  <ListMusic size={17} /> Up Next {activeQueue.length > 0 && `(${Math.max(0, activeQueue.length - 1)})`}
+                  <ListMusic size={17} /> Up Next {(() => {
+                    const qList = activeQueue.length > 0 ? activeQueue : [];
+                    if (qList.length === 0) return '';
+                    const curI = qList.findIndex(t => t.id === currentPlayingTrack?.id);
+                    const rem = curI !== -1 ? Math.max(0, qList.length - 1 - curI) : Math.max(0, qList.length - 1);
+                    return `(${rem})`;
+                  })()}
                 </button>
               </div>
 
@@ -5629,28 +5670,34 @@ function App({ onCloseWeb } = {}) {
                       </div>
                     )}
 
-                    {/* AUTOPLAY HEADER (MATCHING UPCOMING SONGS) */}
+                    {/* AUTOPLAY OR LOCKED COLLECTION HEADER */}
                     <div className="sonic-queue-section-header">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Infinity size={18} color="var(--accent-color)" />
+                        {isLockedQueue ? (
+                          <ListMusic size={18} color="var(--accent-color)" />
+                        ) : (
+                          <Infinity size={18} color="var(--accent-color)" />
+                        )}
                         <div style={{ display: 'flex', flexDirection: 'column' }}>
                           <span style={{ fontSize: '0.82rem', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#ffffff' }}>
-                            Autoplay
+                            {isLockedQueue ? (lockedQueueLabel || 'Playlist Queue') : 'Autoplay'}
                           </span>
                           <span style={{ fontSize: '0.72rem', color: 'rgba(255, 255, 255, 0.5)' }}>
-                            Similar music will continue playing
+                            {isLockedQueue ? 'Playing in list order' : 'Similar music will continue playing'}
                           </span>
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <button 
-                          onClick={() => handleUpdateSetting('continuousAutoplay', !isAutoplayEnabled)} 
-                          className={`sonicview-chip ${isAutoplayEnabled ? 'active' : ''}`}
-                          style={{ fontSize: '0.75rem', padding: '3px 10px', gap: '5px' }}
-                          title="Toggle Autoplay Similar Songs"
-                        >
-                          <Infinity size={13} /> {isAutoplayEnabled ? 'On' : 'Off'}
-                        </button>
+                        {!isLockedQueue && (
+                          <button 
+                            onClick={() => handleUpdateSetting('continuousAutoplay', !isAutoplayEnabled)} 
+                            className={`sonicview-chip ${isAutoplayEnabled ? 'active' : ''}`}
+                            style={{ fontSize: '0.75rem', padding: '3px 10px', gap: '5px' }}
+                            title="Toggle Autoplay Similar Songs"
+                          >
+                            <Infinity size={13} /> {isAutoplayEnabled ? 'On' : 'Off'}
+                          </button>
+                        )}
                         {upcomingTracks.length > 1 && (
                           <button 
                             onClick={toggleShuffle} 
@@ -5664,13 +5711,13 @@ function App({ onCloseWeb } = {}) {
                       </div>
                     </div>
 
-                    {/* UPCOMING MATCHING SONGS LIST */}
+                    {/* UPCOMING SONGS LIST */}
                     {upcomingTracks.length > 0 ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                         {upcomingTracks.map((qTrack, qIdx) => (
                           <div 
                             key={`queue-${qTrack.id}-${qIdx}`}
-                            onClick={() => handlePlayTrack(qTrack, rawQueue)}
+                            onClick={() => handlePlayTrack(qTrack, rawQueue, { lockQueue: isLockedQueue })}
                             className="sonic-queue-item"
                           >
                             <span className="sonic-queue-index">{qIdx + 1}</span>
@@ -5715,7 +5762,7 @@ function App({ onCloseWeb } = {}) {
                       </div>
                     ) : (
                       <div style={{ textAlign: 'center', padding: '2.5rem 0', color: 'rgba(255, 255, 255, 0.45)', fontSize: '0.85rem' }}>
-                        Finding matching recommendations...
+                        {isLockedQueue ? 'End of list — no more tracks in queue' : 'Finding matching recommendations...'}
                       </div>
                     )}
                   </div>

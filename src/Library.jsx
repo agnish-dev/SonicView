@@ -466,31 +466,8 @@ export default function Library({
     );
   }, [currentList, searchQuery]);
 
-  const activePlaybackBlobRef = useRef(null);
-
-  useEffect(() => {
-    return () => {
-      if (activePlaybackBlobRef.current) {
-        try { URL.revokeObjectURL(activePlaybackBlobRef.current); } catch {}
-        activePlaybackBlobRef.current = null;
-      }
-    };
-  }, []);
-
-  const preparePlayableTrack = (track) => {
+  const prepareQueueTrack = (track) => {
     if (!track) return track;
-    if (track.isLocal && track.fileBlob) {
-      const url = URL.createObjectURL(track.fileBlob);
-      if (activePlaybackBlobRef.current && activePlaybackBlobRef.current !== url) {
-        try { URL.revokeObjectURL(activePlaybackBlobRef.current); } catch {}
-      }
-      activePlaybackBlobRef.current = url;
-      return {
-        ...track,
-        isOffline: true,
-        audioUrl: url
-      };
-    }
     if (track.nativeAudioUri) {
       return {
         ...track,
@@ -498,38 +475,50 @@ export default function Library({
         audioUrl: track.nativeAudioUri
       };
     }
-    if (track.audioBlob) {
-      const url = URL.createObjectURL(track.audioBlob);
-      if (activePlaybackBlobRef.current && activePlaybackBlobRef.current !== url) {
-        try { URL.revokeObjectURL(activePlaybackBlobRef.current); } catch {}
-      }
-      activePlaybackBlobRef.current = url;
+    if ((track.isLocal && track.fileBlob) || track.audioBlob) {
       return {
         ...track,
-        isOffline: true,
-        audioUrl: url
+        isOffline: true
       };
     }
     return track;
   };
 
+  const shouldLockCollectionQueue = Boolean(
+    selectedPlaylist ||
+    activeFilter === 'downloaded' ||
+    activeFilter === 'favorites' ||
+    activeFilter === 'local'
+  );
+
+  const getCollectionQueueLabel = () => {
+    if (selectedPlaylist) return selectedPlaylist.title || 'Playlist';
+    if (activeFilter === 'downloaded') return 'Downloaded';
+    if (activeFilter === 'favorites') return 'Favorites';
+    if (activeFilter === 'local') return 'Device Files';
+    if (activeFilter === 'recent') return 'History';
+    return 'Playlist Queue';
+  };
+
   const handlePlayCurrentAll = () => {
     if (filteredList.length === 0) return;
-    const prepared = filteredList.map(preparePlayableTrack);
+    const prepared = filteredList.map(prepareQueueTrack);
+    const playOpts = { lockQueue: shouldLockCollectionQueue, queueLabel: getCollectionQueueLabel() };
     if (onPlayAll) {
-      onPlayAll(prepared);
+      onPlayAll(prepared, playOpts);
     } else {
-      onPlayTrack(prepared[0]);
+      onPlayTrack(prepared[0], prepared, playOpts);
     }
   };
 
   const handleShufflePlayCurrent = () => {
     if (filteredList.length === 0) return;
-    const shuffled = [...filteredList].sort(() => Math.random() - 0.5).map(preparePlayableTrack);
+    const shuffled = [...filteredList].sort(() => Math.random() - 0.5).map(prepareQueueTrack);
+    const playOpts = { lockQueue: shouldLockCollectionQueue, queueLabel: getCollectionQueueLabel() };
     if (onPlayAll) {
-      onPlayAll(shuffled);
+      onPlayAll(shuffled, playOpts);
     } else {
-      onPlayTrack(shuffled[0]);
+      onPlayTrack(shuffled[0], shuffled, playOpts);
     }
   };
 
@@ -859,8 +848,10 @@ export default function Library({
                     onClick={(e) => {
                       e.stopPropagation();
                       if (pl.tracks && pl.tracks.length > 0) {
-                        if (onPlayAll) onPlayAll(pl.tracks);
-                        else onPlayTrack(pl.tracks[0]);
+                        const preparedPl = pl.tracks.map(prepareQueueTrack);
+                        const plOpts = { lockQueue: true, queueLabel: pl.title || 'Playlist' };
+                        if (onPlayAll) onPlayAll(preparedPl, plOpts);
+                        else onPlayTrack(preparedPl[0], preparedPl, plOpts);
                       }
                     }}
                     className="sonicview-mini-play-btn"
@@ -1136,7 +1127,16 @@ export default function Library({
                 <div 
                   key={track.id || idx}
                   onClick={() => {
-                    onPlayTrack(preparePlayableTrack(track));
+                    if (shouldLockCollectionQueue) {
+                      const preparedQueue = filteredList.map(prepareQueueTrack);
+                      const clickedTrack = preparedQueue[idx] || prepareQueueTrack(track);
+                      onPlayTrack(clickedTrack, preparedQueue, {
+                        lockQueue: true,
+                        queueLabel: getCollectionQueueLabel()
+                      });
+                    } else {
+                      onPlayTrack(prepareQueueTrack(track));
+                    }
                   }}
                   className="sonicview-list-item"
                 >
