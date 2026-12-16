@@ -1654,10 +1654,10 @@ img.canvas-iframe {
 }
 
 .sonicview-brand-logo {
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  object-fit: cover;
+  width: 40px;
+  height: 40px;
+  border-radius: 0;
+  object-fit: contain;
 }
 
 .sonicview-brand-name {
@@ -3738,9 +3738,9 @@ body {
   }
 
   .sonicview-brand-logo {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
+    width: 38px;
+    height: 38px;
+    border-radius: 0;
   }
 
   .sonicview-brand-name {
