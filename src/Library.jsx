@@ -531,31 +531,6 @@ export default function Library({
     }
   };
 
-  const getSubTitle = () => {
-    if (selectedPlaylist) {
-      return `${selectedPlaylist.tracks?.length || 0} songs • Curated by ${selectedPlaylist.author || 'You'}`;
-    }
-    if (activeFilter === 'downloaded') {
-      return `${savedTracks.length} ${savedTracks.length === 1 ? 'song downloaded' : 'songs downloaded offline'}`;
-    }
-    if (activeFilter === 'favorites') {
-      return `${favorites.length} ${favorites.length === 1 ? 'favorite song' : 'favorite songs saved'}`;
-    }
-    if (activeFilter === 'playlists') {
-      return `${userPlaylists.length} ${userPlaylists.length === 1 ? 'playlist' : 'playlists imported & created'}`;
-    }
-    if (activeFilter === 'recent') {
-      return `${recentTracks.length} ${recentTracks.length === 1 ? 'recently played track' : 'recently played tracks'}`;
-    }
-    if (activeFilter === 'local') {
-      return `${localTracks.length} ${localTracks.length === 1 ? 'local device song' : 'local device songs imported'}`;
-    }
-    if (activeFilter === 'stats') {
-      return '100% on-device listening analytics — stored privately on your phone';
-    }
-    return '';
-  };
-
   return (
     <div className="sonicview-screen-container" style={!selectedPlaylist ? { paddingTop: '0.35rem' } : undefined}>
       {/* Toast Notification */}
@@ -622,12 +597,9 @@ export default function Library({
             />
             <div style={{ flex: 1, minWidth: '200px' }}>
               <span className="sonicview-shelf-eyebrow" style={{ color: 'var(--accent-color)' }}>PLAYLIST</span>
-              <h1 className="sonicview-greeting-title" style={{ fontSize: '1.6rem', margin: '4px 0' }}>
+              <h1 className="sonicview-greeting-title" style={{ fontSize: '1.6rem', margin: '4px 0 0' }}>
                 {selectedPlaylist.title}
               </h1>
-              <p className="sonicview-greeting-sub" style={{ margin: 0 }}>
-                {getSubTitle()}
-              </p>
             </div>
           </div>
 
@@ -674,8 +646,6 @@ export default function Library({
           className="sonicview-header"
           style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '10px', margin: '0 0 0.75rem' }}
         >
-          <p className="sonicview-greeting-sub" style={{ margin: 0 }}>{getSubTitle()}</p>
-
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
             <button 
               className="sonicview-shelf-action-btn"

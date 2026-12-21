@@ -3589,17 +3589,12 @@ function App({ onCloseWeb } = {}) {
             Search
           </h1>
         ) : activeTab === 'library' && !selectedTrack && !isLibraryPlaylistOpen ? (
-          <div style={{ paddingLeft: '0.35rem', flexShrink: 0, minWidth: 0 }}>
-            <span className="sonicview-shelf-eyebrow" style={{ display: 'block', lineHeight: 1.1, marginBottom: '2px' }}>
-              YOUR COLLECTION
-            </span>
-            <h1
-              className="sonicview-greeting-title"
-              style={{ margin: 0, whiteSpace: 'nowrap', lineHeight: 1.05, fontSize: 'clamp(1.6rem, 6vw, 2rem)' }}
-            >
-              Your Library
-            </h1>
-          </div>
+          <h1
+            className="sonicview-greeting-title"
+            style={{ margin: 0, paddingLeft: '0.35rem', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 'clamp(1.6rem, 6vw, 2rem)' }}
+          >
+            Your Library
+          </h1>
         ) : (
           <div aria-hidden="true" />
         )}
