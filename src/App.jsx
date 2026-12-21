@@ -5099,7 +5099,7 @@ function App({ onCloseWeb } = {}) {
             <div className="sonicview-mini-info">
               <span className="sonicview-mini-title">{currentPlayingTrack.title}</span>
               <span className="sonicview-mini-artist">
-                {isLoadingStream ? '⚡ Loading audio...' : currentPlayingTrack.artist}
+                {currentPlayingTrack.artist}
               </span>
             </div>
           </div>
