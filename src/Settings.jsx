@@ -296,7 +296,7 @@ export default function Settings({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', background: 'rgba(255,255,255,0.02)', borderRadius: '12px', marginBottom: '1rem' }}>
                   <div style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.7)' }}>
                     {currentUser.authProvider === 'ytmusic_native'
-                      ? 'YouTube Music session active on-device (playlists & taste saved locally)'
+                      ? 'Connected to YouTube Music'
                       : 'Google identity active (use Drive or JSON backup below to sync devices)'}
                   </div>
                   <span className="sonicview-badge-mini" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981' }}>
