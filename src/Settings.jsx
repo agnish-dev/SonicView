@@ -24,6 +24,10 @@ import {
 import { 
   ACCENT_COLORS,
   REGION_OPTIONS, 
+  DEFAULT_STREAM_CACHE_MB,
+  clampStreamCacheLimitMb,
+  formatCacheMb,
+  formatBytesCompact,
   buildBackupPayload,
   restoreBackupPayload,
   exportLibraryBackup, 
@@ -57,7 +61,80 @@ export default function Settings({
   const [updateCheckState, setUpdateCheckState] = useState({ status: 'idle', info: null, error: null });
   const [nativeUpdateStatus, setNativeUpdateStatus] = useState(null);
   const [driveSyncBusy, setDriveSyncBusy] = useState(false);
+  const [cacheUsageBytes, setCacheUsageBytes] = useState(null);
+  const [cacheLimitDraftMb, setCacheLimitDraftMb] = useState(() => {
+    try {
+      if (window.AndroidAudio && typeof window.AndroidAudio.getStreamCacheLimitMb === 'function') {
+        return clampStreamCacheLimitMb(window.AndroidAudio.getStreamCacheLimitMb());
+      }
+    } catch {}
+    return clampStreamCacheLimitMb(settings.streamCacheLimitMb ?? DEFAULT_STREAM_CACHE_MB);
+  });
+  const lastCommittedCacheMbRef = useRef(cacheLimitDraftMb);
   const fileInputRef = useRef(null);
+
+  const hasNativeCacheApi = () => {
+    try {
+      return Boolean(window.AndroidAudio && typeof window.AndroidAudio.setStreamCacheLimitMb === 'function');
+    } catch {
+      return false;
+    }
+  };
+
+  // Piecewise-linear mapping (0..100 slider -> 100 MB .. 10 GB) so both small MB and large GB values are easy to pick.
+  const cacheMbToSlider = (mb) => {
+    const v = clampStreamCacheLimitMb(mb);
+    if (v <= 500) return ((v - 100) / (500 - 100)) * 25;
+    if (v <= 1024) return 25 + ((v - 500) / (1024 - 500)) * 25;
+    if (v <= 4096) return 50 + ((v - 1024) / (4096 - 1024)) * 25;
+    return 75 + ((v - 4096) / (10240 - 4096)) * 25;
+  };
+
+  const sliderToCacheMb = (pos) => {
+    const p = Math.max(0, Math.min(100, Number(pos) || 0));
+    if (p <= 25) {
+      const raw = 100 + (p / 25) * (500 - 100);
+      return clampStreamCacheLimitMb(Math.round(raw / 25) * 25);
+    }
+    if (p <= 50) {
+      const raw = 500 + ((p - 25) / 25) * (1024 - 500);
+      return raw >= 990 ? 1024 : clampStreamCacheLimitMb(Math.round(raw / 50) * 50);
+    }
+    if (p <= 75) {
+      const raw = 1024 + ((p - 50) / 25) * (4096 - 1024);
+      return clampStreamCacheLimitMb(Math.round(raw / 256) * 256);
+    }
+    const raw = 4096 + ((p - 75) / 25) * (10240 - 4096);
+    return clampStreamCacheLimitMb(Math.round(raw / 512) * 512);
+  };
+
+  const refreshCacheStats = () => {
+    try {
+      if (window.AndroidAudio && typeof window.AndroidAudio.getStreamCacheUsageBytes === 'function') {
+        const bytes = Number(window.AndroidAudio.getStreamCacheUsageBytes());
+        setCacheUsageBytes(Number.isFinite(bytes) ? Math.max(0, bytes) : 0);
+      }
+      if (window.AndroidAudio && typeof window.AndroidAudio.getStreamCacheLimitMb === 'function') {
+        const nativeLimit = clampStreamCacheLimitMb(window.AndroidAudio.getStreamCacheLimitMb());
+        setCacheLimitDraftMb(nativeLimit);
+        lastCommittedCacheMbRef.current = nativeLimit;
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    refreshCacheStats();
+  }, []);
+
+  const commitCacheLimit = (mb) => {
+    const clamped = clampStreamCacheLimitMb(mb);
+    setCacheLimitDraftMb(clamped);
+    if (lastCommittedCacheMbRef.current === clamped) return;
+    lastCommittedCacheMbRef.current = clamped;
+    onUpdateSetting('streamCacheLimitMb', clamped);
+    showToast(`Streaming cache limit set to ${formatCacheMb(clamped)}`);
+    setTimeout(refreshCacheStats, 450);
+  };
 
   const showToast = (msg) => {
     setToastMessage(msg);
@@ -136,6 +213,10 @@ export default function Settings({
 
   const handleClearCache = async () => {
     try {
+      const freedBytes = typeof cacheUsageBytes === 'number' ? cacheUsageBytes : null;
+      if (window.AndroidAudio && typeof window.AndroidAudio.clearStreamCache === 'function') {
+        window.AndroidAudio.clearStreamCache();
+      }
       localStorage.removeItem('sonicview_cached_feed');
       localStorage.removeItem('sonicview_cached_feed_v2');
       localStorage.removeItem('sonicview_cached_feed_v3');
@@ -144,7 +225,12 @@ export default function Settings({
         const cacheKeys = await caches.keys();
         await Promise.all(cacheKeys.map(k => caches.delete(k)));
       }
-      showToast('Audio & network cache cleared successfully! (Freed ~65MB)');
+      setTimeout(refreshCacheStats, 500);
+      showToast(
+        freedBytes !== null
+          ? `Streaming audio cache cleared! (${formatBytesCompact(freedBytes)} freed)`
+          : 'Audio & network cache cleared!'
+      );
     } catch (e) {
       showToast('Cache cleared!');
     }
@@ -612,11 +698,97 @@ export default function Settings({
               </button>
             </div>
 
+            {/* Streaming Audio Cache Limit Slider (100 MB - 10 GB) */}
+            <div style={{ marginBottom: '1rem', paddingBottom: '14px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Streaming Audio Cache</div>
+                  <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>
+                    {cacheUsageBytes !== null
+                      ? `${formatBytesCompact(cacheUsageBytes)} used of ${formatCacheMb(cacheLimitDraftMb)}`
+                      : hasNativeCacheApi()
+                        ? 'Auto-evicts oldest cached songs when full'
+                        : 'Set max cache size for streamed audio (100 MB – 10 GB)'}
+                  </div>
+                </div>
+                <span
+                  className="sonicview-badge-mini"
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.08)',
+                    border: '1px solid var(--accent-color)',
+                    color: '#fff',
+                    fontWeight: 700,
+                    fontSize: '0.78rem',
+                    padding: '4px 10px',
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  {formatCacheMb(cacheLimitDraftMb)}
+                </span>
+              </div>
+
+              {(() => {
+                const sliderPct = cacheMbToSlider(cacheLimitDraftMb);
+                return (
+                  <>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={0.5}
+                      value={sliderPct}
+                      aria-label="Streaming audio cache size limit"
+                      className="sonicview-cache-slider"
+                      style={{
+                        background: `linear-gradient(to right, var(--accent-color) 0%, var(--accent-color) ${sliderPct}%, rgba(255,255,255,0.14) ${sliderPct}%, rgba(255,255,255,0.14) 100%)`
+                      }}
+                      onChange={(e) => {
+                        setCacheLimitDraftMb(sliderToCacheMb(e.target.value));
+                      }}
+                      onPointerUp={(e) => {
+                        commitCacheLimit(sliderToCacheMb(e.currentTarget.value));
+                      }}
+                      onMouseUp={(e) => {
+                        commitCacheLimit(sliderToCacheMb(e.currentTarget.value));
+                      }}
+                      onTouchEnd={(e) => {
+                        commitCacheLimit(sliderToCacheMb(e.currentTarget.value));
+                      }}
+                      onKeyUp={(e) => {
+                        commitCacheLimit(sliderToCacheMb(e.currentTarget.value));
+                      }}
+                    />
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: '0.68rem',
+                        color: 'rgba(255,255,255,0.45)',
+                        marginTop: '6px',
+                        fontWeight: 600
+                      }}
+                    >
+                      <span>100 MB</span>
+                      <span>500 MB</span>
+                      <span>1 GB</span>
+                      <span>4 GB</span>
+                      <span>10 GB</span>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
             {/* Clear Audio Cache */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', paddingBottom: '12px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
               <div>
                 <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Clear Streaming Audio Cache</div>
-                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>Frees temporary buffered track segments (~65 MB)</div>
+                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>
+                  {cacheUsageBytes !== null
+                    ? `Frees temporary buffered track segments (${formatBytesCompact(cacheUsageBytes)} used)`
+                    : 'Frees temporary buffered track segments'}
+                </div>
               </div>
               <button 
                 onClick={handleClearCache}

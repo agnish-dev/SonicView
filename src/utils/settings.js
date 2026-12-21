@@ -34,6 +34,38 @@ export const REGION_OPTIONS = [
   { id: 'Telugu', label: 'Telugu' },
 ];
 
+export const MIN_STREAM_CACHE_MB = 100;
+export const DEFAULT_STREAM_CACHE_MB = 250;
+export const MAX_STREAM_CACHE_MB = 10240; // 10 GB
+
+export function clampStreamCacheLimitMb(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_STREAM_CACHE_MB;
+  return Math.max(MIN_STREAM_CACHE_MB, Math.min(MAX_STREAM_CACHE_MB, Math.round(num)));
+}
+
+export function formatCacheMb(mb) {
+  const safe = clampStreamCacheLimitMb(mb);
+  if (safe >= 1024) {
+    const gb = safe / 1024;
+    return Number.isInteger(gb) || Math.abs(gb - Math.round(gb)) < 0.02
+      ? `${Math.round(gb)} GB`
+      : `${gb.toFixed(1)} GB`;
+  }
+  return `${safe} MB`;
+}
+
+export function formatBytesCompact(bytes) {
+  const safe = Math.max(0, Number(bytes) || 0);
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  const kb = safe / 1024;
+  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(gb >= 10 ? 1 : 2)} GB`;
+}
+
 export const DEFAULT_SETTINGS = {
   theme: 'amoled',
   accentColor: '#a855f7',
@@ -43,6 +75,7 @@ export const DEFAULT_SETTINGS = {
   gaplessPlayback: true,
   crossfade: 4,
   loudnessNormalization: true,
+  streamCacheLimitMb: DEFAULT_STREAM_CACHE_MB,
   region: 'English',
   continuousAutoplay: true,
   searchSuggestions: true,
@@ -59,6 +92,7 @@ export function getAppSettings() {
         ...JSON.parse(raw),
         theme: 'amoled',
         pureAmoledPlayer: true,
+        streamCacheLimitMb: clampStreamCacheLimitMb(JSON.parse(raw)?.streamCacheLimitMb ?? DEFAULT_STREAM_CACHE_MB),
       };
     }
   } catch (e) {

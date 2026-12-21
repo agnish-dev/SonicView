@@ -1021,6 +1021,14 @@ function App({ onCloseWeb } = {}) {
     if (key === 'continuousAutoplay') {
       setIsAutoplayEnabled(Boolean(val));
     }
+    if (key === 'streamCacheLimitMb') {
+      const clampedMb = Math.max(100, Math.min(10240, Math.round(Number(val) || 250)));
+      try {
+        if (window.AndroidAudio && typeof window.AndroidAudio.setStreamCacheLimitMb === 'function') {
+          window.AndroidAudio.setStreamCacheLimitMb(clampedMb);
+        }
+      } catch {}
+    }
   };
   const [isShuffle, setIsShuffle] = useState(() => localStorage.getItem('sonicview_shuffle') === 'true');
   const [repeatMode, setRepeatMode] = useState(() => localStorage.getItem('sonicview_repeat') || 'off'); // 'off' | 'all' | 'one'

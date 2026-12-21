@@ -1018,6 +1018,26 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public long getStreamCacheLimitMb() {
+            return SonicViewPlaybackService.getStreamCacheLimitMb(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setStreamCacheLimitMb(long limitMb) {
+            SonicViewPlaybackService.setStreamCacheLimitMb(MainActivity.this, limitMb);
+        }
+
+        @JavascriptInterface
+        public long getStreamCacheUsageBytes() {
+            return SonicViewPlaybackService.getStreamCacheUsageBytes(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void clearStreamCache() {
+            SonicViewPlaybackService.clearStreamCache(MainActivity.this);
+        }
+
+        @JavascriptInterface
         public String getAppVersionInfo() {
             try {
                 PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);

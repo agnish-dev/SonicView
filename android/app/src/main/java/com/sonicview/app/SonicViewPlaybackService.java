@@ -42,9 +42,11 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.CacheEvictor;
+import androidx.media3.datasource.cache.CacheSpan;
 import androidx.media3.datasource.cache.CacheWriter;
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
 import androidx.media3.datasource.cache.SimpleCache;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
@@ -86,6 +88,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
@@ -116,6 +119,11 @@ public class SonicViewPlaybackService extends Service {
     private static final int NOTIFICATION_ID = 1001;
     private static final String CLIENT_PREFS_NAME = "sonicview_native_client_cfg";
     private static final String CLIENT_PREFS_KEY = "config_json";
+    private static final String STREAM_CACHE_LIMIT_KEY = "stream_cache_limit_mb";
+    private static final String STREAM_CACHE_DIR_NAME = "sonicview_audio_cache";
+    public static final long MIN_STREAM_CACHE_MB = 100L;
+    public static final long DEFAULT_STREAM_CACHE_MB = 250L;
+    public static final long MAX_STREAM_CACHE_MB = 10240L; // 10 GB
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
     private static final String CHROME_MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
@@ -149,6 +157,8 @@ public class SonicViewPlaybackService extends Service {
 
     private static SonicViewPlaybackService instance;
     private static SimpleCache downloadCache;
+    private static DynamicLruCacheEvictor streamCacheEvictor;
+    private static final ExecutorService cacheAdminExecutor = Executors.newSingleThreadExecutor();
     private static volatile boolean newPipeInitialized = false;
     private static volatile OffscreenJsEvaluator jsEvaluator;
     private volatile long throttlingJsDisabledUntilMs = 0L;
@@ -521,9 +531,10 @@ public class SonicViewPlaybackService extends Service {
         try {
             synchronized (SonicViewPlaybackService.class) {
                 if (downloadCache == null) {
-                    File cacheDir = new File(getCacheDir(), "sonicview_audio_cache");
-                    LeastRecentlyUsedCacheEvictor evictor = new LeastRecentlyUsedCacheEvictor(250 * 1024 * 1024L);
-                    downloadCache = new SimpleCache(cacheDir, evictor);
+                    File cacheDir = new File(getCacheDir(), STREAM_CACHE_DIR_NAME);
+                    long limitBytes = getStreamCacheLimitMb(this) * 1024L * 1024L;
+                    streamCacheEvictor = new DynamicLruCacheEvictor(limitBytes);
+                    downloadCache = new SimpleCache(cacheDir, streamCacheEvictor);
                 }
             }
             if (downloadCache != null) {
@@ -3731,6 +3742,232 @@ public class SonicViewPlaybackService extends Service {
 
     public boolean isActiveEngine() {
         return !userPausedOrStopped;
+    }
+
+    public static long clampStreamCacheLimitMb(long limitMb) {
+        if (limitMb < MIN_STREAM_CACHE_MB) return MIN_STREAM_CACHE_MB;
+        if (limitMb > MAX_STREAM_CACHE_MB) return MAX_STREAM_CACHE_MB;
+        return limitMb;
+    }
+
+    public static long getStreamCacheLimitMb(Context context) {
+        if (context == null) return DEFAULT_STREAM_CACHE_MB;
+        try {
+            SharedPreferences prefs = context.getApplicationContext()
+                .getSharedPreferences(CLIENT_PREFS_NAME, Context.MODE_PRIVATE);
+            long saved = prefs.getLong(STREAM_CACHE_LIMIT_KEY, DEFAULT_STREAM_CACHE_MB);
+            return clampStreamCacheLimitMb(saved);
+        } catch (Throwable ignored) {
+            return DEFAULT_STREAM_CACHE_MB;
+        }
+    }
+
+    public static void setStreamCacheLimitMb(Context context, long limitMb) {
+        final long clampedMb = clampStreamCacheLimitMb(limitMb);
+        final long maxBytes = clampedMb * 1024L * 1024L;
+        if (context != null) {
+            try {
+                SharedPreferences prefs = context.getApplicationContext()
+                    .getSharedPreferences(CLIENT_PREFS_NAME, Context.MODE_PRIVATE);
+                prefs.edit().putLong(STREAM_CACHE_LIMIT_KEY, clampedMb).apply();
+            } catch (Throwable ignored) {}
+        }
+        final DynamicLruCacheEvictor evictor;
+        final SimpleCache cache;
+        synchronized (SonicViewPlaybackService.class) {
+            evictor = streamCacheEvictor;
+            cache = downloadCache;
+        }
+        if (evictor != null) {
+            evictor.setMaxBytes(maxBytes);
+            if (cache != null) {
+                cacheAdminExecutor.execute(() -> {
+                    try {
+                        evictor.evictToLimit(cache);
+                    } catch (Throwable ignored) {}
+                });
+            }
+        }
+    }
+
+    public static long getStreamCacheUsageBytes(Context context) {
+        final SimpleCache cache;
+        synchronized (SonicViewPlaybackService.class) {
+            cache = downloadCache;
+        }
+        if (cache != null) {
+            try {
+                return Math.max(0L, cache.getCacheSpace());
+            } catch (Throwable ignored) {}
+        }
+        if (context == null) return 0L;
+        try {
+            File cacheDir = new File(context.getApplicationContext().getCacheDir(), STREAM_CACHE_DIR_NAME);
+            return computeDirectorySizeBytes(cacheDir);
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    public static void clearStreamCache(Context context) {
+        final Context appCtx = context != null ? context.getApplicationContext() : null;
+        cacheAdminExecutor.execute(() -> {
+            final SimpleCache cache;
+            synchronized (SonicViewPlaybackService.class) {
+                cache = downloadCache;
+            }
+            if (cache != null) {
+                try {
+                    List<String> keys = new ArrayList<>(cache.getKeys());
+                    for (String key : keys) {
+                        try {
+                            cache.removeResource(key);
+                        } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable ignored) {}
+            } else if (appCtx != null) {
+                try {
+                    deleteDirectoryContents(new File(appCtx.getCacheDir(), STREAM_CACHE_DIR_NAME));
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private static long computeDirectorySizeBytes(File dir) {
+        if (dir == null || !dir.exists()) return 0L;
+        if (dir.isFile()) return Math.max(0L, dir.length());
+        File[] children = dir.listFiles();
+        if (children == null) return 0L;
+        long total = 0L;
+        for (File child : children) {
+            total += computeDirectorySizeBytes(child);
+        }
+        return total;
+    }
+
+    private static void deleteDirectoryContents(File dir) {
+        if (dir == null || !dir.exists()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (child.isDirectory()) {
+                deleteDirectoryContents(child);
+                try { child.delete(); } catch (Throwable ignored) {}
+            } else {
+                try { child.delete(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static final class DynamicLruCacheEvictor implements CacheEvictor {
+        private final Object lock = new Object();
+        private final TreeSet<CacheSpan> leastRecentlyUsed = new TreeSet<>(DynamicLruCacheEvictor::compareSpans);
+        private long currentSize = 0L;
+        private volatile long maxBytes;
+
+        DynamicLruCacheEvictor(long maxBytes) {
+            this.maxBytes = Math.max(MIN_STREAM_CACHE_MB * 1024L * 1024L, maxBytes);
+        }
+
+        void setMaxBytes(long newMaxBytes) {
+            this.maxBytes = Math.max(MIN_STREAM_CACHE_MB * 1024L * 1024L, newMaxBytes);
+        }
+
+        @Override
+        public boolean requiresCacheSpanTouches() {
+            return true;
+        }
+
+        @Override
+        public void onCacheInitialized() {
+            // Spans are reported via onSpanAdded during SimpleCache initialization.
+        }
+
+        @Override
+        public void onStartFile(Cache cache, String key, long position, long length) {
+            if (length != C.LENGTH_UNSET && length > 0L) {
+                evictCache(cache, length);
+            }
+        }
+
+        @Override
+        public void onSpanAdded(Cache cache, CacheSpan span) {
+            synchronized (lock) {
+                leastRecentlyUsed.add(span);
+                currentSize += span.length;
+            }
+            evictCache(cache, 0L);
+        }
+
+        @Override
+        public void onSpanRemoved(Cache cache, CacheSpan span) {
+            synchronized (lock) {
+                if (leastRecentlyUsed.remove(span)) {
+                    currentSize = Math.max(0L, currentSize - span.length);
+                }
+            }
+        }
+
+        @Override
+        public void onSpanTouched(Cache cache, CacheSpan oldSpan, CacheSpan newSpan) {
+            onSpanRemoved(cache, oldSpan);
+            onSpanAdded(cache, newSpan);
+        }
+
+        void evictToLimit(Cache cache) {
+            if (cache == null) return;
+            List<CacheSpan> snapshot;
+            synchronized (lock) {
+                if (currentSize <= maxBytes || leastRecentlyUsed.isEmpty()) {
+                    return;
+                }
+                snapshot = new ArrayList<>(leastRecentlyUsed);
+            }
+            for (CacheSpan span : snapshot) {
+                synchronized (lock) {
+                    if (currentSize <= maxBytes) {
+                        return;
+                    }
+                }
+                try {
+                    cache.removeSpan(span);
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        private void evictCache(Cache cache, long requiredSpace) {
+            if (cache == null) return;
+            while (true) {
+                CacheSpan spanToRemove;
+                synchronized (lock) {
+                    if (currentSize + requiredSpace <= maxBytes || leastRecentlyUsed.isEmpty()) {
+                        return;
+                    }
+                    spanToRemove = leastRecentlyUsed.first();
+                    if (spanToRemove == null) {
+                        return;
+                    }
+                }
+                try {
+                    cache.removeSpan(spanToRemove);
+                } catch (Throwable ignored) {
+                    return;
+                }
+                // Guard against locked spans preventing eviction from advancing.
+                synchronized (lock) {
+                    if (!leastRecentlyUsed.isEmpty() && leastRecentlyUsed.first() == spanToRemove) {
+                        return;
+                    }
+                }
+            }
+        }
+
+        private static int compareSpans(CacheSpan lhs, CacheSpan rhs) {
+            if (lhs.lastTouchTimestamp == rhs.lastTouchTimestamp) {
+                return lhs.compareTo(rhs);
+            }
+            return lhs.lastTouchTimestamp < rhs.lastTouchTimestamp ? -1 : 1;
+        }
     }
 
     public String getDebugStatus() {
