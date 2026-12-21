@@ -201,7 +201,7 @@ export default function Settings({
   };
 
   return (
-    <div className="sonicview-screen-container" style={{ paddingBottom: '120px' }}>
+    <div className="sonicview-screen-container" style={{ paddingTop: '0.55rem', paddingBottom: '120px' }}>
       {/* Toast Alert */}
       {toastMessage && (
         <div style={{
@@ -235,15 +235,6 @@ export default function Settings({
         style={{ display: 'none' }} 
         onChange={handleFileImport} 
       />
-
-      {/* Header */}
-      <div className="sonicview-header">
-        <div>
-          <span className="sonicview-shelf-eyebrow">PREFERENCES & ENGINE</span>
-          <h1 className="sonicview-greeting-title">Settings</h1>
-          <p className="sonicview-greeting-sub">Customize audio DSP, regional content, and library</p>
-        </div>
-      </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', maxWidth: '720px' }}>
 

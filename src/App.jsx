@@ -3595,6 +3595,13 @@ function App({ onCloseWeb } = {}) {
           >
             Your Library
           </h1>
+        ) : activeTab === 'settings' && !selectedTrack ? (
+          <h1
+            className="sonicview-greeting-title"
+            style={{ margin: 0, paddingLeft: '0.35rem', flexShrink: 0, whiteSpace: 'nowrap', fontSize: 'clamp(1.6rem, 6vw, 2rem)' }}
+          >
+            Settings
+          </h1>
         ) : (
           <div aria-hidden="true" />
         )}
@@ -3660,7 +3667,7 @@ function App({ onCloseWeb } = {}) {
                     padding: '6px 10px',
                     fontSize: '0.74rem',
                     fontWeight: 700,
-                    maxWidth: (activeTab === 'search' || (activeTab === 'library' && !isLibraryPlaylistOpen)) ? '104px' : '152px',
+                    maxWidth: (activeTab === 'search' || activeTab === 'settings' || (activeTab === 'library' && !isLibraryPlaylistOpen)) ? '104px' : '152px',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -3673,7 +3680,7 @@ function App({ onCloseWeb } = {}) {
                     ? `${inAppUpdateState.progress || 0}%`
                     : inAppUpdateState?.state === 'verifying'
                       ? 'Verifying...'
-                      : (activeTab === 'search' || (activeTab === 'library' && !isLibraryPlaylistOpen))
+                      : (activeTab === 'search' || activeTab === 'settings' || (activeTab === 'library' && !isLibraryPlaylistOpen))
                         ? 'Update'
                         : `Update v${availableUpdate.latestVersion}`}
                 </button>
