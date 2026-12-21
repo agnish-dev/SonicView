@@ -105,7 +105,9 @@ export default function Library({
   onTasteUpdated,
   onPlaylistOpenChange
 }) {
-  const [activeFilter, setActiveFilter] = useState('downloaded'); // 'downloaded' | 'favorites' | 'playlists' | 'local' | 'recent'
+  const [activeFilter, setActiveFilter] = useState(() => (
+    typeof navigator !== 'undefined' && navigator.onLine === false ? 'downloaded' : 'playlists'
+  )); // 'playlists' | 'downloaded' | 'favorites' | 'local' | 'recent' | 'stats'
   const [savedTracks, setSavedTracks] = useState([]);
   const [favorites, setFavorites] = useState([]);
   const [recentTracks, setRecentTracks] = useState([]);
@@ -672,6 +674,12 @@ export default function Library({
       {!selectedPlaylist && (
         <div className="sonicview-chips-row">
           <button 
+            className={`sonicview-chip ${activeFilter === 'playlists' ? 'active' : ''}`}
+            onClick={() => setActiveFilter('playlists')}
+          >
+            <ListMusic size={14} /> Playlists ({userPlaylists.length})
+          </button>
+          <button 
             className={`sonicview-chip ${activeFilter === 'downloaded' ? 'active' : ''}`}
             onClick={() => setActiveFilter('downloaded')}
           >
@@ -682,12 +690,6 @@ export default function Library({
             onClick={() => setActiveFilter('favorites')}
           >
             <Heart size={14} fill={activeFilter === 'favorites' ? 'currentColor' : 'none'} /> Favorites ({favorites.length})
-          </button>
-          <button 
-            className={`sonicview-chip ${activeFilter === 'playlists' ? 'active' : ''}`}
-            onClick={() => setActiveFilter('playlists')}
-          >
-            <ListMusic size={14} /> Playlists ({userPlaylists.length})
           </button>
           <button 
             className={`sonicview-chip ${activeFilter === 'local' ? 'active' : ''}`}
