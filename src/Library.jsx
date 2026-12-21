@@ -102,7 +102,8 @@ export default function Library({
   onGoHome, 
   onPlayAll, 
   apiBase = '', 
-  onTasteUpdated 
+  onTasteUpdated,
+  onPlaylistOpenChange
 }) {
   const [activeFilter, setActiveFilter] = useState('downloaded'); // 'downloaded' | 'favorites' | 'playlists' | 'local' | 'recent'
   const [savedTracks, setSavedTracks] = useState([]);
@@ -160,6 +161,14 @@ export default function Library({
       }
     };
   }, [showImportModal, selectedPlaylist]);
+
+  useEffect(() => {
+    if (typeof onPlaylistOpenChange !== 'function') return;
+    onPlaylistOpenChange(Boolean(selectedPlaylist));
+    return () => {
+      onPlaylistOpenChange(false);
+    };
+  }, [selectedPlaylist, onPlaylistOpenChange]);
 
   const loadGooglePlaylists = async (token = null) => {
     const t = token || getStoredAccessToken();
@@ -548,7 +557,7 @@ export default function Library({
   };
 
   return (
-    <div className="sonicview-screen-container">
+    <div className="sonicview-screen-container" style={!selectedPlaylist ? { paddingTop: '0.35rem' } : undefined}>
       {/* Toast Notification */}
       {toastMessage && (
         <div style={{
@@ -660,15 +669,14 @@ export default function Library({
           </div>
         </div>
       ) : (
-        /* Standard SonicView Library Header */
-        <div className="sonicview-header">
-          <div>
-            <span className="sonicview-shelf-eyebrow">YOUR COLLECTION</span>
-            <h1 className="sonicview-greeting-title">Your Library</h1>
-            <p className="sonicview-greeting-sub">{getSubTitle()}</p>
-          </div>
+        /* Standard SonicView Library Header (title lives in top bar) */
+        <div
+          className="sonicview-header"
+          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '10px', margin: '0 0 0.75rem' }}
+        >
+          <p className="sonicview-greeting-sub" style={{ margin: 0 }}>{getSubTitle()}</p>
 
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
             <button 
               className="sonicview-shelf-action-btn"
               onClick={() => setShowImportModal(true)}
@@ -684,15 +692,6 @@ export default function Library({
                 style={{ background: 'var(--accent-color)', color: '#fff', border: 'none' }}
               >
                 <Plus size={14} /> Import Music
-              </button>
-            )}
-
-            {filteredList.length > 0 && (
-              <button 
-                className="sonicview-shelf-action-btn"
-                onClick={handlePlayCurrentAll}
-              >
-                <Play size={12} fill="currentColor" /> Play all
               </button>
             )}
           </div>
@@ -762,6 +761,19 @@ export default function Library({
               <X size={15} />
             </button>
           )}
+        </div>
+      )}
+
+      {/* In-Section Play All Row (Downloaded & Favorites) */}
+      {!selectedPlaylist && (activeFilter === 'downloaded' || activeFilter === 'favorites') && filteredList.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', marginBottom: '0.85rem' }}>
+          <button 
+            className="sonicview-primary-btn"
+            onClick={handlePlayCurrentAll}
+            style={{ padding: '8px 18px', fontSize: '0.88rem' }}
+          >
+            <Play size={15} fill="currentColor" /> Play All
+          </button>
         </div>
       )}
 

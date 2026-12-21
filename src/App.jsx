@@ -865,6 +865,7 @@ function App({ onCloseWeb } = {}) {
 
   // SonicView Navigation: 'home' | 'search' | 'library' | 'settings'
   const [activeTab, setActiveTab] = useState(() => (checkDeviceOnline() ? 'home' : 'library'));
+  const [isLibraryPlaylistOpen, setIsLibraryPlaylistOpen] = useState(false);
   const [backExitToast, setBackExitToast] = useState(false);
   const tabHistoryRef = useRef(checkDeviceOnline() ? ['home'] : ['library']);
   const lastBackPressAtRef = useRef(0);
@@ -3587,6 +3588,18 @@ function App({ onCloseWeb } = {}) {
           <h1 className="sonicview-greeting-title" style={{ margin: 0, paddingLeft: '0.35rem', flexShrink: 0, whiteSpace: 'nowrap' }}>
             Search
           </h1>
+        ) : activeTab === 'library' && !selectedTrack && !isLibraryPlaylistOpen ? (
+          <div style={{ paddingLeft: '0.35rem', flexShrink: 0, minWidth: 0 }}>
+            <span className="sonicview-shelf-eyebrow" style={{ display: 'block', lineHeight: 1.1, marginBottom: '2px' }}>
+              YOUR COLLECTION
+            </span>
+            <h1
+              className="sonicview-greeting-title"
+              style={{ margin: 0, whiteSpace: 'nowrap', lineHeight: 1.05, fontSize: 'clamp(1.6rem, 6vw, 2rem)' }}
+            >
+              Your Library
+            </h1>
+          </div>
         ) : (
           <div aria-hidden="true" />
         )}
@@ -3652,7 +3665,7 @@ function App({ onCloseWeb } = {}) {
                     padding: '6px 10px',
                     fontSize: '0.74rem',
                     fontWeight: 700,
-                    maxWidth: activeTab === 'search' ? '104px' : '152px',
+                    maxWidth: (activeTab === 'search' || (activeTab === 'library' && !isLibraryPlaylistOpen)) ? '104px' : '152px',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -3665,7 +3678,7 @@ function App({ onCloseWeb } = {}) {
                     ? `${inAppUpdateState.progress || 0}%`
                     : inAppUpdateState?.state === 'verifying'
                       ? 'Verifying...'
-                      : activeTab === 'search'
+                      : (activeTab === 'search' || (activeTab === 'library' && !isLibraryPlaylistOpen))
                         ? 'Update'
                         : `Update v${availableUpdate.latestVersion}`}
                 </button>
@@ -4823,6 +4836,7 @@ function App({ onCloseWeb } = {}) {
             onPlayAll={handlePlayAll}
             apiBase={API_BASE}
             onTasteUpdated={() => loadPersonalizedFeed()}
+            onPlaylistOpenChange={setIsLibraryPlaylistOpen}
           />
         )}
 
