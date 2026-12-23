@@ -636,8 +636,13 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll =
   const prevTimedLinesRef = useRef(timedLines);
 
   const [displayMs, setDisplayMs] = useState(initialMs);
-  const [activeIndex, setActiveIndex] = useState(() => findActiveLyricIndex(timedLines, initialMs));
   const syncAnchorRef = useRef({ baseMs: initialMs, ts: performance.now() });
+
+  // Compute active lyric index synchronously so Frame 1 on open is already at the matched line
+  const activeIndex = useMemo(
+    () => findActiveLyricIndex(timedLines, displayMs),
+    [timedLines, displayMs]
+  );
 
   // Anchor to authoritative player time updates
   useEffect(() => {
@@ -667,13 +672,6 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll =
     };
   }, [isPlaying, timedLines]);
 
-  useEffect(() => {
-    const newIndex = findActiveLyricIndex(timedLines, displayMs);
-    if (newIndex !== activeIndex) {
-      setActiveIndex(newIndex);
-    }
-  }, [displayMs, timedLines, activeIndex]);
-
   useLayoutEffect(() => {
     if (prevTimedLinesRef.current !== timedLines) {
       prevTimedLinesRef.current = timedLines;
@@ -681,24 +679,41 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll =
     }
     if (!autoScroll || activeIndex === -1 || !containerRef.current) return;
     const container = containerRef.current;
-    if (container.clientHeight <= 0) return;
-    const activeEl = container.querySelector('.lyric-line.active');
-    if (!activeEl) return;
 
-    const targetTop = Math.max(
-      0,
-      activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2
-    );
+    const positionToActive = (forceInstant) => {
+      if (!container || container.clientHeight <= 0) return false;
+      const activeEl = container.querySelector('.lyric-line.active');
+      if (!activeEl) return false;
+      const targetTop = Math.max(
+        0,
+        activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2
+      );
+      const distance = Math.abs(container.scrollTop - targetTop);
+      if (forceInstant || distance > container.clientHeight * 0.65) {
+        // Snap instantly on open, track switch, seek, or large jump so lyrics never sweep down
+        container.scrollTop = targetTop;
+      } else if (distance > 4) {
+        container.scrollTo({
+          top: targetTop,
+          behavior: 'smooth'
+        });
+      }
+      return true;
+    };
 
     if (!hasInitialScrollRef.current) {
-      // Snap directly to the active synced line on open/load so lyrics never sweep from top to bottom
-      container.scrollTop = targetTop;
-      hasInitialScrollRef.current = true;
-    } else if (Math.abs(container.scrollTop - targetTop) > 4) {
-      container.scrollTo({
-        top: targetTop,
-        behavior: 'smooth'
-      });
+      if (positionToActive(true)) {
+        hasInitialScrollRef.current = true;
+      } else {
+        const raf = requestAnimationFrame(() => {
+          if (positionToActive(true)) {
+            hasInitialScrollRef.current = true;
+          }
+        });
+        return () => cancelAnimationFrame(raf);
+      }
+    } else {
+      positionToActive(false);
     }
   }, [activeIndex, autoScroll, timedLines]);
 
@@ -1643,6 +1658,7 @@ function App({ onCloseWeb } = {}) {
   const [showFullPlayer, setShowFullPlayer] = useState(false);
   const [ambientBlob, setAmbientBlob] = useState({ url: '', preblurred: false });
   const ambientBlobCacheRef = useRef(new Map());
+  const preloadedArtMapRef = useRef(new Map());
   const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'queue'
   const [currentLyrics, setCurrentLyrics] = useState(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
@@ -1653,9 +1669,35 @@ function App({ onCloseWeb } = {}) {
     [fluidBlobUrl]
   );
 
+  // Preload high-res cover art for active + next 2 upcoming tracks so opening playback page is instant
+  useEffect(() => {
+    if (!currentPlayingTrack?.id && !currentPlayingTrack?.art) return;
+    const toWarm = [currentPlayingTrack];
+    const q = activeQueue && activeQueue.length > 0 ? activeQueue : [];
+    const curIdx = currentPlayingTrack?.id ? q.findIndex(t => t && t.id === currentPlayingTrack.id) : -1;
+    if (curIdx >= 0) {
+      if (q[curIdx + 1]) toWarm.push(q[curIdx + 1]);
+      if (q[curIdx + 2]) toWarm.push(q[curIdx + 2]);
+    }
+    const cache = preloadedArtMapRef.current;
+    for (const item of toWarm) {
+      const url = getHighResArt(item?.art);
+      if (!url || cache.has(url) || url.startsWith('/')) continue;
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.decoding = 'async';
+      img.src = url;
+      if (cache.size >= 24) {
+        const oldest = cache.keys().next().value;
+        if (oldest) cache.delete(oldest);
+      }
+      cache.set(url, img);
+    }
+  }, [currentPlayingTrack?.id, currentPlayingTrack?.art, activeQueue]);
+
   useEffect(() => {
     const rawArt = currentPlayingTrack?.art;
-    if (!showFullPlayer || !rawArt) return;
+    if (!rawArt) return;
 
     const thumbUrl = (rawArt.includes('googleusercontent.com') && rawArt.includes('='))
       ? rawArt.split('=')[0] + '=w180-h180-l80-rj'
@@ -1722,7 +1764,7 @@ function App({ onCloseWeb } = {}) {
     return () => {
       cancelled = true;
     };
-  }, [showFullPlayer, currentPlayingTrack?.art]);
+  }, [currentPlayingTrack?.art]);
 
   pullGuardStateRef.current = {
     activeTab,
@@ -5100,6 +5142,17 @@ function App({ onCloseWeb } = {}) {
               playerSwipeRef.current.suppressClick = false;
               return;
             }
+            // Pull exact native position synchronously before mounting Full Player so lyrics open matched immediately
+            try {
+              if (window.AndroidAudio && typeof window.AndroidAudio.getCurrentPosition === 'function') {
+                const posMs = window.AndroidAudio.getCurrentPosition();
+                if (typeof posMs === 'number' && posMs >= 0) {
+                  const sec = posMs / 1000;
+                  lastReportedTimeRef.current = sec;
+                  setCurrentTime(sec);
+                }
+              }
+            } catch {}
             setShowFullPlayer(true);
           }}
         >
@@ -5439,6 +5492,8 @@ function App({ onCloseWeb } = {}) {
                     src={getHighResArt(currentPlayingTrack.art)}
                     alt={currentPlayingTrack.title}
                     draggable={false}
+                    loading="eager"
+                    decoding="sync"
                     referrerPolicy="no-referrer"
                     onLoad={handleArtworkLoad}
                     onError={(e) => handleArtworkError(e, currentPlayingTrack.id)}
