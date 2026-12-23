@@ -1871,5 +1871,117 @@ export async function fetchPlaylistClient(playlistIdOrUrl, apiBase = '') {
   throw new Error('Could not load playlist. Make sure the playlist is Public or Unlisted.');
 }
 
+const _musicVideosCache = new Map();
+const MUSIC_VIDEOS_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function parseDurationSeconds(durText) {
+  if (!durText || typeof durText !== 'string') return 0;
+  const parts = durText.trim().split(':').map((p) => parseInt(p, 10));
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+/**
+ * Fetch REAL 16:9 trending official music videos from YouTube Music (Videos tab filter)
+ * Excludes static album Art Tracks, long jukeboxes, mashups, and audio-only uploads.
+ */
+export async function fetchTrendingMusicVideosClient(language = 'Hindi') {
+  const langKey = (language || 'Hindi').trim().toLowerCase();
+  const cached = _musicVideosCache.get(langKey);
+  if (cached && (Date.now() - cached.ts) < MUSIC_VIDEOS_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  const queries = [
+    `${language} new official music video`,
+    `trending ${language} music video song`
+  ];
+  const badTitleRe = /\b(jukebox|non[\s-]?stop|mashup|full album|compilation|audio only|lyrical video|lyrics video|playlist|back to back|hour|mins|minutes|1 hour|2 hour)\b/i;
+  const seen = new Set();
+  const videos = [];
+
+  for (const query of queries) {
+    if (videos.length >= 14) break;
+    try {
+      const payload = {
+        context: BROWSER_CONTEXT,
+        query,
+        // YouTube Music "Videos" search filter
+        params: 'EgWKAQIQAWoKEAkQBRAKEAMQBA%3D%3D'
+      };
+      const res = await nativeHttpFetch(`${INNERTUBE_API_BASE}/search?prettyPrint=false`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Origin': 'https://music.youtube.com',
+          'Referer': 'https://music.youtube.com/'
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(9000)
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const sections =
+        data?.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
+
+      for (const sec of sections) {
+        const contents = sec?.musicShelfRenderer?.contents || [];
+        for (const item of contents) {
+          if (videos.length >= 14) break;
+          const mr = item?.musicResponsiveListItemRenderer;
+          if (!mr) continue;
+          const vid =
+            mr?.playlistItemData?.videoId ||
+            mr?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
+          if (!vid || seen.has(vid)) continue;
+
+          const flex = mr?.flexColumns || [];
+          const titleRuns = flex[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+          const title = titleRuns.map((r) => r?.text || '').join('').trim();
+          if (!title || badTitleRe.test(title)) continue;
+
+          const metaRuns = flex[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+          const durRun = [...metaRuns].reverse().find((r) => /^\d{1,2}:\d{2}(:\d{2})?$/.test((r?.text || '').trim()));
+          const duration = durRun ? durRun.text.trim() : '';
+          const secs = parseDurationSeconds(duration);
+          // Require individual music video length (45s to 10m)
+          if (secs > 0 && (secs < 45 || secs > 600)) continue;
+
+          const thumbs = mr?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+          const bestThumb = thumbs[thumbs.length - 1];
+          // Ensure landscape 16:9 video thumbnail (skip square audio art tracks)
+          if (bestThumb?.width && bestThumb?.height && bestThumb.width <= bestThumb.height * 1.15) {
+            continue;
+          }
+
+          const { artist } = extractBylineArtistAndMeta(metaRuns);
+          const cleanThumb = `https://i.ytimg.com/vi/${vid}/mqdefault.jpg`;
+          seen.add(vid);
+          videos.push({
+            id: vid,
+            title,
+            artist: artist || language,
+            duration,
+            art: bestThumb?.url || cleanThumb,
+            thumb: cleanThumb,
+            genre: language,
+            isMusicVideo: true
+          });
+        }
+      }
+    } catch {
+      // Try next query
+    }
+  }
+
+  if (videos.length > 0) {
+    _musicVideosCache.set(langKey, { ts: Date.now(), data: videos });
+  }
+  return videos;
+}
+
+
 
 

@@ -4145,6 +4145,166 @@ body {
   border: 0;
 }
 
+.sonicview-video-inline-player {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.28s ease;
+  background: #000000;
+  pointer-events: none;
+}
+
+.sonicview-video-inline-player.is-ready {
+  opacity: 1;
+}
+
+.sonicview-video-badge.is-live {
+  background: rgba(12, 12, 18, 0.78);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.sonicview-video-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.9);
+  display: inline-block;
+  animation: svLivePulse 1.4s ease-in-out infinite;
+}
+
+@keyframes svLivePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.sonicview-video-mute-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 3;
+  padding: 0;
+}
+
+.sonicview-video-mute-btn:active {
+  transform: scale(0.92);
+}
+
+.sonicview-video-expand-hint {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.sonicview-video-card.is-playing .sonicview-video-thumb-box {
+  border-color: var(--accent-color, #a855f7);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52), 0 0 0 1px var(--accent-glow, rgba(168, 85, 247, 0.35));
+}
+
+.sonicview-video-native-player {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000000;
+  cursor: pointer;
+}
+
+.sonicview-video-loader,
+.sonicview-video-buffer-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 0.82rem;
+  background: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.sonicview-spin {
+  animation: svSpin 0.85s linear infinite;
+}
+
+@keyframes svSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.sonicview-video-controls-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.88), rgba(0, 0, 0, 0));
+  z-index: 4;
+}
+
+.sonicview-video-ctrl-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.sonicview-video-ctrl-btn:active {
+  transform: scale(0.92);
+}
+
+.sonicview-video-time {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.sonicview-video-seek {
+  flex: 1;
+  height: 4px;
+  accent-color: var(--accent-color, #a855f7);
+  cursor: pointer;
+  min-width: 0;
+}
+
 .sonicview-video-modal-actions {
   display: flex;
   align-items: center;

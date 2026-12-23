@@ -837,6 +837,35 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void resolveVideoStreamAsync(String requestId, String videoId) {
+            submitAsyncBridgeTask(requestId, () -> {
+                JSONObject result = new JSONObject();
+                try {
+                    SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
+                    if (service == null) {
+                        runOnUiThread(MainActivity.this::startPlaybackService);
+                        for (int i = 0; i < 10 && service == null; i++) {
+                            Thread.sleep(100);
+                            service = SonicViewPlaybackService.getInstance();
+                        }
+                    }
+                    if (service == null) {
+                        result.put("ok", false);
+                        result.put("error", "Playback service unavailable");
+                    } else {
+                        result = service.resolveVideoStreamsNative(videoId);
+                    }
+                } catch (Throwable t) {
+                    try {
+                        result.put("ok", false);
+                        result.put("error", t.getMessage() != null ? t.getMessage() : "Video resolution failed");
+                    } catch (Exception ignored) {}
+                }
+                sendAsyncBridgeResult(requestId, result.toString());
+            });
+        }
+
+        @JavascriptInterface
         public int getOfflineDownloadProgress(String videoId) {
             try {
                 SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();

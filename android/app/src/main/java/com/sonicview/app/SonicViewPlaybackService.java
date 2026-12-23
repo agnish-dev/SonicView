@@ -4046,4 +4046,272 @@ public class SonicViewPlaybackService extends Service {
         }
         super.onDestroy();
     }
+
+    private static final long VIDEO_STREAM_CACHE_TTL_MS = 45L * 60L * 1000L;
+    private static final int VIDEO_STREAM_CACHE_MAX = 40;
+    private static final class CachedVideoStreams {
+        final JSONObject payload;
+        final long cachedAtMs;
+        CachedVideoStreams(JSONObject payload, long cachedAtMs) {
+            this.payload = payload;
+            this.cachedAtMs = cachedAtMs;
+        }
+    }
+    private final ConcurrentHashMap<String, CachedVideoStreams> videoStreamCache = new ConcurrentHashMap<>();
+
+    private JSONObject extractVideoStreamsFromStreamingData(JSONObject streamingData, String source) {
+        if (streamingData == null) return null;
+        try {
+            String muxedUrl = "";
+            int muxedWidth = 0;
+            int muxedHeight = 0;
+
+            // 1. Prefer direct muxed MP4 if available
+            JSONArray formats = streamingData.optJSONArray("formats");
+            if (formats != null) {
+                for (int i = 0; i < formats.length(); i++) {
+                    JSONObject f = formats.optJSONObject(i);
+                    if (f == null) continue;
+                    String mime = f.optString("mimeType", "").toLowerCase(Locale.ROOT);
+                    String url = f.optString("url", "");
+                    if (url.isEmpty() || !mime.startsWith("video/mp4")) continue;
+                    int h = f.optInt("height", 0);
+                    if (h > muxedHeight && h <= 720) {
+                        if (probeStreamPlayable(url, CHROME_MOBILE_UA, true)) {
+                            muxedUrl = url;
+                            muxedWidth = f.optInt("width", 0);
+                            muxedHeight = h;
+                        }
+                    }
+                }
+            }
+
+            // 2. Adaptive H.264 MP4 video (plays directly in Android WebView <video>)
+            JSONArray adaptive = streamingData.optJSONArray("adaptiveFormats");
+            List<JSONObject> h264Videos = new ArrayList<>();
+            List<JSONObject> audioCandidates = new ArrayList<>();
+
+            if (adaptive != null) {
+                for (int i = 0; i < adaptive.length(); i++) {
+                    JSONObject f = adaptive.optJSONObject(i);
+                    if (f == null) continue;
+                    String url = f.optString("url", "");
+                    if (url.isEmpty()) continue;
+                    String mime = f.optString("mimeType", "").toLowerCase(Locale.ROOT);
+                    if (mime.startsWith("video/mp4") && mime.contains("avc1")) {
+                        h264Videos.add(f);
+                    } else if (mime.startsWith("audio/mp4") || mime.startsWith("audio/webm")) {
+                        audioCandidates.add(f);
+                    }
+                }
+            }
+
+            // Sort video candidates: preview prefers 360p -> 240p -> 480p -> 720p; full prefers 720p -> 480p -> 360p -> 240p
+            String previewUrl = "";
+            String videoUrl = "";
+            int bestWidth = muxedWidth;
+            int bestHeight = muxedHeight;
+
+            if (!h264Videos.isEmpty()) {
+                int[] previewPref = {360, 240, 480, 144, 720};
+                for (int targetH : previewPref) {
+                    if (!previewUrl.isEmpty()) break;
+                    for (JSONObject f : h264Videos) {
+                        if (f.optInt("height", 0) == targetH) {
+                            String u = f.optString("url", "");
+                            if (!u.isEmpty() && probeStreamPlayable(u, CHROME_MOBILE_UA, true)) {
+                                previewUrl = u;
+                                if (videoUrl.isEmpty()) {
+                                    videoUrl = u;
+                                    bestWidth = f.optInt("width", 0);
+                                    bestHeight = targetH;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                int[] fullPref = {720, 480, 360, 240};
+                for (int targetH : fullPref) {
+                    if (targetH <= bestHeight && !videoUrl.isEmpty()) break;
+                    for (JSONObject f : h264Videos) {
+                        if (f.optInt("height", 0) == targetH) {
+                            String u = f.optString("url", "");
+                            if (!u.isEmpty() && (u.equals(previewUrl) || probeStreamPlayable(u, CHROME_MOBILE_UA, true))) {
+                                videoUrl = u;
+                                bestWidth = f.optInt("width", 0);
+                                bestHeight = targetH;
+                                if (previewUrl.isEmpty()) previewUrl = u;
+                                break;
+                            }
+                        }
+                    }
+                    if (!videoUrl.isEmpty() && bestHeight >= targetH) break;
+                }
+            }
+
+            if (muxedUrl.isEmpty() && previewUrl.isEmpty() && videoUrl.isEmpty()) {
+                return null;
+            }
+
+            // 3. Pick verified audio stream to pair with adaptive video
+            String audioUrl = "";
+            if (muxedUrl.isEmpty() && !audioCandidates.isEmpty()) {
+                Collections.sort(audioCandidates, (a, b) -> {
+                    String ma = a.optString("mimeType", "");
+                    String mb = b.optString("mimeType", "");
+                    boolean aMp4 = ma.contains("audio/mp4");
+                    boolean bMp4 = mb.contains("audio/mp4");
+                    int aBr = a.optInt("bitrate", 0);
+                    int bBr = b.optInt("bitrate", 0);
+                    // Prefer ~128kbps AAC (itag 140), then Opus 251, then lower AAC
+                    int aScore = (aMp4 && aBr >= 96000 && aBr <= 170000 ? 300000 : (aBr >= 96000 ? 200000 : 100000)) + (aMp4 ? 10000 : 0) + Math.min(aBr, 160000) / 100;
+                    int bScore = (bMp4 && bBr >= 96000 && bBr <= 170000 ? 300000 : (bBr >= 96000 ? 200000 : 100000)) + (bMp4 ? 10000 : 0) + Math.min(bBr, 160000) / 100;
+                    return Integer.compare(bScore, aScore);
+                });
+                int tries = Math.min(4, audioCandidates.size());
+                for (int i = 0; i < tries; i++) {
+                    String u = audioCandidates.get(i).optString("url", "");
+                    if (!u.isEmpty() && probeStreamPlayable(u, CHROME_MOBILE_UA, true)) {
+                        audioUrl = u;
+                        break;
+                    }
+                }
+            }
+
+            JSONObject result = new JSONObject();
+            result.put("ok", true);
+            result.put("muxedUrl", muxedUrl);
+            result.put("previewUrl", !previewUrl.isEmpty() ? previewUrl : muxedUrl);
+            result.put("videoUrl", !videoUrl.isEmpty() ? videoUrl : muxedUrl);
+            result.put("audioUrl", audioUrl);
+            result.put("width", bestWidth);
+            result.put("height", bestHeight);
+            result.put("source", source);
+            return result;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public JSONObject resolveVideoStreamsNative(String videoId) {
+        JSONObject fail = new JSONObject();
+        if (videoId == null || videoId.trim().isEmpty()) {
+            try { fail.put("ok", false); fail.put("error", "Missing videoId"); } catch (Exception ignored) {}
+            return fail;
+        }
+        String cleanId = videoId.trim();
+        long now = System.currentTimeMillis();
+        CachedVideoStreams cached = videoStreamCache.get(cleanId);
+        if (cached != null && (now - cached.cachedAtMs) < VIDEO_STREAM_CACHE_TTL_MS) {
+            return cached.payload;
+        }
+
+        String vd = getVisitorDataNative();
+        OkHttpClient client = apiHttpClient != null ? apiHttpClient : NewPipeDownloaderImpl.getInstance().getHttpClient();
+
+        // 1. VISIONOS direct H.264 + AAC (zero cipher, fast, HTTP 206 with Chrome WebView UA)
+        try {
+            String visUa = visionOsClientUa;
+            JSONObject visClient = new JSONObject()
+                .put("clientName", "VISIONOS")
+                .put("clientVersion", visionOsClientVersion)
+                .put("deviceMake", "Apple")
+                .put("deviceModel", visionOsClientModel)
+                .put("osName", "visionOS")
+                .put("osVersion", visionOsOsVersion)
+                .put("platform", "MOBILE")
+                .put("hl", "en")
+                .put("gl", "IN");
+            if (vd != null && !vd.isEmpty()) visClient.put("visitorData", vd);
+
+            JSONObject body = new JSONObject()
+                .put("context", new JSONObject().put("client", visClient))
+                .put("videoId", cleanId)
+                .put("contentCheckOk", true)
+                .put("racyCheckOk", true);
+
+            okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false&id=" + URLEncoder.encode(cleanId, "UTF-8"))
+                .post(RequestBody.create(body.toString(), JSON_MEDIA_TYPE))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", visUa)
+                .header("X-Goog-Api-Format-Version", "2");
+            if (vd != null && !vd.isEmpty()) rb.header("X-Goog-Visitor-Id", vd);
+
+            try (Response resp = client.newCall(rb.build()).execute()) {
+                if (resp.isSuccessful() && resp.body() != null) {
+                    JSONObject json = new JSONObject(resp.body().string());
+                    JSONObject ps = json.optJSONObject("playabilityStatus");
+                    if (ps != null && "OK".equals(ps.optString("status"))) {
+                        JSONObject extracted = extractVideoStreamsFromStreamingData(json.optJSONObject("streamingData"), "VISIONOS");
+                        if (extracted != null) {
+                            extracted.put("videoId", cleanId);
+                            cacheVideoStreams(cleanId, extracted, now);
+                            return extracted;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. ANDROID InnerTube fallback
+        try {
+            JSONObject andClient = new JSONObject()
+                .put("clientName", "ANDROID")
+                .put("clientVersion", androidClientVersion)
+                .put("androidSdkVersion", androidClientSdkVersion)
+                .put("hl", "en")
+                .put("gl", "IN");
+            if (vd != null && !vd.isEmpty()) andClient.put("visitorData", vd);
+
+            JSONObject andBody = new JSONObject()
+                .put("context", new JSONObject().put("client", andClient))
+                .put("videoId", cleanId)
+                .put("contentCheckOk", true)
+                .put("racyCheckOk", true);
+
+            String respText = httpPostJson(
+                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+                andBody.toString(),
+                androidClientUa,
+                vd
+            );
+            if (respText != null) {
+                JSONObject json = new JSONObject(respText);
+                JSONObject ps = json.optJSONObject("playabilityStatus");
+                if (ps != null && "OK".equals(ps.optString("status"))) {
+                    JSONObject extracted = extractVideoStreamsFromStreamingData(json.optJSONObject("streamingData"), "ANDROID");
+                    if (extracted != null) {
+                        extracted.put("videoId", cleanId);
+                        cacheVideoStreams(cleanId, extracted, now);
+                        return extracted;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        try {
+            fail.put("ok", false);
+            fail.put("videoId", cleanId);
+            fail.put("error", "No direct playable video stream available");
+        } catch (Exception ignored) {}
+        return fail;
+    }
+
+    private void cacheVideoStreams(String videoId, JSONObject payload, long nowMs) {
+        if (videoStreamCache.size() >= VIDEO_STREAM_CACHE_MAX) {
+            String oldestKey = null;
+            long oldestTs = Long.MAX_VALUE;
+            for (Map.Entry<String, CachedVideoStreams> e : videoStreamCache.entrySet()) {
+                if (e.getValue().cachedAtMs < oldestTs) {
+                    oldestTs = e.getValue().cachedAtMs;
+                    oldestKey = e.getKey();
+                }
+            }
+            if (oldestKey != null) videoStreamCache.remove(oldestKey);
+        }
+        videoStreamCache.put(videoId, new CachedVideoStreams(payload, nowMs));
+    }
 }
