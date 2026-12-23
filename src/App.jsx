@@ -6,7 +6,7 @@ import {
   CheckCircle, Trash2, Home, Library as LibraryIcon, ChevronDown, Sparkles, 
   Flame, Moon, Headphones, Disc3, Radio, Compass, User, TrendingUp, BarChart2, History,
   Sliders, Settings as SettingsIcon, ShieldCheck, Lock, LogOut, CheckCircle2,
-  Infinity, Plus, ListPlus
+  Infinity, Plus, ListPlus, Video, ExternalLink
 } from 'lucide-react';
 import Library from './Library.jsx';
 import Settings from './Settings.jsx';
@@ -1662,6 +1662,7 @@ function App({ onCloseWeb } = {}) {
   const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'queue'
   const [currentLyrics, setCurrentLyrics] = useState(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+  const [activeMusicVideo, setActiveMusicVideo] = useState(null);
 
   const fluidBlobUrl = ambientBlob.url || getHighResArt(currentPlayingTrack?.art);
   const fluidBlobStyle = useMemo(
@@ -1971,7 +1972,8 @@ function App({ onCloseWeb } = {}) {
     showAuthModal,
     showSuggestions,
     playlistPickerTrack,
-    demoDownloadTrack
+    demoDownloadTrack,
+    activeMusicVideo
   };
 
   const isHandlingPopRef = useRef(false);
@@ -1995,6 +1997,7 @@ function App({ onCloseWeb } = {}) {
       const s = navStateRef.current;
 
       // 1. Close top-most modals / overlays first
+      if (s.activeMusicVideo) { setActiveMusicVideo(null); return true; }
       if (s.demoDownloadTrack) { setDemoDownloadTrack(null); return true; }
       if (s.playlistPickerTrack) { setPlaylistPickerTrack(null); return true; }
       if (s.showEQModal) { setShowEQModal(false); return true; }
@@ -2068,7 +2071,8 @@ function App({ onCloseWeb } = {}) {
       (showFullPlayer ? 1 : 0) +
       (selectedTrack ? 1 : 0) +
       (playlistPickerTrack ? 1 : 0) +
-      (demoDownloadTrack ? 1 : 0);
+      (demoDownloadTrack ? 1 : 0) +
+      (activeMusicVideo ? 1 : 0);
 
     if (
       typeof window !== 'undefined' &&
@@ -4037,6 +4041,92 @@ function App({ onCloseWeb } = {}) {
                 </div>
               ))}
             </div>
+
+            {/* ----------------------------------------------------
+                SHELF 2B: MUSIC WITH VIDEOS (TRENDING MUSIC VIDEOS)
+                ---------------------------------------------------- */}
+            {(() => {
+              const videoSrc = (regionalSongs && regionalSongs.length > 0)
+                ? regionalSongs
+                : (initialFeed?.timeOfDayPicks || []);
+              const seenVids = new Set();
+              const trendingVideos = videoSrc.filter((t) => {
+                if (!t?.id || typeof t.id !== 'string') return false;
+                if (t.id.startsWith('local_') || t.id.startsWith('jiosaavn:')) return false;
+                if (seenVids.has(t.id)) return false;
+                seenVids.add(t.id);
+                return true;
+              }).slice(0, 14);
+              if (trendingVideos.length === 0) return null;
+
+              const openVideo = (vidTrack) => {
+                // Pause background audio player so video & audio never overlap
+                try {
+                  if (window.AndroidAudio && typeof window.AndroidAudio.pause === 'function') {
+                    window.AndroidAudio.pause();
+                  }
+                } catch {}
+                try { if (audioRef.current) audioRef.current.pause(); } catch {}
+                try {
+                  if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
+                    ytPlayerRef.current.pauseVideo();
+                  }
+                } catch {}
+                setIsPlaying(false);
+                setActiveMusicVideo(vidTrack);
+              };
+
+              return (
+                <>
+                  <div className="sonicview-shelf-header">
+                    <div className="sonicview-shelf-title-wrap">
+                      <span className="sonicview-shelf-eyebrow">TRENDING NOW</span>
+                      <h2 className="sonicview-shelf-title">
+                        <Video size={19} color="var(--accent-color)" /> Music with videos
+                      </h2>
+                    </div>
+                  </div>
+
+                  <div className="sonicview-carousel sonicview-video-carousel">
+                    {trendingVideos.map((vid) => (
+                      <div
+                        key={`music-video-${vid.id}`}
+                        className="sonicview-video-card"
+                        onClick={() => openVideo(vid)}
+                      >
+                        <div className="sonicview-video-thumb-box">
+                          <img
+                            src={`https://i.ytimg.com/vi/${vid.id}/hqdefault.jpg`}
+                            alt={vid.title}
+                            loading="lazy"
+                            className="sonicview-video-thumb"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              if (vid.art && e.currentTarget.src !== vid.art) {
+                                e.currentTarget.src = vid.art;
+                              } else {
+                                handleArtworkError(e, vid.id);
+                              }
+                            }}
+                          />
+                          <div className="sonicview-video-badge">
+                            <Video size={11} /> VIDEO
+                          </div>
+                          {vid.duration && (
+                            <span className="sonicview-video-duration">{vid.duration}</span>
+                          )}
+                          <div className="sonicview-video-play-center">
+                            <Play size={20} fill="currentColor" style={{ marginLeft: '2px' }} />
+                          </div>
+                        </div>
+                        <div className="sonicview-video-title">{vid.title}</div>
+                        <div className="sonicview-video-artist">{vid.artist}</div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
 
             {/* ----------------------------------------------------
                 DYNAMIC TIME-OF-DAY SHELF (MORNING / AFTERNOON / SUNSET / MIDNIGHT)
@@ -6233,6 +6323,71 @@ function App({ onCloseWeb } = {}) {
         >
           <CheckCircle2 size={15} color="#10b981" />
           {playlistToast}
+        </div>
+      )}
+
+      {/* In-App Trending Music Video Player Modal */}
+      {activeMusicVideo && (
+        <div
+          className="sonicview-video-modal-backdrop"
+          onClick={() => setActiveMusicVideo(null)}
+        >
+          <div
+            className="sonicview-video-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sonicview-video-modal-header">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="sonicview-video-modal-title">{activeMusicVideo.title}</div>
+                <div className="sonicview-video-modal-artist">{activeMusicVideo.artist}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveMusicVideo(null)}
+                className="sonicview-mini-icon-btn"
+                title="Close video"
+                style={{ width: '34px', height: '34px', borderRadius: '50%', background: 'rgba(255,255,255,0.08)', color: '#fff', flexShrink: 0 }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="sonicview-video-embed-wrap">
+              <iframe
+                key={activeMusicVideo.id}
+                src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(activeMusicVideo.id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1`}
+                title={activeMusicVideo.title}
+                className="sonicview-video-iframe"
+                allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                referrerPolicy="strict-origin-when-cross-origin"
+                allowFullScreen
+              />
+            </div>
+
+            <div className="sonicview-video-modal-actions">
+              <button
+                type="button"
+                className="sonicview-chip active"
+                onClick={() => {
+                  const chosen = activeMusicVideo;
+                  setActiveMusicVideo(null);
+                  handlePlayTrack(chosen);
+                }}
+                style={{ fontSize: '0.8rem', padding: '7px 14px' }}
+              >
+                <Headphones size={14} /> Play Audio Only
+              </button>
+              <a
+                href={`https://www.youtube.com/watch?v=${encodeURIComponent(activeMusicVideo.id)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="sonicview-chip"
+                style={{ fontSize: '0.8rem', padding: '7px 14px', textDecoration: 'none' }}
+              >
+                <ExternalLink size={14} /> Open on YouTube
+              </a>
+            </div>
+          </div>
         </div>
       )}
 
