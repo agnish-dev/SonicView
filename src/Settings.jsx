@@ -973,6 +973,19 @@ export default function Settings({
           </div>
         </div>
 
+        <div
+          style={{
+            textAlign: 'center',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+            letterSpacing: '0.04em',
+            color: 'rgba(255, 255, 255, 0.5)',
+            padding: '18px 0 8px'
+          }}
+        >
+          Developed by Agnish
+        </div>
+
       </div>
 
       {/* Google Authentication & Real Account Modal */}
