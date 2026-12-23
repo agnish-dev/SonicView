@@ -880,38 +880,7 @@ function App({ onCloseWeb } = {}) {
   const triggerHomePullRefreshRef = useRef(null);
   const pullGuardStateRef = useRef({});
 
-  const focusSearchInput = () => {
-    const applyFocus = () => {
-      const el = searchInputRef.current;
-      if (!el) return false;
-      try {
-        if (document.activeElement === el) {
-          el.blur();
-        }
-        el.focus({ preventScroll: false });
-        const len = el.value ? el.value.length : 0;
-        if (typeof el.setSelectionRange === 'function') {
-          el.setSelectionRange(len, len);
-        }
-      } catch {}
-      if (window.AndroidAudio && typeof window.AndroidAudio.showKeyboard === 'function') {
-        try { window.AndroidAudio.showKeyboard(); } catch {}
-      }
-      return true;
-    };
-
-    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
-    if (!applyFocus()) {
-      requestAnimationFrame(() => {
-        if (!applyFocus()) {
-          setTimeout(applyFocus, 60);
-        }
-      });
-    }
-  };
-
   const navigateTab = (nextTab) => {
-    const wasSameTab = activeTab === nextTab && !selectedTrack;
     setSelectedTrack(null);
     const prevTab = activeTab;
     if (nextTab === 'home') {
@@ -929,11 +898,7 @@ function App({ onCloseWeb } = {}) {
     }
     setActiveTab(nextTab);
     if (nextTab === 'search') {
-      if (wasSameTab) {
-        focusSearchInput();
-      } else {
-        setTimeout(focusSearchInput, 40);
-      }
+      try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
     }
   };
   const [homeMood, setHomeMood] = useState(null);
@@ -4566,7 +4531,6 @@ function App({ onCloseWeb } = {}) {
                   value={query}
                   onChange={handleInputChange}
                   className="sonicview-search-input"
-                  autoFocus
                 />
                 {isSearching && (
                   <div className="spinner" style={{ width: '15px', height: '15px', borderWidth: '2px', marginRight: '6px', flexShrink: 0 }} />
