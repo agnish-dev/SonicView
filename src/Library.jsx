@@ -118,6 +118,11 @@ export default function Library({
   const [searchQuery, setSearchQuery] = useState('');
   const [toastMessage, setToastMessage] = useState(null);
 
+  // Create Playlist Modal States
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [newPlaylistDesc, setNewPlaylistDesc] = useState('');
+
   // Import Playlist Modal States
   const [showImportModal, setShowImportModal] = useState(false);
   const [importTab, setImportTab] = useState('google'); // 'google' | 'link'
@@ -138,6 +143,10 @@ export default function Library({
   useEffect(() => {
     window.__sonicviewChildBack = window.__sonicviewChildBack || {};
     window.__sonicviewChildBack.libraryModal = () => {
+      if (showCreateModal) {
+        setShowCreateModal(false);
+        return true;
+      }
       if (showImportModal) {
         setShowImportModal(false);
         return true;
@@ -151,8 +160,8 @@ export default function Library({
       }
       return false;
     };
-    window.__sonicviewChildBack.hasLibraryOpen = () => Boolean(showImportModal || selectedPlaylist);
-    if (showImportModal || selectedPlaylist) {
+    window.__sonicviewChildBack.hasLibraryOpen = () => Boolean(showCreateModal || showImportModal || selectedPlaylist);
+    if (showCreateModal || showImportModal || selectedPlaylist) {
       window.dispatchEvent(new CustomEvent('sonicview_nav_state'));
     }
     return () => {
@@ -162,7 +171,7 @@ export default function Library({
         delete window.__sonicviewChildBack.hasLibraryOpen;
       }
     };
-  }, [showImportModal, selectedPlaylist]);
+  }, [showCreateModal, showImportModal, selectedPlaylist]);
 
   useEffect(() => {
     if (typeof onPlaylistOpenChange !== 'function') return;
@@ -457,6 +466,25 @@ export default function Library({
     setSelectedPlaylist(importedPl);
   };
 
+  const handleCreatePlaylist = (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    const title = newPlaylistName.trim();
+    if (!title) return;
+    const description = newPlaylistDesc.trim();
+    const updatedLists = saveUserPlaylist({
+      title,
+      description,
+      author: 'My Library',
+      tracks: []
+    });
+    setUserPlaylists(updatedLists);
+    setNewPlaylistName('');
+    setNewPlaylistDesc('');
+    setShowCreateModal(false);
+    setActiveFilter('playlists');
+    showToast(`Created playlist "${title}"!`);
+  };
+
   // Determine current active list
   const currentList = useMemo(() => {
     if (selectedPlaylist) return selectedPlaylist.tracks || [];
@@ -649,6 +677,20 @@ export default function Library({
           style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '10px', margin: '0 0 0.75rem' }}
         >
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            {activeFilter === 'playlists' && (
+              <button
+                className="sonicview-shelf-action-btn"
+                onClick={() => {
+                  setNewPlaylistName('');
+                  setNewPlaylistDesc('');
+                  setShowCreateModal(true);
+                }}
+                style={{ background: 'var(--accent-color)', borderColor: 'var(--accent-color)', color: '#ffffff' }}
+              >
+                <Plus size={14} /> Create Playlist
+              </button>
+            )}
+
             <button 
               className="sonicview-shelf-action-btn"
               onClick={() => setShowImportModal(true)}
@@ -776,12 +818,25 @@ export default function Library({
               <p style={{ color: 'rgba(255, 255, 255, 0.55)', fontSize: '0.95rem', maxWidth: '340px', margin: '0 auto 1.5rem' }}>
                 Import your YouTube Music Liked Songs, mixes, or public playlists to stream anytime and teach your SonicView algorithm!
               </p>
-              <button 
-                className="sonicview-primary-btn" 
-                onClick={() => setShowImportModal(true)}
-              >
-                <Plus size={18} /> Import YouTube Playlist
-              </button>
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                <button
+                  className="sonicview-primary-btn"
+                  onClick={() => {
+                    setNewPlaylistName('');
+                    setNewPlaylistDesc('');
+                    setShowCreateModal(true);
+                  }}
+                >
+                  <Plus size={18} /> Create Playlist
+                </button>
+                <button 
+                  className="sonicview-shelf-action-btn" 
+                  onClick={() => setShowImportModal(true)}
+                  style={{ background: 'rgba(255, 255, 255, 0.10)', borderColor: 'rgba(255, 255, 255, 0.65)', color: '#ffffff', padding: '10px 18px' }}
+                >
+                  <Plus size={16} /> Import YouTube Playlist
+                </button>
+              </div>
             </div>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '14px' }}>
@@ -1620,6 +1675,142 @@ export default function Library({
               <br />
               Connected Google accounts load your personal & private playlists automatically. Any public or unlisted YouTube Music playlist link can also be pasted directly.
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE PLAYLIST MODAL */}
+      {showCreateModal && (
+        <div
+          onClick={() => setShowCreateModal(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0, 0, 0, 0.72)',
+            backdropFilter: 'blur(10px)',
+            zIndex: 4000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '400px',
+              background: '#14141e',
+              border: '1px solid rgba(255, 255, 255, 0.12)',
+              borderRadius: '20px',
+              padding: '1.25rem',
+              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.7)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700, color: '#fff' }}>
+                  Create Playlist
+                </h2>
+                <p style={{ margin: '3px 0 0', fontSize: '0.78rem', color: 'rgba(255,255,255,0.55)' }}>
+                  Start a new custom playlist in your Library
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                style={{
+                  background: 'rgba(255,255,255,0.08)',
+                  border: 'none',
+                  color: '#fff',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '50%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer'
+                }}
+                title="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreatePlaylist} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: 'rgba(255,255,255,0.75)', marginBottom: '6px' }}>
+                  Playlist Name
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={80}
+                  placeholder="e.g. Late Night Drives"
+                  value={newPlaylistName}
+                  onChange={(e) => setNewPlaylistName(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '10px 12px',
+                    borderRadius: '12px',
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    background: 'rgba(255,255,255,0.06)',
+                    color: '#fff',
+                    fontSize: '0.9rem',
+                    outline: 'none'
+                  }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: 'rgba(255,255,255,0.75)', marginBottom: '6px' }}>
+                  Description (optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  placeholder="Add a short note..."
+                  value={newPlaylistDesc}
+                  onChange={(e) => setNewPlaylistDesc(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '10px 12px',
+                    borderRadius: '12px',
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    background: 'rgba(255,255,255,0.04)',
+                    color: '#fff',
+                    fontSize: '0.86rem',
+                    outline: 'none'
+                  }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="sonicview-chip"
+                  style={{ padding: '8px 14px', fontSize: '0.84rem' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!newPlaylistName.trim()}
+                  className="sonicview-primary-btn"
+                  style={{
+                    padding: '8px 16px',
+                    fontSize: '0.84rem',
+                    borderRadius: '999px',
+                    opacity: newPlaylistName.trim() ? 1 : 0.5
+                  }}
+                >
+                  <Plus size={15} /> Create
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
