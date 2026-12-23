@@ -685,6 +685,9 @@ public class SonicViewPlaybackService extends Service {
                 if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) {
                     if (!userPausedOrStopped) {
                         startStateSyncLoop();
+                        if (playbackState == Player.STATE_READY && attachedNextVideoId.isEmpty() && !nativeQueue.isEmpty()) {
+                            scheduleUpcomingPrefetch();
+                        }
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
                     mainHandler.removeCallbacks(stateSyncRunnable);
@@ -734,6 +737,9 @@ public class SonicViewPlaybackService extends Service {
                 attachedNextVideoId = "";
 
                 if (!userPausedOrStopped && !failedVid.isEmpty() && !failedVid.startsWith("local_") && !failedVid.startsWith("jiosaavn:")) {
+                    if (getVerifiedOfflineUri(failedVid) != null && playNextFromNativeQueue(false)) {
+                        return;
+                    }
                     if (!isNetworkAvailable()) {
                         pauseForNetworkLoss(resumePosMs);
                         return;
@@ -2573,7 +2579,9 @@ public class SonicViewPlaybackService extends Service {
             this.cachedIsPlaying = false;
             this.cachedPositionMs = 0;
             this.cachedDurationMs = 0;
-            this.nextVideoId = "";
+            if (this.currentVideoId.equals(this.nextVideoId)) {
+                this.nextVideoId = "";
+            }
             this.attachedNextVideoId = "";
             if (player != null) {
                 try {

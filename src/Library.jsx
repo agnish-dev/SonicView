@@ -103,7 +103,9 @@ export default function Library({
   onPlayAll, 
   apiBase = '', 
   onTasteUpdated,
-  onPlaylistOpenChange
+  onPlaylistOpenChange,
+  currentPlayingTrack = null,
+  isPlaying = false
 }) {
   const [activeFilter, setActiveFilter] = useState(() => (
     typeof navigator !== 'undefined' && navigator.onLine === false ? 'downloaded' : 'playlists'
@@ -1161,6 +1163,7 @@ export default function Library({
           <div className="sonicview-list-view">
             {filteredList.map((track, idx) => {
               const isFav = isFavorite(track.id);
+              const isActive = Boolean(currentPlayingTrack?.id && currentPlayingTrack.id === track.id);
 
               return (
                 <div 
@@ -1177,7 +1180,7 @@ export default function Library({
                       onPlayTrack(prepareQueueTrack(track));
                     }
                   }}
-                  className="sonicview-list-item"
+                  className={`sonicview-list-item ${isActive ? 'active' : ''}`}
                 >
                   <div className="sonicview-list-art-box">
                     <BlobTrackArt track={track} />
@@ -1207,6 +1210,14 @@ export default function Library({
                       )}
                     </div>
                   </div>
+
+                  {isActive && isPlaying && (
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: '3px', height: '16px', padding: '0 4px', flexShrink: 0 }} aria-label="Playing">
+                      <span className="sound-bar" style={{ width: '3px' }} />
+                      <span className="sound-bar" style={{ width: '3px' }} />
+                      <span className="sound-bar" style={{ width: '3px' }} />
+                    </div>
+                  )}
 
                   {activeFilter === 'downloaded' && (
                     <button 

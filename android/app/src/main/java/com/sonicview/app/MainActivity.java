@@ -47,6 +47,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import okhttp3.ConnectionPool;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -64,6 +65,7 @@ public class MainActivity extends BridgeActivity {
     private boolean isServiceBound = false;
     private volatile boolean isDownloadingUpdate = false;
     private volatile String pendingVerifiedApkPath = null;
+    private final AtomicLong pendingQueueSeq = new AtomicLong(0L);
     private final ExecutorService asyncBridgeExecutor = new ThreadPoolExecutor(
         4,
         10,
@@ -572,8 +574,10 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void setQueue(String queueJson, int startIndex) {
+            final long myQueueSeq = pendingQueueSeq.incrementAndGet();
             runOnUiThread(() -> {
                 try {
+                    if (pendingQueueSeq.get() != myQueueSeq) return;
                     SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
                     if (service != null) {
                         service.setQueue(queueJson, startIndex);
@@ -581,6 +585,7 @@ public class MainActivity extends BridgeActivity {
                         startPlaybackService();
                         if (bridge != null && bridge.getWebView() != null) {
                             bridge.getWebView().postDelayed(() -> {
+                                if (pendingQueueSeq.get() != myQueueSeq) return;
                                 SonicViewPlaybackService s = SonicViewPlaybackService.getInstance();
                                 if (s != null) s.setQueue(queueJson, startIndex);
                             }, 250);

@@ -213,7 +213,9 @@ export const getAllSavedTracks = async () => {
     const request = store.getAll();
     request.onsuccess = () => {
       const items = (request.result || []).slice().sort((a, b) => {
-        return (Number(b?.savedAt) || 0) - (Number(a?.savedAt) || 0);
+        const diff = (Number(b?.savedAt) || 0) - (Number(a?.savedAt) || 0);
+        if (diff !== 0) return diff;
+        return String(a?.title || '').localeCompare(String(b?.title || ''));
       });
       resolve(items);
     };

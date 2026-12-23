@@ -646,15 +646,19 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll =
     setDisplayMs(baseMs);
   }, [currentTime]);
 
-  // Smooth 60-120fps sub-second word progression while playing
+  // Smooth word progression throttled (~20Hz) so lyrics never thrash mobile WebView GPUs
   useEffect(() => {
     if (!isPlaying || timedLines.length === 0) return;
     let rafId = null;
+    let lastEmit = 0;
     const tick = (now) => {
-      const { baseMs, ts } = syncAnchorRef.current;
-      // Cap forward interpolation to 600ms ahead of last bridge/audio tick to prevent drift
-      const extrapolated = baseMs + Math.min(600, Math.max(0, now - ts));
-      setDisplayMs(extrapolated);
+      if (now - lastEmit >= 50) {
+        lastEmit = now;
+        const { baseMs, ts } = syncAnchorRef.current;
+        // Cap forward interpolation to 600ms ahead of last bridge/audio tick to prevent drift
+        const extrapolated = baseMs + Math.min(600, Math.max(0, now - ts));
+        setDisplayMs(extrapolated);
+      }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
@@ -690,7 +694,7 @@ function SyncedLyrics({ lyricsData, currentTime, isPlaying, onSeek, autoScroll =
       // Snap directly to the active synced line on open/load so lyrics never sweep from top to bottom
       container.scrollTop = targetTop;
       hasInitialScrollRef.current = true;
-    } else {
+    } else if (Math.abs(container.scrollTop - targetTop) > 4) {
       container.scrollTo({
         top: targetTop,
         behavior: 'smooth'
@@ -2197,20 +2201,28 @@ function App({ onCloseWeb } = {}) {
     if (!window.AndroidAudio || typeof window.AndroidAudio.setQueue !== 'function') return;
     if (!Array.isArray(list) || list.length === 0) return;
     try {
-      const cleanList = list
-        .filter(t => t && t.id && !t.id.startsWith('local_') && !String(t.audioUrl || '').startsWith('blob:'))
-        .slice(0, 60)
-        .map(t => ({
-          id: t.id,
-          title: t.title || 'SonicView',
-          artist: t.artist || '',
-          art: t.art || '',
-          quality: audioQuality
-        }));
-      if (cleanList.length === 0) {
+      const eligible = list.filter(
+        t => t && t.id && !t.id.startsWith('local_') && !String(t.audioUrl || '').startsWith('blob:')
+      );
+      if (eligible.length === 0) {
         window.AndroidAudio.setQueue('[]', -1);
         return;
       }
+      // Keep the active track inside the native 60-track window while preserving exact collection order
+      let windowed = eligible;
+      if (eligible.length > 60) {
+        const activeIdx = activeTrackId ? eligible.findIndex(t => t.id === activeTrackId) : 0;
+        const safeActive = activeIdx >= 0 ? activeIdx : 0;
+        const start = Math.max(0, Math.min(safeActive - 10, eligible.length - 60));
+        windowed = eligible.slice(start, start + 60);
+      }
+      const cleanList = windowed.map(t => ({
+        id: t.id,
+        title: t.title || 'SonicView',
+        artist: t.artist || '',
+        art: t.art || '',
+        quality: audioQuality
+      }));
       const startIdx = activeTrackId ? cleanList.findIndex(t => t.id === activeTrackId) : -1;
       window.AndroidAudio.setQueue(JSON.stringify(cleanList), startIdx);
     } catch {}
@@ -2969,6 +2981,28 @@ function App({ onCloseWeb } = {}) {
             setIsLoadingStream(prev => (prev ? false : prev));
           }
         }
+        // Catch any native track advance (e.g. offline auto-next) if WebView missed the event
+        if (typeof window.AndroidAudio.getActiveStateJson === 'function') {
+          const rawState = window.AndroidAudio.getActiveStateJson();
+          if (rawState) {
+            const st = JSON.parse(rawState);
+            if (st?.id && st.activeEngine && st.id !== currentTrackIdRef.current) {
+              const queueList = activeQueueRef.current.length > 0 ? activeQueueRef.current : recommendationsRef.current;
+              const matched = (queueList || []).find(t => t && t.id === st.id);
+              const nextTrackObj = matched || {
+                id: st.id,
+                title: st.title || 'SonicView',
+                artist: st.artist || '',
+                art: st.art || ''
+              };
+              skipNextNativePlayRef.current = nextTrackObj.id;
+              setCurrentPlayingTrack(nextTrackObj);
+              setStreamUrl(`native://${nextTrackObj.id}`);
+              setIsPlaying(Boolean(st.isPlaying));
+              setIsLoadingStream(Boolean(st.isBuffering));
+            }
+          }
+        }
         if (window.AndroidAudio.getDebugStatus) {
           const nextDbg = window.AndroidAudio.getDebugStatus() || '';
           setNativeDebugStatus(prev => (prev === nextDbg ? prev : nextDbg));
@@ -2990,7 +3024,20 @@ function App({ onCloseWeb } = {}) {
         const nextId = event.slice(prefixLen);
         let list = activeQueueRef.current.length > 0 ? activeQueueRef.current : recommendationsRef.current;
         if (!list || list.length === 0) list = searchResultsRef.current.length > 0 ? searchResultsRef.current : regionalSongsRef.current;
-        const found = (list || []).find(t => t.id === nextId);
+        let found = (list || []).find(t => t.id === nextId);
+        if (!found && nextId && typeof window.AndroidAudio?.getActiveStateJson === 'function') {
+          try {
+            const st = JSON.parse(window.AndroidAudio.getActiveStateJson() || '{}');
+            if (st?.id === nextId) {
+              found = {
+                id: st.id,
+                title: st.title || 'SonicView',
+                artist: st.artist || '',
+                art: st.art || ''
+              };
+            }
+          } catch {}
+        }
         if (found) {
           skipNextNativePlayRef.current = found.id;
           if (found._manualQueue && activeQueueRef.current.length > 0) {
@@ -3256,7 +3303,9 @@ function App({ onCloseWeb } = {}) {
       setIsPlaying(false);
       return;
     }
-    let list = activeQueue.length > 0 ? activeQueue : recommendations;
+    let list = activeQueueRef.current.length > 0
+      ? activeQueueRef.current
+      : (activeQueue.length > 0 ? activeQueue : recommendations);
     if (!list || list.length === 0) {
       if (searchResults.length > 0) list = searchResults;
       else if (regionalSongs.length > 0) list = regionalSongs;
@@ -3339,7 +3388,9 @@ function App({ onCloseWeb } = {}) {
       handleSeek(0);
       return;
     }
-    let list = activeQueue.length > 0 ? activeQueue : recommendations;
+    let list = activeQueueRef.current.length > 0
+      ? activeQueueRef.current
+      : (activeQueue.length > 0 ? activeQueue : recommendations);
     if (!list || list.length === 0) {
       if (searchResults.length > 0) list = searchResults;
       else if (regionalSongs.length > 0) list = regionalSongs;
@@ -4813,6 +4864,8 @@ function App({ onCloseWeb } = {}) {
             apiBase={API_BASE}
             onTasteUpdated={() => loadPersonalizedFeed()}
             onPlaylistOpenChange={setIsLibraryPlaylistOpen}
+            currentPlayingTrack={currentPlayingTrack}
+            isPlaying={isPlaying}
           />
         )}
 
