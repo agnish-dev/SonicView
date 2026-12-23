@@ -8,7 +8,7 @@
   --border-color: hsla(var(--primary-hue), 30%, 30%, 0.3);
   --text-main: hsl(var(--primary-hue), 10%, 95%);
   --text-muted: hsl(var(--primary-hue), 10%, 70%);
-  --accent-color: hsl(280, 80%, 60%);
+  --accent-color: hsl(280, 80%, 60%); --accent-contrast: #ffffff;
   --accent-glow: hsla(280, 80%, 60%, 0.4);
   --success-color: hsl(150, 70%, 50%);
   
@@ -303,7 +303,7 @@ header p {
   padding: 8px;
   opacity: 1;
   border-radius: 50%;
-  color: white;
+  color: var(--accent-contrast, #ffffff);
 }
 
 .main-play-btn:hover {
@@ -364,7 +364,7 @@ header p {
 
 .search-button {
   background: var(--accent-color);
-  color: white;
+  color: var(--accent-contrast, #ffffff);
   border: none;
   border-radius: 99px;
   padding: 0.75rem 1.5rem;
@@ -1754,7 +1754,7 @@ img.canvas-iframe {
 
 .sonicview-chip.active {
   background: var(--accent-color, #a855f7);
-  color: #ffffff;
+  color: var(--accent-contrast, #ffffff);
   border-color: var(--accent-color, #a855f7);
   box-shadow: 0 4px 18px var(--accent-glow);
 }
@@ -2046,7 +2046,7 @@ img.canvas-iframe {
   height: 42px;
   border-radius: 50%;
   background: var(--accent-color, #ffffff);
-  color: #ffffff;
+  color: var(--accent-contrast, #ffffff);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2125,7 +2125,7 @@ img.canvas-iframe {
   height: 26px;
   border-radius: 50%;
   background: var(--accent-color, #a855f7);
-  color: #fff;
+  color: var(--accent-contrast, #ffffff);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2374,7 +2374,7 @@ img.canvas-iframe {
   height: 44px;
   border-radius: 50%;
   background: var(--accent-color, #ffffff);
-  color: #ffffff;
+  color: var(--accent-contrast, #ffffff);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2645,6 +2645,7 @@ body {
 .sonicview-add-playlist-btn:hover {
   background: var(--accent-color, #a855f7);
   border-color: var(--accent-color, #a855f7);
+  color: var(--accent-contrast, #ffffff);
   transform: scale(1.06);
 }
 
@@ -2896,7 +2897,7 @@ body {
   height: 36px;
   border-radius: 50%;
   background: var(--accent-color, #ffffff);
-  color: #ffffff;
+  color: var(--accent-contrast, #ffffff);
   border: none;
   display: flex;
   align-items: center;
@@ -3562,10 +3563,10 @@ body {
 }
 
 .dna-discovery-pill.active {
-  background: rgba(168, 85, 247, 0.25);
-  color: #c084fc;
-  border-color: rgba(168, 85, 247, 0.5);
-  box-shadow: 0 0 12px rgba(168, 85, 247, 0.35);
+  background: var(--accent-glow-subtle, rgba(168, 85, 247, 0.25));
+  color: var(--accent-color, #c084fc);
+  border-color: var(--accent-color, rgba(168, 85, 247, 0.5));
+  box-shadow: 0 0 12px var(--accent-glow, rgba(168, 85, 247, 0.35));
 }
 
 /* ========================================================
@@ -3926,7 +3927,7 @@ body {
   border-radius: 50%;
   background: #ffffff;
   border: 2.5px solid var(--accent-color);
-  box-shadow: 0 0 10px var(--accent-glow), 0 2px 6px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.45), 0 0 10px var(--accent-glow), 0 2px 6px rgba(0, 0, 0, 0.55);
   cursor: pointer;
   transition: transform 0.12s ease;
 }
@@ -3941,7 +3942,7 @@ body {
   border-radius: 50%;
   background: #ffffff;
   border: 2.5px solid var(--accent-color);
-  box-shadow: 0 0 10px var(--accent-glow), 0 2px 6px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.45), 0 0 10px var(--accent-glow), 0 2px 6px rgba(0, 0, 0, 0.55);
   cursor: pointer;
 }
 

@@ -15,12 +15,13 @@ const AMOLED_THEME = {
 };
 
 export const ACCENT_COLORS = [
-  { id: 'purple', label: 'Neon Purple', hex: '#a855f7', glow: 'rgba(168, 85, 247, 0.45)', hue: 271 },
-  { id: 'cyan', label: 'Electric Cyan', hex: '#00e5ff', glow: 'rgba(0, 229, 255, 0.45)', hue: 186 },
-  { id: 'pink', label: 'Hot Pink', hex: '#ff4081', glow: 'rgba(255, 64, 129, 0.45)', hue: 339 },
-  { id: 'green', label: 'Emerald Green', hex: '#10b981', glow: 'rgba(16, 185, 129, 0.45)', hue: 160 },
-  { id: 'gold', label: 'Amber Gold', hex: '#f59e0b', glow: 'rgba(245, 158, 11, 0.45)', hue: 38 },
-  { id: 'blue', label: 'Sky Blue', hex: '#38bdf8', glow: 'rgba(56, 189, 248, 0.45)', hue: 199 },
+  { id: 'white', label: 'Pure White', hex: '#ffffff', glow: 'rgba(255, 255, 255, 0.40)', hue: 0, contrast: '#000000' },
+  { id: 'purple', label: 'Neon Purple', hex: '#a855f7', glow: 'rgba(168, 85, 247, 0.45)', hue: 271, contrast: '#ffffff' },
+  { id: 'cyan', label: 'Electric Cyan', hex: '#00e5ff', glow: 'rgba(0, 229, 255, 0.45)', hue: 186, contrast: '#ffffff' },
+  { id: 'pink', label: 'Hot Pink', hex: '#ff4081', glow: 'rgba(255, 64, 129, 0.45)', hue: 339, contrast: '#ffffff' },
+  { id: 'green', label: 'Emerald Green', hex: '#10b981', glow: 'rgba(16, 185, 129, 0.45)', hue: 160, contrast: '#ffffff' },
+  { id: 'gold', label: 'Amber Gold', hex: '#f59e0b', glow: 'rgba(245, 158, 11, 0.45)', hue: 38, contrast: '#ffffff' },
+  { id: 'blue', label: 'Sky Blue', hex: '#38bdf8', glow: 'rgba(56, 189, 248, 0.45)', hue: 199, contrast: '#ffffff' },
 ];
 
 export const REGION_OPTIONS = [
@@ -134,12 +135,15 @@ export function applyThemeToDOM(settings) {
   const accent = settings.accentColor || '#a855f7';
   const accentObj = ACCENT_COLORS.find(a => a.hex.toLowerCase() === accent.toLowerCase());
   const hue = accentObj?.hue ?? 270;
+  const isWhiteAccent = accent.toLowerCase() === '#ffffff' || accent.toLowerCase() === '#fff';
+  const contrast = accentObj?.contrast ?? (isWhiteAccent ? '#000000' : '#ffffff');
 
-  const glow = hexToRgba(accent, 0.45);
-  const glowSubtle = hexToRgba(accent, 0.18);
-  const glowDim = hexToRgba(accent, 0.08);
+  const glow = hexToRgba(accent, isWhiteAccent ? 0.36 : 0.45);
+  const glowSubtle = hexToRgba(accent, isWhiteAccent ? 0.14 : 0.18);
+  const glowDim = hexToRgba(accent, isWhiteAccent ? 0.06 : 0.08);
 
   root.style.setProperty('--accent-color', accent);
+  root.style.setProperty('--accent-contrast', contrast);
   root.style.setProperty('--accent-glow', glow);
   root.style.setProperty('--accent-glow-subtle', glowSubtle);
   root.style.setProperty('--accent-glow-dim', glowDim);
@@ -151,7 +155,7 @@ export function applyThemeToDOM(settings) {
   root.style.setProperty('--surface-glass', AMOLED_THEME.cardBg);
   root.style.setProperty('--border-color', AMOLED_THEME.border);
 
-  const bgGradient = `radial-gradient(circle at 50% 0%, ${hexToRgba(accent, 0.16)} 0%, transparent 55%), #000000`;
+  const bgGradient = `radial-gradient(circle at 50% 0%, ${hexToRgba(accent, isWhiteAccent ? 0.10 : 0.16)} 0%, transparent 55%), #000000`;
 
   root.style.setProperty('--bg-gradient', bgGradient);
 

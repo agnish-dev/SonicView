@@ -685,7 +685,7 @@ export default function Library({
                   setNewPlaylistDesc('');
                   setShowCreateModal(true);
                 }}
-                style={{ background: 'var(--accent-color)', borderColor: 'var(--accent-color)', color: '#ffffff' }}
+                style={{ background: 'var(--accent-color)', borderColor: 'var(--accent-color)', color: 'var(--accent-contrast, #ffffff)' }}
               >
                 <Plus size={14} /> Create Playlist
               </button>
@@ -703,7 +703,7 @@ export default function Library({
               <button 
                 className="sonicview-shelf-action-btn"
                 onClick={() => fileInputRef.current && fileInputRef.current.click()}
-                style={{ background: 'var(--accent-color)', color: '#fff', border: 'none' }}
+                style={{ background: 'var(--accent-color)', color: 'var(--accent-contrast, #fff)', border: 'none' }}
               >
                 <Plus size={14} /> Import Music
               </button>

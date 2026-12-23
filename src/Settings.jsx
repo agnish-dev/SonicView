@@ -440,7 +440,8 @@ export default function Settings({
               </span>
               <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center', padding: '6px 0' }}>
                 {ACCENT_COLORS.map(accent => {
-                  const isSelected = settings.accentColor === accent.hex;
+                  const isSelected = (settings.accentColor || '').toLowerCase() === accent.hex.toLowerCase();
+                  const isWhiteSwatch = accent.hex.toLowerCase() === '#ffffff';
                   return (
                     <button
                       key={accent.id}
@@ -453,8 +454,14 @@ export default function Settings({
                         height: '40px',
                         borderRadius: '50%',
                         background: accent.hex,
-                        border: isSelected ? '3px solid #ffffff' : '2px solid rgba(255,255,255,0.18)',
-                        boxShadow: isSelected ? `0 0 20px ${accent.hex}, 0 0 35px ${accent.hex}99` : '0 2px 6px rgba(0,0,0,0.3)',
+                        border: isSelected
+                          ? (isWhiteSwatch ? '3px solid #18181b' : '3px solid #ffffff')
+                          : '2px solid rgba(255,255,255,0.22)',
+                        boxShadow: isSelected
+                          ? (isWhiteSwatch
+                              ? '0 0 0 2px #ffffff, 0 0 22px rgba(255,255,255,0.75)'
+                              : `0 0 20px ${accent.hex}, 0 0 35px ${accent.hex}99`)
+                          : '0 2px 6px rgba(0,0,0,0.3)',
                         cursor: 'pointer',
                         display: 'flex',
                         alignItems: 'center',
@@ -509,7 +516,7 @@ export default function Settings({
               <button 
                 onClick={onOpenEqualizer}
                 className="sonicview-shelf-action-btn"
-                style={{ background: 'var(--accent-color)', color: '#fff', border: 'none' }}
+                style={{ background: 'var(--accent-color)', color: 'var(--accent-contrast, #fff)', border: 'none' }}
               >
                 <Sliders size={14} /> Open EQ
               </button>

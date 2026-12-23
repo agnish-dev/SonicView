@@ -3701,7 +3701,7 @@ function App({ onCloseWeb } = {}) {
                 <button 
                   onClick={handleInstallClick}
                   className="sonicview-chip"
-                  style={{ background: 'var(--accent-color)', color: '#fff', padding: '5px 12px' }}
+                  style={{ background: 'var(--accent-color)', color: 'var(--accent-contrast, #fff)', padding: '5px 12px' }}
                 >
                   + Install
                 </button>
@@ -3796,7 +3796,7 @@ function App({ onCloseWeb } = {}) {
                     onClick={() => handleMoodClick(label)}
                     style={isActive ? {
                       background: 'var(--accent-color)',
-                      color: '#ffffff',
+                      color: 'var(--accent-contrast, #ffffff)',
                       borderColor: 'var(--accent-color)',
                       boxShadow: '0 4px 14px var(--accent-glow)'
                     } : {}}
