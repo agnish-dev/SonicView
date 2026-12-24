@@ -32,6 +32,7 @@ import {
   generateUniqueFeed, 
   getInstantPersonalizedFeed,
   invalidateFeedCache,
+  warmFeedCache,
   shuffleForSession,
   getTimeOfDayContext 
 } from './utils/personalization.js';
@@ -1503,12 +1504,15 @@ function App({ onCloseWeb } = {}) {
   };
 
   // Load Unique Personalized Feed based on this user's listening history & acoustic DNA
+  const inFlightFeedRefreshRef = useRef(false);
   const loadPersonalizedFeed = async (taste, forceRefresh = false) => {
+    if (forceRefresh && inFlightFeedRefreshRef.current) return;
+    if (forceRefresh) inFlightFeedRefreshRef.current = true;
     try {
       const feedData = await generateUniqueFeed(
         appSettings.region || 'English',
         forceRefresh,
-        (enrichedFeed) => applyFeedSnapshot(enrichedFeed)
+        forceRefresh ? null : (enrichedFeed) => applyFeedSnapshot(enrichedFeed)
       );
       applyFeedSnapshot(feedData);
       lastFeedRefreshAtRef.current = Date.now();
@@ -1517,6 +1521,8 @@ function App({ onCloseWeb } = {}) {
       }
     } catch (err) {
       console.error('Personalized feed load error:', err);
+    } finally {
+      if (forceRefresh) inFlightFeedRefreshRef.current = false;
     }
   };
 
@@ -1532,8 +1538,9 @@ function App({ onCloseWeb } = {}) {
   };
 
   useEffect(() => {
-    // Always generate a fresh Home screen on new app launch
-    loadPersonalizedFeed(null, true);
+    // initialFeed is already freshly shuffled on app launch; silently warm cache without double-refreshing Home
+    warmFeedCache(initialFeed, appSettings.region || 'English');
+    lastFeedRefreshAtRef.current = Date.now();
 
     if (!checkDeviceOnline()) {
       redirectToDownloadedSection();

@@ -140,13 +140,29 @@ export default function Library({
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [newPlaylistDesc, setNewPlaylistDesc] = useState('');
 
-  // Live sequential playlist downloader state
+  // Live concurrent per-playlist downloader state
   const [plDownloadState, setPlDownloadState] = useState(() => getPlaylistDownloadState());
 
   useEffect(() => {
     const unsubscribe = subscribePlaylistDownload(setPlDownloadState);
     return unsubscribe;
   }, []);
+
+  const totalCompletedAcrossJobs = useMemo(() => {
+    const jobs = Object.values(plDownloadState.byPlaylistId || {});
+    return jobs.reduce((sum, j) => sum + (j?.completedCount || 0), 0);
+  }, [plDownloadState.byPlaylistId]);
+
+  useEffect(() => {
+    if (totalCompletedAcrossJobs <= 0) return;
+    let active = true;
+    getAllSavedTracks()
+      .then((offline) => {
+        if (active) setSavedTracks(offline || []);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [totalCompletedAcrossJobs]);
 
   const savedTrackIds = useMemo(() => new Set((savedTracks || []).map((t) => t.id)), [savedTracks]);
 
@@ -157,9 +173,10 @@ export default function Library({
     for (const t of eligible) {
       if (savedTrackIds.has(t.id)) downloaded++;
     }
-    const isActive = Boolean(plDownloadState.isDownloading && plDownloadState.activePlaylistId === pl?.id);
+    const job = pl?.id ? plDownloadState.byPlaylistId?.[pl.id] : null;
+    const isActive = Boolean(job?.isDownloading);
     const isComplete = total > 0 && downloaded === total;
-    return { total, downloaded, isComplete, isActive };
+    return { total, downloaded, isComplete, isActive, job };
   };
 
   const downloadedPlaylists = useMemo(() => {
@@ -167,42 +184,23 @@ export default function Library({
       const stats = getPlaylistOfflineStats(pl);
       return stats.isComplete || stats.isActive;
     });
-  }, [userPlaylists, savedTrackIds, plDownloadState.isDownloading, plDownloadState.activePlaylistId]);
+  }, [userPlaylists, savedTrackIds, plDownloadState.byPlaylistId]);
 
   const handleDownloadPlaylist = async (e, pl) => {
     if (e && e.stopPropagation) e.stopPropagation();
     if (!pl) return;
-    if (plDownloadState.isDownloading) {
-      if (plDownloadState.activePlaylistId === pl.id) {
-        cancelPlaylistDownload();
-        showToast('Stopping playlist download...');
-      } else {
-        showToast(`Already downloading "${plDownloadState.activePlaylistTitle}"`);
-      }
+    const activeJob = plDownloadState.byPlaylistId?.[pl.id];
+    if (activeJob?.isDownloading) {
+      cancelPlaylistDownload(pl.id);
       return;
     }
     const stats = getPlaylistOfflineStats(pl);
-    if (stats.total === 0) {
-      showToast('No downloadable songs in this playlist');
+    if (stats.total === 0 || stats.isComplete) {
       return;
     }
-    if (stats.isComplete) {
-      showToast(`"${pl.title}" is already downloaded offline`);
-      return;
-    }
-    showToast(`Downloading "${pl.title}" (${stats.total - stats.downloaded} songs)...`);
-    const result = await startPlaylistDownload(pl, savedTrackIds);
+    await startPlaylistDownload(pl, savedTrackIds);
     const offline = await getAllSavedTracks();
     setSavedTracks(offline || []);
-    if (result?.cancelled) {
-      showToast(`Download cancelled (${result.completed} saved)`);
-    } else if (result?.started) {
-      if (result.failed > 0) {
-        showToast(`Downloaded ${result.completed} songs (${result.failed} failed)`);
-      } else {
-        showToast(`Downloaded "${pl.title}" offline!`);
-      }
-    }
   };
 
   // Import Playlist Modal States
@@ -822,9 +820,9 @@ export default function Library({
                   {st.isActive ? (
                     <>
                       <Loader2 size={14} className="sonicview-spin" />
-                      {plDownloadState.isCancelling
+                      {st.job?.isCancelling
                         ? 'Stopping...'
-                        : `Downloading ${plDownloadState.completedCount}/${plDownloadState.totalCount}`}
+                        : `Downloading ${st.job?.completedCount || 0}/${st.job?.totalCount || 0}`}
                     </>
                   ) : st.isComplete ? (
                     <>
@@ -861,24 +859,28 @@ export default function Library({
             </button>
           </div>
 
-          {plDownloadState.isDownloading && plDownloadState.activePlaylistId === selectedPlaylist.id && (
-            <div style={{ marginTop: '12px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'rgba(255,255,255,0.7)', marginBottom: '5px' }}>
-                <span>Downloading song by song ({plDownloadState.completedCount}/{plDownloadState.totalCount})</span>
-                <span>{Math.round(plDownloadState.activeTrackProgress || 0)}%</span>
+          {(() => {
+            const activeJob = plDownloadState.byPlaylistId?.[selectedPlaylist.id];
+            if (!activeJob?.isDownloading) return null;
+            return (
+              <div style={{ marginTop: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'rgba(255,255,255,0.7)', marginBottom: '5px' }}>
+                  <span>Downloading song by song ({activeJob.completedCount}/{activeJob.totalCount})</span>
+                  <span>{Math.round(activeJob.activeTrackProgress || 0)}%</span>
+                </div>
+                <div style={{ width: '100%', height: '4px', borderRadius: '999px', background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      height: '100%',
+                      width: `${Math.min(100, Math.round(((activeJob.completedCount + (activeJob.activeTrackProgress || 0) / 100) / Math.max(1, activeJob.totalCount)) * 100))}%`,
+                      background: 'var(--accent-color)',
+                      transition: 'width 0.25s ease'
+                    }}
+                  />
+                </div>
               </div>
-              <div style={{ width: '100%', height: '4px', borderRadius: '999px', background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
-                <div
-                  style={{
-                    height: '100%',
-                    width: `${Math.min(100, Math.round(((plDownloadState.completedCount + (plDownloadState.activeTrackProgress || 0) / 100) / Math.max(1, plDownloadState.totalCount)) * 100))}%`,
-                    background: 'var(--accent-color)',
-                    transition: 'width 0.25s ease'
-                  }}
-                />
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       ) : activeFilter === 'downloaded' && isDownloadedMusicOpen ? (
         <div style={{ marginBottom: '1.25rem' }}>
@@ -1160,7 +1162,7 @@ export default function Library({
                           <span>{pl.tracks?.length || pl.trackCount || 0} songs • {pl.author || 'YouTube'}</span>
                           {st.isActive && (
                             <span style={{ color: 'var(--accent-color)', fontWeight: 700 }}>
-                              • {plDownloadState.completedCount}/{plDownloadState.totalCount}
+                              • {st.job?.completedCount || 0}/{st.job?.totalCount || 0}
                             </span>
                           )}
                           {!st.isActive && st.isComplete && (
@@ -1517,7 +1519,7 @@ export default function Library({
                             {st.isActive ? (
                               <>
                                 <Loader2 size={11} className="sonicview-spin" />
-                                Downloading {plDownloadState.completedCount}/{plDownloadState.totalCount}
+                                Downloading {st.job?.completedCount || 0}/{st.job?.totalCount || 0}
                               </>
                             ) : (
                               <>
@@ -1670,35 +1672,6 @@ export default function Library({
                     <div className="sonicview-list-title">{track.title}</div>
                     <div className="sonicview-list-artist">
                       <span>{track.artist}</span>
-                      {activeFilter === 'downloaded' && !selectedPlaylist && (
-                        <CheckCircle2 size={13} color="#4ade80" style={{ flexShrink: 0 }} title="Downloaded" />
-                      )}
-                      {selectedPlaylist && (() => {
-                        const isPlDlActive = plDownloadState.isDownloading && plDownloadState.activePlaylistId === selectedPlaylist.id;
-                        const isThisDownloading = isPlDlActive && plDownloadState.activeTrackId === track.id;
-                        const isThisQueued = isPlDlActive && plDownloadState.queuedTrackIds.includes(track.id);
-                        const isThisFailed = isPlDlActive && plDownloadState.failedTrackIds.includes(track.id);
-                        const isSavedOffline = savedTrackIds.has(track.id);
-                        if (isThisDownloading) {
-                          return (
-                            <span className="sonicview-badge-mini" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: 'var(--accent-glow-subtle, rgba(255,255,255,0.12))', color: '#fff' }}>
-                              <Loader2 size={10} className="sonicview-spin" /> {Math.round(plDownloadState.activeTrackProgress || 0)}%
-                            </span>
-                          );
-                        }
-                        if (isThisQueued) {
-                          return <span className="sonicview-badge-mini" style={{ opacity: 0.7 }}>QUEUED</span>;
-                        }
-                        if (isThisFailed) {
-                          return <span className="sonicview-badge-mini" style={{ background: 'rgba(239,68,68,0.18)', color: '#f87171' }}>FAILED</span>;
-                        }
-                        if (isSavedOffline) {
-                          return (
-                            <CheckCircle2 size={13} color="#4ade80" style={{ flexShrink: 0 }} title="Downloaded" />
-                          );
-                        }
-                        return null;
-                      })()}
                       {activeFilter === 'local' && (
                         <span className="sonicview-badge-mini" style={{ background: 'rgba(56, 189, 248, 0.2)', color: '#38bdf8' }}>DEVICE</span>
                       )}
@@ -1778,6 +1751,47 @@ export default function Library({
                       <Heart size={16} fill={isFav ? '#ff4081' : 'none'} />
                     </button>
                   )}
+
+                  {activeFilter === 'downloaded' && !selectedPlaylist && (
+                    <CheckCircle2
+                      size={16}
+                      color="#4ade80"
+                      style={{ flexShrink: 0, marginLeft: '2px' }}
+                      title="Downloaded"
+                    />
+                  )}
+
+                  {selectedPlaylist && (() => {
+                    const activeJob = plDownloadState.byPlaylistId?.[selectedPlaylist.id];
+                    const isPlDlActive = Boolean(activeJob?.isDownloading);
+                    const isThisDownloading = isPlDlActive && activeJob.activeTrackId === track.id;
+                    const isThisQueued = isPlDlActive && activeJob.queuedTrackIds.includes(track.id);
+                    const isThisFailed = isPlDlActive && activeJob.failedTrackIds.includes(track.id);
+                    if (isThisDownloading) {
+                      return (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0, marginLeft: '2px', fontSize: '0.72rem', fontWeight: 600, color: '#fff' }}>
+                          <Loader2 size={12} className="sonicview-spin" /> {Math.round(activeJob.activeTrackProgress || 0)}%
+                        </span>
+                      );
+                    }
+                    if (isThisQueued) {
+                      return <span className="sonicview-badge-mini" style={{ opacity: 0.7, flexShrink: 0, marginLeft: '2px' }}>QUEUED</span>;
+                    }
+                    if (isThisFailed) {
+                      return <span className="sonicview-badge-mini" style={{ background: 'rgba(239,68,68,0.18)', color: '#f87171', flexShrink: 0, marginLeft: '2px' }}>FAILED</span>;
+                    }
+                    if (savedTrackIds.has(track.id)) {
+                      return (
+                        <CheckCircle2
+                          size={16}
+                          color="#4ade80"
+                          style={{ flexShrink: 0, marginLeft: '2px' }}
+                          title="Downloaded"
+                        />
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
               );
             })}

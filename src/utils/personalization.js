@@ -492,9 +492,10 @@ export async function generateUniqueFeed(userRegion = 'English', forceRefresh = 
     localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(feed));
   } catch (e) {}
 
-  // 3. Asynchronous Enrichment: await (with 3.5s cap) on explicit forceRefresh so pull-to-refresh shows real fresh tracks before spinner stops
+  // 3. Asynchronous Enrichment: await (with 3.5s cap) on explicit forceRefresh so pull-to-refresh shows real fresh tracks ONCE before spinner stops
   if (forceRefresh) {
-    const enrichPromise = enrichFeedInBackground(feed, userRegion, onEnriched, true).catch(() => {});
+    // Do not pass onEnriched here so a slow background call never triggers a second visible swap after return
+    const enrichPromise = enrichFeedInBackground(feed, userRegion, null, true).catch(() => {});
     await Promise.race([enrichPromise, new Promise((r) => setTimeout(r, 3500))]);
     return feed;
   }
@@ -503,6 +504,17 @@ export async function generateUniqueFeed(userRegion = 'English', forceRefresh = 
   }, 60);
 
   return feed;
+}
+
+export function warmFeedCache(feed, userRegion = 'English') {
+  if (!feed) return;
+  const copy = { ...feed, timestamp: Date.now(), period: feed.timeContext?.period };
+  try {
+    localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(copy));
+  } catch (e) {}
+  setTimeout(() => {
+    enrichFeedInBackground(copy, userRegion, null, false).catch(() => {});
+  }, 120);
 }
 
 // Background enrichment: updates cache & notifies live Home UI without blocking

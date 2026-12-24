@@ -1,31 +1,31 @@
-// Sequential line-by-line playlist offline downloader (Spotify-style)
-// Persists across tab switches and view changes until finished or cancelled.
+// Concurrent per-playlist sequential offline downloader (Spotify-style)
+// Supports multiple playlists downloading simultaneously without blocking each other.
 import { saveTrackToDB } from './db.js';
 import { callNativeAsync } from './nativeBridge.js';
 import { getAppSettings } from './settings.js';
 import { resolveDirectAudioUrlClient } from './ytClient.js';
 
 const listeners = new Set();
+const jobs = new Map();
+const inFlightTracks = new Map();
 
-let state = {
-  isDownloading: false,
-  activePlaylistId: null,
-  activePlaylistTitle: '',
-  activeTrackId: null,
-  activeTrackProgress: 0,
-  completedCount: 0,
-  totalCount: 0,
-  failedCount: 0,
-  queuedTrackIds: [],
-  failedTrackIds: [],
-  completedTrackIds: [],
-  isCancelling: false
-};
-
-let cancelRequested = false;
+function buildSnapshot() {
+  const byPlaylistId = {};
+  const activePlaylistIds = [];
+  for (const [pid, job] of jobs.entries()) {
+    const { cancelRequested: _ignored, ...publicJob } = job;
+    byPlaylistId[pid] = { ...publicJob };
+    if (job.isDownloading) activePlaylistIds.push(pid);
+  }
+  return {
+    byPlaylistId,
+    activePlaylistIds,
+    isAnyDownloading: activePlaylistIds.length > 0
+  };
+}
 
 function emit() {
-  const snapshot = { ...state };
+  const snapshot = buildSnapshot();
   listeners.forEach((fn) => {
     try {
       fn(snapshot);
@@ -34,7 +34,7 @@ function emit() {
 }
 
 export function getPlaylistDownloadState() {
-  return { ...state };
+  return buildSnapshot();
 }
 
 export function subscribePlaylistDownload(listener) {
@@ -44,14 +44,27 @@ export function subscribePlaylistDownload(listener) {
   return () => listeners.delete(listener);
 }
 
-export function cancelPlaylistDownload() {
-  if (!state.isDownloading) return;
-  cancelRequested = true;
-  state = { ...state, isCancelling: true };
-  emit();
+export function cancelPlaylistDownload(playlistId = null) {
+  if (playlistId) {
+    const job = jobs.get(playlistId);
+    if (!job || !job.isDownloading) return;
+    job.cancelRequested = true;
+    job.isCancelling = true;
+    emit();
+    return;
+  }
+  let changed = false;
+  for (const job of jobs.values()) {
+    if (job.isDownloading && !job.cancelRequested) {
+      job.cancelRequested = true;
+      job.isCancelling = true;
+      changed = true;
+    }
+  }
+  if (changed) emit();
 }
 
-async function downloadSingleTrack(track, quality) {
+async function performSingleTrackDownload(track, quality, notifyProgress) {
   if (!track?.id) throw new Error('Missing track ID');
 
   // Native Android Media3 offline engine
@@ -59,16 +72,12 @@ async function downloadSingleTrack(track, quality) {
     typeof window !== 'undefined' &&
     typeof window.AndroidAudio?.downloadOfflineTrackAsync === 'function'
   ) {
-    let pollTimer = setInterval(() => {
+    const pollTimer = setInterval(() => {
       try {
         if (typeof window.AndroidAudio?.getOfflineDownloadProgress === 'function') {
           const pct = Number(window.AndroidAudio.getOfflineDownloadProgress(track.id));
           if (Number.isFinite(pct) && pct >= 0) {
-            state = {
-              ...state,
-              activeTrackProgress: Math.max(state.activeTrackProgress, Math.min(99, pct))
-            };
-            emit();
+            notifyProgress(Math.min(99, pct));
           }
         }
       } catch {}
@@ -116,8 +125,37 @@ async function downloadSingleTrack(track, quality) {
   return true;
 }
 
+function downloadSingleTrack(track, quality, onProgress) {
+  if (!track?.id) return Promise.reject(new Error('Missing track ID'));
+
+  const existing = inFlightTracks.get(track.id);
+  if (existing) {
+    if (typeof onProgress === 'function') existing.progressListeners.add(onProgress);
+    return existing.promise.finally(() => {
+      if (typeof onProgress === 'function') existing.progressListeners.delete(onProgress);
+    });
+  }
+
+  const progressListeners = new Set();
+  if (typeof onProgress === 'function') progressListeners.add(onProgress);
+
+  const notifyProgress = (pct) => {
+    progressListeners.forEach((cb) => {
+      try { cb(pct); } catch {}
+    });
+  };
+
+  const promise = performSingleTrackDownload(track, quality, notifyProgress).finally(() => {
+    inFlightTracks.delete(track.id);
+  });
+
+  inFlightTracks.set(track.id, { promise, progressListeners });
+  return promise;
+}
+
 /**
  * Starts downloading all missing tracks of a playlist one by one (line by line).
+ * Multiple playlists can run simultaneously in parallel.
  * Returns summary { started, skippedAll, completed, failed, cancelled }.
  */
 export async function startPlaylistDownload(playlist, alreadySavedIds = new Set()) {
@@ -125,7 +163,7 @@ export async function startPlaylistDownload(playlist, alreadySavedIds = new Set(
     return { started: false, skippedAll: true };
   }
 
-  if (state.isDownloading) {
+  if (jobs.has(playlist.id)) {
     return { started: false, busy: true };
   }
 
@@ -146,12 +184,11 @@ export async function startPlaylistDownload(playlist, alreadySavedIds = new Set(
   }
 
   const quality = getAppSettings()?.audioQuality || 'high';
-  cancelRequested = false;
 
-  state = {
+  const job = {
     isDownloading: true,
-    activePlaylistId: playlist.id,
-    activePlaylistTitle: playlist.title || 'Playlist',
+    playlistId: playlist.id,
+    playlistTitle: playlist.title || 'Playlist',
     activeTrackId: pending[0].id,
     activeTrackProgress: 0,
     completedCount: alreadyDoneIds.length,
@@ -160,63 +197,46 @@ export async function startPlaylistDownload(playlist, alreadySavedIds = new Set(
     queuedTrackIds: pending.slice(1).map((t) => t.id),
     failedTrackIds: [],
     completedTrackIds: [...alreadyDoneIds],
-    isCancelling: false
+    isCancelling: false,
+    cancelRequested: false
   };
+  jobs.set(playlist.id, job);
   emit();
 
   let completedInRun = 0;
   let failedInRun = 0;
 
   for (let i = 0; i < pending.length; i++) {
-    if (cancelRequested) break;
+    if (job.cancelRequested) break;
 
     const track = pending[i];
-    const remainingIds = pending.slice(i + 1).map((t) => t.id);
-    state = {
-      ...state,
-      activeTrackId: track.id,
-      activeTrackProgress: 4,
-      queuedTrackIds: remainingIds
-    };
+    job.activeTrackId = track.id;
+    job.activeTrackProgress = 4;
+    job.queuedTrackIds = pending.slice(i + 1).map((t) => t.id);
     emit();
 
     try {
-      await downloadSingleTrack(track, quality);
+      await downloadSingleTrack(track, quality, (pct) => {
+        if (job.activeTrackId === track.id) {
+          job.activeTrackProgress = Math.max(job.activeTrackProgress, pct);
+          emit();
+        }
+      });
       completedInRun++;
-      state = {
-        ...state,
-        activeTrackProgress: 100,
-        completedCount: state.completedCount + 1,
-        completedTrackIds: [...state.completedTrackIds, track.id]
-      };
+      job.activeTrackProgress = 100;
+      job.completedCount += 1;
+      job.completedTrackIds = [...job.completedTrackIds, track.id];
       emit();
     } catch {
       failedInRun++;
-      state = {
-        ...state,
-        failedCount: state.failedCount + 1,
-        failedTrackIds: [...state.failedTrackIds, track.id]
-      };
+      job.failedCount += 1;
+      job.failedTrackIds = [...job.failedTrackIds, track.id];
       emit();
     }
   }
 
-  const wasCancelled = cancelRequested;
-  cancelRequested = false;
-  state = {
-    isDownloading: false,
-    activePlaylistId: null,
-    activePlaylistTitle: '',
-    activeTrackId: null,
-    activeTrackProgress: 0,
-    completedCount: 0,
-    totalCount: 0,
-    failedCount: 0,
-    queuedTrackIds: [],
-    failedTrackIds: [],
-    completedTrackIds: [],
-    isCancelling: false
-  };
+  const wasCancelled = job.cancelRequested;
+  jobs.delete(playlist.id);
   emit();
 
   return {
