@@ -556,23 +556,6 @@ export default function Settings({
                 })}
               </div>
             </div>
-
-            {/* Visualizer Style */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '12px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-              <div>
-                <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Visualizer Mode</div>
-                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>3D double-helix particles reacting to audio</div>
-              </div>
-              <select
-                value={settings.visualizerStyle || 'dna'}
-                onChange={(e) => onUpdateSetting('visualizerStyle', e.target.value)}
-                className="sonicview-quality-select"
-              >
-                <option value="dna">3D DNA Particles</option>
-                <option value="bars">Cyberpunk Spectrum</option>
-                <option value="wave">Minimal Waveform</option>
-              </select>
-            </div>
           </div>
         </div>
 
