@@ -174,7 +174,7 @@ const extractYtIdFromImg = (src) => {
   return m ? m[1] : null;
 };
 
-const getHighResArt = (url, trackId = null, preferSquareMax = true) => {
+const getHighResArt = (url, trackId = null) => {
   const cleanUrl = typeof url === 'string' ? url.trim() : '';
   const hasYtId = trackId && typeof trackId === 'string' && !trackId.startsWith('local_') && !trackId.startsWith('jiosaavn:');
 
@@ -183,8 +183,7 @@ const getHighResArt = (url, trackId = null, preferSquareMax = true) => {
   }
   if (cleanUrl.includes('googleusercontent.com') || cleanUrl.includes('ggpht.com')) {
     if (cleanUrl.includes('=')) {
-      const size = preferSquareMax ? 'w1080-h1080-l90-rj' : 'w800-h800-l90-rj';
-      return cleanUrl.split('=')[0] + '=' + size;
+      return cleanUrl.split('=')[0] + '=w720-h720-l90-rj';
     }
     return cleanUrl;
   }

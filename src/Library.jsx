@@ -131,6 +131,7 @@ export default function Library({
   const [userPlaylists, setUserPlaylists] = useState([]);
   const [statsSummary, setStatsSummary] = useState(() => getListeningStatsSummary());
   const [selectedPlaylist, setSelectedPlaylist] = useState(null);
+  const [isDownloadedMusicOpen, setIsDownloadedMusicOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [toastMessage, setToastMessage] = useState(null);
 
@@ -239,10 +240,14 @@ export default function Library({
         setSelectedPlaylist(null);
         return true;
       }
+      if (isDownloadedMusicOpen) {
+        setIsDownloadedMusicOpen(false);
+        return true;
+      }
       return false;
     };
-    window.__sonicviewChildBack.hasLibraryOpen = () => Boolean(showCreateModal || showImportModal || selectedPlaylist);
-    if (showCreateModal || showImportModal || selectedPlaylist) {
+    window.__sonicviewChildBack.hasLibraryOpen = () => Boolean(showCreateModal || showImportModal || selectedPlaylist || isDownloadedMusicOpen);
+    if (showCreateModal || showImportModal || selectedPlaylist || isDownloadedMusicOpen) {
       window.dispatchEvent(new CustomEvent('sonicview_nav_state'));
     }
     return () => {
@@ -252,15 +257,15 @@ export default function Library({
         delete window.__sonicviewChildBack.hasLibraryOpen;
       }
     };
-  }, [showCreateModal, showImportModal, selectedPlaylist]);
+  }, [showCreateModal, showImportModal, selectedPlaylist, isDownloadedMusicOpen]);
 
   useEffect(() => {
     if (typeof onPlaylistOpenChange !== 'function') return;
-    onPlaylistOpenChange(Boolean(selectedPlaylist));
+    onPlaylistOpenChange(Boolean(selectedPlaylist || isDownloadedMusicOpen));
     return () => {
       onPlaylistOpenChange(false);
     };
-  }, [selectedPlaylist, onPlaylistOpenChange]);
+  }, [selectedPlaylist, isDownloadedMusicOpen, onPlaylistOpenChange]);
 
   const loadGooglePlaylists = async (token = null) => {
     const t = token || getStoredAccessToken();
@@ -425,6 +430,7 @@ export default function Library({
     window.addEventListener('sonicview_downloads_updated', handleDownloadsUpdated);
     const handleForceDownloaded = async () => {
       setSelectedPlaylist(null);
+      setIsDownloadedMusicOpen(false);
       setShowImportModal(false);
       setActiveFilter('downloaded');
       try {
@@ -742,7 +748,7 @@ export default function Library({
         onChange={handleBackupFileSelected}
       />
 
-      {/* Header View: If viewing a single playlist */}
+      {/* Header View: If viewing a single playlist OR Downloaded "Music" subfolder */}
       {selectedPlaylist ? (
         <div style={{ marginBottom: '1.5rem' }}>
           <button 
@@ -750,7 +756,7 @@ export default function Library({
             className="sonicview-chip"
             style={{ marginBottom: '1rem', background: 'rgba(255,255,255,0.06)' }}
           >
-            <ArrowLeft size={14} /> Back to Playlists
+            <ArrowLeft size={14} /> {activeFilter === 'downloaded' ? 'Back to Downloaded' : 'Back to Playlists'}
           </button>
 
           <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -874,6 +880,63 @@ export default function Library({
             </div>
           )}
         </div>
+      ) : activeFilter === 'downloaded' && isDownloadedMusicOpen ? (
+        <div style={{ marginBottom: '1.25rem' }}>
+          <button
+            onClick={() => setIsDownloadedMusicOpen(false)}
+            className="sonicview-chip"
+            style={{ marginBottom: '1rem', background: 'rgba(255,255,255,0.06)' }}
+          >
+            <ArrowLeft size={14} /> Back to Downloaded
+          </button>
+
+          <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <div
+              style={{
+                width: '84px',
+                height: '84px',
+                borderRadius: '18px',
+                background: 'linear-gradient(135deg, rgba(255,255,255,0.12), rgba(255,255,255,0.03))',
+                border: '1px solid var(--accent-color)',
+                boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0
+              }}
+            >
+              <FolderOpen size={34} color="var(--accent-color)" />
+            </div>
+            <div style={{ flex: 1, minWidth: '180px' }}>
+              <span className="sonicview-shelf-eyebrow" style={{ color: 'var(--accent-color)' }}>DOWNLOADED FOLDER</span>
+              <h1 className="sonicview-greeting-title" style={{ fontSize: '1.6rem', margin: '4px 0 2px' }}>
+                Music
+              </h1>
+              <div style={{ fontSize: '0.82rem', color: 'rgba(255,255,255,0.55)' }}>
+                {savedTracks.length} {savedTracks.length === 1 ? 'song' : 'songs'} available offline
+              </div>
+            </div>
+          </div>
+
+          {filteredList.length > 0 && (
+            <div style={{ display: 'flex', gap: '10px', marginTop: '1.15rem', flexWrap: 'wrap' }}>
+              <button
+                className="sonicview-primary-btn"
+                onClick={handlePlayCurrentAll}
+                style={{ padding: '8px 18px', fontSize: '0.88rem' }}
+              >
+                <Play size={15} fill="currentColor" /> Play All
+              </button>
+              <button
+                className="sonicview-shelf-action-btn"
+                onClick={handleShufflePlayCurrent}
+                style={{ padding: '8px 16px', fontSize: '0.88rem' }}
+              >
+                <Shuffle size={14} /> Shuffle
+              </button>
+            </div>
+          )}
+        </div>
       ) : (
         /* Standard SonicView Library Header (title lives in top bar) */
         <div
@@ -916,42 +979,42 @@ export default function Library({
         </div>
       )}
 
-      {/* SonicView Filter Chips (Hidden when viewing inside a specific playlist) */}
-      {!selectedPlaylist && (
+      {/* SonicView Filter Chips (Hidden when viewing inside a specific playlist or Music subfolder) */}
+      {!selectedPlaylist && !(activeFilter === 'downloaded' && isDownloadedMusicOpen) && (
         <div className="sonicview-chips-row">
           <button 
             className={`sonicview-chip ${activeFilter === 'playlists' ? 'active' : ''}`}
-            onClick={() => setActiveFilter('playlists')}
+            onClick={() => { setIsDownloadedMusicOpen(false); setActiveFilter('playlists'); }}
           >
             <ListMusic size={14} /> Playlists ({userPlaylists.length})
           </button>
           <button 
             className={`sonicview-chip ${activeFilter === 'downloaded' ? 'active' : ''}`}
-            onClick={() => setActiveFilter('downloaded')}
+            onClick={() => { setIsDownloadedMusicOpen(false); setActiveFilter('downloaded'); }}
           >
             <DownloadCloud size={14} /> Downloaded ({savedTracks.length})
           </button>
           <button 
             className={`sonicview-chip ${activeFilter === 'favorites' ? 'active' : ''}`}
-            onClick={() => setActiveFilter('favorites')}
+            onClick={() => { setIsDownloadedMusicOpen(false); setActiveFilter('favorites'); }}
           >
             <Heart size={14} fill={activeFilter === 'favorites' ? 'currentColor' : 'none'} /> Favorites ({favorites.length})
           </button>
           <button 
             className={`sonicview-chip ${activeFilter === 'local' ? 'active' : ''}`}
-            onClick={() => setActiveFilter('local')}
+            onClick={() => { setIsDownloadedMusicOpen(false); setActiveFilter('local'); }}
           >
             <FolderOpen size={14} /> Device Files ({localTracks.length})
           </button>
           <button 
             className={`sonicview-chip ${activeFilter === 'recent' ? 'active' : ''}`}
-            onClick={() => setActiveFilter('recent')}
+            onClick={() => { setIsDownloadedMusicOpen(false); setActiveFilter('recent'); }}
           >
             <History size={14} /> History ({recentTracks.length})
           </button>
           <button 
             className={`sonicview-chip ${activeFilter === 'stats' ? 'active' : ''}`}
-            onClick={() => setActiveFilter('stats')}
+            onClick={() => { setIsDownloadedMusicOpen(false); setActiveFilter('stats'); }}
           >
             <BarChart3 size={14} /> Stats
           </button>
@@ -959,12 +1022,12 @@ export default function Library({
       )}
 
       {/* In-Library Search Filter */}
-      {currentList.length > 3 && (
+      {currentList.length > 3 && !(activeFilter === 'downloaded' && !isDownloadedMusicOpen && !selectedPlaylist) && (
         <div className="sonicview-search-bar-wrap" style={{ marginBottom: '1.25rem', padding: '8px 14px' }}>
           <Search size={16} color="rgba(255, 255, 255, 0.45)" />
           <input 
             type="text"
-            placeholder={selectedPlaylist ? `Search in ${selectedPlaylist.title}...` : `Filter ${activeFilter}...`}
+            placeholder={selectedPlaylist ? `Search in ${selectedPlaylist.title}...` : (activeFilter === 'downloaded' && isDownloadedMusicOpen) ? 'Search in downloaded Music...' : `Filter ${activeFilter}...`}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="sonicview-search-input"
@@ -982,8 +1045,8 @@ export default function Library({
         </div>
       )}
 
-      {/* In-Section Play All Row (Downloaded & Favorites) */}
-      {!selectedPlaylist && (activeFilter === 'downloaded' || activeFilter === 'favorites') && filteredList.length > 0 && (
+      {/* In-Section Play All Row (Favorites only; Playlist & Music subfolder render their own Play All) */}
+      {!selectedPlaylist && activeFilter === 'favorites' && filteredList.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', marginBottom: '0.85rem' }}>
           <button 
             className="sonicview-primary-btn"
@@ -1338,79 +1401,160 @@ export default function Library({
         );
       })()}
 
-      {/* DOWNLOADED PLAYLISTS SECTION (Shown at top of Downloaded tab) */}
-      {activeFilter === 'downloaded' && !selectedPlaylist && downloadedPlaylists.length > 0 && (
-        <div style={{ marginBottom: '1.35rem' }}>
-          <div style={{ fontSize: '0.74rem', fontWeight: 800, letterSpacing: '0.08em', color: 'rgba(255,255,255,0.5)', marginBottom: '10px', textTransform: 'uppercase' }}>
-            Downloaded Playlists
+      {/* DOWNLOADED ROOT OVERVIEW: "Music" Folder + Downloaded Playlists */}
+      {activeFilter === 'downloaded' && !selectedPlaylist && !isDownloadedMusicOpen && (
+        (savedTracks.length === 0 && downloadedPlaylists.length === 0) ? (
+          <div className="sonicview-empty-state">
+            <div className="sonicview-empty-icon-box">
+              <DownloadCloud size={40} color="var(--accent-color)" />
+            </div>
+            <h2 style={{ color: '#fff', fontSize: '1.3rem', fontWeight: 700, marginBottom: '0.5rem' }}>
+              No Offline Music Yet
+            </h2>
+            <p style={{ color: 'rgba(255, 255, 255, 0.55)', fontSize: '0.95rem', maxWidth: '320px', margin: '0 auto 1.5rem' }}>
+              Tap the download icon on any song or playlist to save it for offline listening without internet.
+            </p>
+            {onGoHome && (
+              <button className="sonicview-primary-btn" onClick={onGoHome}>
+                Explore Music <ArrowRight size={18} />
+              </button>
+            )}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px' }}>
-            {downloadedPlaylists.map((pl) => {
-              const st = getPlaylistOfflineStats(pl);
-              return (
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            {/* "Music" Subfolder for all single/downloaded tracks */}
+            <div>
+              <div style={{ fontSize: '0.74rem', fontWeight: 800, letterSpacing: '0.08em', color: 'rgba(255,255,255,0.5)', marginBottom: '10px', textTransform: 'uppercase' }}>
+                Folders
+              </div>
+              <div
+                onClick={() => setIsDownloadedMusicOpen(true)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '14px',
+                  padding: '12px 14px',
+                  borderRadius: '16px',
+                  background: 'rgba(255, 255, 255, 0.045)',
+                  border: '1px solid rgba(255, 255, 255, 0.12)',
+                  cursor: 'pointer'
+                }}
+              >
                 <div
-                  key={`dl-pl-${pl.id}`}
-                  onClick={() => setSelectedPlaylist(pl)}
                   style={{
+                    width: '54px',
+                    height: '54px',
+                    borderRadius: '14px',
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    border: '1px solid var(--accent-color)',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '12px',
-                    padding: '10px 12px',
-                    borderRadius: '14px',
-                    background: 'rgba(255, 255, 255, 0.04)',
-                    border: st.isActive ? '1px solid var(--accent-color)' : '1px solid rgba(74, 222, 128, 0.28)',
-                    cursor: 'pointer'
+                    justifyContent: 'center',
+                    flexShrink: 0
                   }}
                 >
-                  <img
-                    src={pl.art || '/music_placeholder.svg'}
-                    alt={pl.title}
-                    style={{ width: '50px', height: '50px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
-                    onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
-                  />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, color: '#fff', fontSize: '0.9rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {pl.title}
-                    </div>
-                    <div style={{ fontSize: '0.74rem', color: st.isActive ? 'var(--accent-color)' : '#4ade80', fontWeight: 600, marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      {st.isActive ? (
-                        <>
-                          <Loader2 size={11} className="sonicview-spin" />
-                          Downloading {plDownloadState.completedCount}/{plDownloadState.totalCount}
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 size={11} />
-                          Offline • {st.downloaded} songs
-                        </>
-                      )}
-                    </div>
+                  <FolderOpen size={24} color="var(--accent-color)" />
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 700, color: '#fff', fontSize: '1rem' }}>
+                    Music
                   </div>
+                  <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.55)', marginTop: '2px' }}>
+                    {savedTracks.length} {savedTracks.length === 1 ? 'song' : 'songs'} • Downloaded Audio
+                  </div>
+                </div>
+                {savedTracks.length > 0 && (
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (pl.tracks && pl.tracks.length > 0) {
-                        const preparedPl = pl.tracks.map(prepareQueueTrack);
-                        const plOpts = { lockQueue: true, queueLabel: pl.title || 'Playlist' };
-                        if (onPlayAll) onPlayAll(preparedPl, plOpts);
-                        else onPlayTrack(preparedPl[0], preparedPl, plOpts);
-                      }
+                      handlePlayCurrentAll();
                     }}
                     className="sonicview-mini-play-btn"
-                    title="Play Downloaded Playlist"
+                    title="Play all downloaded music"
                   >
                     <Play size={14} fill="currentColor" />
                   </button>
+                )}
+              </div>
+            </div>
+
+            {/* Downloaded Playlists alongside Music subfolder */}
+            {downloadedPlaylists.length > 0 && (
+              <div>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, letterSpacing: '0.08em', color: 'rgba(255,255,255,0.5)', marginBottom: '10px', textTransform: 'uppercase' }}>
+                  Downloaded Playlists
                 </div>
-              );
-            })}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px' }}>
+                  {downloadedPlaylists.map((pl) => {
+                    const st = getPlaylistOfflineStats(pl);
+                    return (
+                      <div
+                        key={`dl-pl-${pl.id}`}
+                        onClick={() => setSelectedPlaylist(pl)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '12px',
+                          padding: '10px 12px',
+                          borderRadius: '14px',
+                          background: 'rgba(255, 255, 255, 0.04)',
+                          border: st.isActive ? '1px solid var(--accent-color)' : '1px solid rgba(74, 222, 128, 0.28)',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <img
+                          src={pl.art || '/music_placeholder.svg'}
+                          alt={pl.title}
+                          style={{ width: '50px', height: '50px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
+                          onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 700, color: '#fff', fontSize: '0.9rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {pl.title}
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: st.isActive ? 'var(--accent-color)' : '#4ade80', fontWeight: 600, marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            {st.isActive ? (
+                              <>
+                                <Loader2 size={11} className="sonicview-spin" />
+                                Downloading {plDownloadState.completedCount}/{plDownloadState.totalCount}
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 size={11} />
+                                Offline • {st.downloaded} songs
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (pl.tracks && pl.tracks.length > 0) {
+                              const preparedPl = pl.tracks.map(prepareQueueTrack);
+                              const plOpts = { lockQueue: true, queueLabel: pl.title || 'Playlist' };
+                              if (onPlayAll) onPlayAll(preparedPl, plOpts);
+                              else onPlayTrack(preparedPl[0], preparedPl, plOpts);
+                            }
+                          }}
+                          className="sonicview-mini-play-btn"
+                          title="Play Downloaded Playlist"
+                        >
+                          <Play size={14} fill="currentColor" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        )
       )}
 
-      {/* TRACKS LIST VIEW (For Downloaded, Favorites, Local, Recent, or Active Playlist) */}
-      {((activeFilter !== 'playlists' && activeFilter !== 'stats') || selectedPlaylist) && (
+      {/* TRACKS LIST VIEW (For Downloaded "Music" subfolder, Favorites, Local, Recent, or Active Playlist) */}
+      {(((activeFilter !== 'playlists' && activeFilter !== 'stats' && activeFilter !== 'downloaded') || (activeFilter === 'downloaded' && isDownloadedMusicOpen)) || selectedPlaylist) && (
         filteredList.length === 0 ? (
           <div className="sonicview-empty-state">
             {activeFilter === 'downloaded' && (
@@ -1526,8 +1670,8 @@ export default function Library({
                     <div className="sonicview-list-title">{track.title}</div>
                     <div className="sonicview-list-artist">
                       <span>{track.artist}</span>
-                      {activeFilter === 'downloaded' && (
-                        <span className="sonicview-badge-mini">OFFLINE</span>
+                      {activeFilter === 'downloaded' && !selectedPlaylist && (
+                        <CheckCircle2 size={13} color="#4ade80" style={{ flexShrink: 0 }} title="Downloaded" />
                       )}
                       {selectedPlaylist && (() => {
                         const isPlDlActive = plDownloadState.isDownloading && plDownloadState.activePlaylistId === selectedPlaylist.id;
@@ -1550,9 +1694,7 @@ export default function Library({
                         }
                         if (isSavedOffline) {
                           return (
-                            <span className="sonicview-badge-mini" style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', background: 'rgba(74, 222, 128, 0.14)', color: '#4ade80' }}>
-                              <CheckCircle2 size={10} /> OFFLINE
-                            </span>
+                            <CheckCircle2 size={13} color="#4ade80" style={{ flexShrink: 0 }} title="Downloaded" />
                           );
                         }
                         return null;
