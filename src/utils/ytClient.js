@@ -1883,27 +1883,114 @@ function parseDurationSeconds(durText) {
   return 0;
 }
 
+function parseViewCount(text) {
+  if (!text || typeof text !== 'string') return 0;
+  const m = text.match(/([\d.]+)\s*([KMB])\s*views?/i);
+  if (!m) return 0;
+  const num = parseFloat(m[1]);
+  if (!Number.isFinite(num)) return 0;
+  const mult = m[2].toUpperCase() === 'B' ? 1e9 : m[2].toUpperCase() === 'M' ? 1e6 : 1e3;
+  return Math.round(num * mult);
+}
+
+const MUSIC_VIDEOS_STORAGE_KEY = 'sonicview_cached_music_videos_v3';
+const MUSIC_VIDEOS_PERSIST_TTL_MS = 6 * 60 * 60 * 1000;
+
+function readPersistedMusicVideosMap(storageKey = MUSIC_VIDEOS_STORAGE_KEY) {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(storageKey);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getCachedMusicVideos(language = 'Mix') {
+  const cleanLang = (language || 'Mix').trim().toLowerCase();
+  const mem = _musicVideosCache.get(`v3:${cleanLang}`);
+  if (mem && Array.isArray(mem.data) && mem.data.length > 0) return mem.data;
+  const map = readPersistedMusicVideosMap(MUSIC_VIDEOS_STORAGE_KEY);
+  const hit = map?.[cleanLang];
+  if (hit && Array.isArray(hit.data) && hit.data.length > 0 && (Date.now() - (hit.ts || 0)) < MUSIC_VIDEOS_PERSIST_TTL_MS) {
+    return hit.data;
+  }
+  // Safe fallback to any previously cached v2 list so upgrades or transient 403s never blank the shelf
+  const v2Map = readPersistedMusicVideosMap('sonicview_cached_music_videos_v2');
+  const v2Hit = v2Map?.[cleanLang] || v2Map?.english || v2Map?.hindi || Object.values(v2Map || {})[0];
+  if (v2Hit && Array.isArray(v2Hit.data) && v2Hit.data.length > 0) {
+    return v2Hit.data;
+  }
+  return [];
+}
+
+function persistMusicVideos(cleanLangLower, videos) {
+  try {
+    if (typeof localStorage === 'undefined' || !Array.isArray(videos) || videos.length === 0) return;
+    const map = readPersistedMusicVideosMap();
+    map[cleanLangLower] = { ts: Date.now(), data: videos };
+    // Keep at most 6 cached languages
+    const keys = Object.keys(map);
+    if (keys.length > 6) {
+      keys.sort((a, b) => (map[a]?.ts || 0) - (map[b]?.ts || 0));
+      for (let i = 0; i < keys.length - 6; i++) delete map[keys[i]];
+    }
+    localStorage.setItem(MUSIC_VIDEOS_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
 /**
- * Fetch REAL 16:9 trending official music videos from YouTube Music (Videos tab filter)
- * Excludes static album Art Tracks, long jukeboxes, mashups, and audio-only uploads.
+ * Fetch REAL 16:9 official / major-label music videos from YouTube Music (Videos tab filter).
+ * Runs queries in parallel for fast startup, persists in localStorage for instant cold loads,
+ * and excludes static Art Tracks, jukeboxes, live streams, vlogs, rhymes, and unofficial uploads.
  */
-export async function fetchTrendingMusicVideosClient(language = 'Hindi') {
-  const langKey = (language || 'Hindi').trim().toLowerCase();
-  const cached = _musicVideosCache.get(langKey);
-  if (cached && (Date.now() - cached.ts) < MUSIC_VIDEOS_CACHE_TTL_MS) {
-    return cached.data;
+export async function fetchTrendingMusicVideosClient(language = 'Mix', forceRefresh = false) {
+  const cleanLang = (language || 'Mix').trim();
+  const langLower = cleanLang.toLowerCase();
+  const langKey = `v3:${langLower}`;
+  const isEnglish = langLower === 'english';
+  const isMix = langLower === 'mix';
+  if (!forceRefresh) {
+    const cached = _musicVideosCache.get(langKey);
+    if (cached && (Date.now() - cached.ts) < MUSIC_VIDEOS_CACHE_TTL_MS) {
+      return cached.data;
+    }
   }
 
-  const queries = [
-    `${language} new official music video`,
-    `trending ${language} music video song`
-  ];
-  const badTitleRe = /\b(jukebox|non[\s-]?stop|mashup|full album|compilation|audio only|lyrical video|lyrics video|playlist|back to back|hour|mins|minutes|1 hour|2 hour)\b/i;
-  const seen = new Set();
-  const videos = [];
+  const querySpecs = isMix
+    ? [
+        { query: 'Bollywood Hit Video Songs T-Series Sony Zee', bucket: 'indian' },
+        { query: 'Top Global Official Music Videos', bucket: 'global' }
+      ]
+    : isEnglish
+      ? [
+          { query: 'Top Global Official Music Videos', bucket: 'global' }
+        ]
+      : langLower === 'hindi'
+        ? [
+            { query: 'Bollywood Hit Video Songs', bucket: 'indian' },
+            { query: 'Arijit Singh Official Video', bucket: 'indian' }
+          ]
+        : [
+            { query: `Top ${cleanLang} Hit Songs Official Music Video`, bucket: 'indian' }
+          ];
 
-  for (const query of queries) {
-    if (videos.length >= 14) break;
+  const badTitleRe = /\b(jukebox|non[\s-]?stop|mashup|full album|compilation|audio only|lyrical video|lyrics video|playlist|back to back|hour|mins|minutes|1 hour|2 hour|station|lofi|lo-fi|slowed|reverb|mixtape|rhymes|nursery|kids|commercials?|reaction|tutorial|karaoke|instrumental|status|whatsapp|shorts?|episode|ep\s*\d+|live recording|8d audio|cover)\b/i;
+  const badChannelRe = /\b(vlogs?|rhymes|kids|lofi|lo-fi|status|reaction|highlights?|clips?|visuals?|muzikvala|limelight|sxycip)\b/i;
+  const officialLabelRe = /\b(vevo|t-series|tseries|sony music|zee music|yrf|yash raj|saregama|tips official|speed records|svf|coke studio|windows|surinder|aditya music|lahari|think music|junglee music|universal music|warner music|atlantic records|republic records|interscope|columbia records|rca records|def jam|hybe|bighit|jyp|smtown|yg entertainment|desi music factory|white hill|geet mp3|eros now|shemaroo|pen movies|times music|dharma|vyrl|ishtar|venus|panorama music|hombale|sun tv|asha audio|eskay movies|anand audio|dbeats|mass appeal india)\b/i;
+
+  const minArtistViews = isEnglish ? 10_000_000 : 5_000_000;
+  const seen = new Set();
+  const tier1 = [];
+  const tier2 = [];
+  const tier3 = [];
+
+  const settled = [];
+  for (let qi = 0; qi < querySpecs.length; qi++) {
+    const { query, bucket } = querySpecs[qi];
+    if (qi > 0) {
+      await new Promise((r) => setTimeout(r, 180));
+    }
     try {
       const payload = {
         context: BROWSER_CONTEXT,
@@ -1921,63 +2008,136 @@ export async function fetchTrendingMusicVideosClient(language = 'Hindi') {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(9000)
       });
-      if (!res.ok) continue;
+      if (!res.ok) {
+        settled.push({ status: 'fulfilled', value: { bucket, sections: [] } });
+        continue;
+      }
       const data = await res.json();
-      const sections =
-        data?.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
+      settled.push({
+        status: 'fulfilled',
+        value: {
+          bucket,
+          sections:
+            data?.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || []
+        }
+      });
+    } catch {
+      settled.push({ status: 'fulfilled', value: { bucket, sections: [] } });
+    }
+  }
 
-      for (const sec of sections) {
-        const contents = sec?.musicShelfRenderer?.contents || [];
-        for (const item of contents) {
-          if (videos.length >= 14) break;
-          const mr = item?.musicResponsiveListItemRenderer;
-          if (!mr) continue;
-          const vid =
-            mr?.playlistItemData?.videoId ||
-            mr?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
-          if (!vid || seen.has(vid)) continue;
+  for (const outcome of settled) {
+    if (outcome.status !== 'fulfilled' || !Array.isArray(outcome.value?.sections)) continue;
+    const bucket = outcome.value.bucket;
+    for (const sec of outcome.value.sections) {
+      const contents = sec?.musicShelfRenderer?.contents || [];
+      for (const item of contents) {
+        const mr = item?.musicResponsiveListItemRenderer;
+        if (!mr) continue;
+        const vid =
+          mr?.playlistItemData?.videoId ||
+          mr?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
+        if (!vid || seen.has(vid)) continue;
 
-          const flex = mr?.flexColumns || [];
-          const titleRuns = flex[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
-          const title = titleRuns.map((r) => r?.text || '').join('').trim();
-          if (!title || badTitleRe.test(title)) continue;
+        const flex = mr?.flexColumns || [];
+        const titleRuns = flex[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+        const title = titleRuns.map((r) => r?.text || '').join('').trim();
+        if (!title || badTitleRe.test(title)) continue;
 
-          const metaRuns = flex[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
-          const durRun = [...metaRuns].reverse().find((r) => /^\d{1,2}:\d{2}(:\d{2})?$/.test((r?.text || '').trim()));
-          const duration = durRun ? durRun.text.trim() : '';
-          const secs = parseDurationSeconds(duration);
-          // Require individual music video length (45s to 10m)
-          if (secs > 0 && (secs < 45 || secs > 600)) continue;
+        const metaRuns = flex[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+        const rawSub = metaRuns.map((r) => r?.text || '').join('');
+        if (/\bwatching\b/i.test(rawSub)) continue;
 
-          const thumbs = mr?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
-          const bestThumb = thumbs[thumbs.length - 1];
-          // Ensure landscape 16:9 video thumbnail (skip square audio art tracks)
-          if (bestThumb?.width && bestThumb?.height && bestThumb.width <= bestThumb.height * 1.15) {
-            continue;
-          }
+        const durRun = [...metaRuns].reverse().find((r) => /^\d{1,2}:\d{2}(:\d{2})?$/.test((r?.text || '').trim()));
+        const duration = durRun ? durRun.text.trim() : '';
+        const secs = parseDurationSeconds(duration);
+        // Require individual music video length when duration is reported (1:30 to 8:30)
+        if (secs > 0 && (secs < 90 || secs > 510)) continue;
 
-          const { artist } = extractBylineArtistAndMeta(metaRuns);
-          const cleanThumb = `https://i.ytimg.com/vi/${vid}/mqdefault.jpg`;
-          seen.add(vid);
-          videos.push({
-            id: vid,
-            title,
-            artist: artist || language,
-            duration,
-            art: bestThumb?.url || cleanThumb,
-            thumb: cleanThumb,
-            genre: language,
-            isMusicVideo: true
-          });
+        const thumbs = mr?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+        const bestThumb = thumbs[thumbs.length - 1];
+        // Ensure landscape 16:9 video thumbnail (skip square audio art tracks)
+        if (bestThumb?.width && bestThumb?.height && bestThumb.width <= bestThumb.height * 1.15) {
+          continue;
+        }
+
+        const { artist } = extractBylineArtistAndMeta(metaRuns);
+        const channelLabel = rawSub.split('•')[0].trim();
+        if (badChannelRe.test(channelLabel) || badChannelRe.test(artist || '')) continue;
+
+        const views = parseViewCount(rawSub);
+        const isVerifiedArtist = metaRuns.some(
+          (r) =>
+            r?.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs
+              ?.browseEndpointContextMusicConfig?.pageType === 'MUSIC_PAGE_TYPE_ARTIST'
+        );
+        const isOfficialLabel = officialLabelRe.test(channelLabel) || officialLabelRe.test(title);
+
+        const cleanThumb = `https://i.ytimg.com/vi/${vid}/mqdefault.jpg`;
+        const entry = {
+          id: vid,
+          title,
+          artist: artist || channelLabel || (bucket === 'indian' ? 'Indian Hit' : 'Global Hit'),
+          duration,
+          art: bestThumb?.url || cleanThumb,
+          thumb: cleanThumb,
+          genre: isMix ? (bucket === 'indian' ? 'Indian' : 'Global') : cleanLang,
+          isMusicVideo: true,
+          _bucket: bucket
+        };
+        seen.add(vid);
+        const bucketMinViews = bucket === 'global' ? 10_000_000 : minArtistViews;
+        if ((isVerifiedArtist && views >= bucketMinViews) || (isOfficialLabel && views >= 1_000_000)) {
+          tier1.push(entry);
+        } else if (isVerifiedArtist && views >= 2_000_000) {
+          tier2.push(entry);
+        } else if (isVerifiedArtist || isOfficialLabel) {
+          tier3.push(entry);
         }
       }
-    } catch {
-      // Try next query
     }
+  }
+
+  const rawVideos =
+    tier1.length >= 6
+      ? tier1
+      : tier1.length + tier2.length >= 4
+        ? [...tier1, ...tier2]
+        : [...tier1, ...tier2, ...tier3];
+
+  const shuffleArr = (arr) => {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+
+  let videos = [];
+  if (isMix) {
+    let indian = rawVideos.filter((v) => v._bucket === 'indian');
+    let global = rawVideos.filter((v) => v._bucket === 'global');
+    if (forceRefresh) {
+      indian = shuffleArr(indian);
+      global = shuffleArr(global);
+    }
+    // Interleave Indian hits (majority ~2:1) with Global VEVO hits
+    let ii = 0;
+    let gi = 0;
+    while (videos.length < 14 && (ii < indian.length || gi < global.length)) {
+      if (ii < indian.length) videos.push(indian[ii++]);
+      if (videos.length < 14 && ii < indian.length) videos.push(indian[ii++]);
+      if (videos.length < 14 && gi < global.length) videos.push(global[gi++]);
+    }
+  } else {
+    const pool = forceRefresh ? shuffleArr(rawVideos) : [...rawVideos];
+    videos = pool.slice(0, 14);
   }
 
   if (videos.length > 0) {
     _musicVideosCache.set(langKey, { ts: Date.now(), data: videos });
+    persistMusicVideos(langLower, videos);
   }
   return videos;
 }

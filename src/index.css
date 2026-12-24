@@ -4305,6 +4305,32 @@ body {
   min-width: 0;
 }
 
+.sonicview-video-skeleton {
+  background: linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(255,255,255,0.12) 50%, rgba(255,255,255,0.05) 75%);
+  background-size: 200% 100%;
+  animation: svVideoShimmer 1.35s ease-in-out infinite;
+}
+
+.sonicview-video-skeleton-line {
+  height: 12px;
+  width: 78%;
+  margin-top: 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.sonicview-video-skeleton-line.is-short {
+  height: 10px;
+  width: 48%;
+  margin-top: 6px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+@keyframes svVideoShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 .sonicview-video-modal-actions {
   display: flex;
   align-items: center;

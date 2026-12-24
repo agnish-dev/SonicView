@@ -4059,9 +4059,11 @@ public class SonicViewPlaybackService extends Service {
     }
     private final ConcurrentHashMap<String, CachedVideoStreams> videoStreamCache = new ConcurrentHashMap<>();
 
-    private JSONObject extractVideoStreamsFromStreamingData(JSONObject streamingData, String source) {
+    private JSONObject extractVideoStreamsFromStreamingData(JSONObject streamingData, String source, int preferredHeight) {
         if (streamingData == null) return null;
         try {
+            int maxPref = (preferredHeight == 480 || preferredHeight == 720 || preferredHeight == 1080)
+                ? preferredHeight : 720;
             String muxedUrl = "";
             int muxedWidth = 0;
             int muxedHeight = 0;
@@ -4076,7 +4078,7 @@ public class SonicViewPlaybackService extends Service {
                     String url = f.optString("url", "");
                     if (url.isEmpty() || !mime.startsWith("video/mp4")) continue;
                     int h = f.optInt("height", 0);
-                    if (h > muxedHeight && h <= 720) {
+                    if (h > muxedHeight && h <= maxPref) {
                         if (probeStreamPlayable(url, CHROME_MOBILE_UA, true)) {
                             muxedUrl = url;
                             muxedWidth = f.optInt("width", 0);
@@ -4106,7 +4108,7 @@ public class SonicViewPlaybackService extends Service {
                 }
             }
 
-            // Sort video candidates: preview prefers 360p -> 240p -> 480p -> 720p; full prefers 720p -> 480p -> 360p -> 240p
+            // Sort video candidates: preview stays lightweight (360p -> 240p -> 480p); full respects user's 480p / 720p / 1080p setting
             String previewUrl = "";
             String videoUrl = "";
             int bestWidth = muxedWidth;
@@ -4121,20 +4123,20 @@ public class SonicViewPlaybackService extends Service {
                             String u = f.optString("url", "");
                             if (!u.isEmpty() && probeStreamPlayable(u, CHROME_MOBILE_UA, true)) {
                                 previewUrl = u;
-                                if (videoUrl.isEmpty()) {
-                                    videoUrl = u;
-                                    bestWidth = f.optInt("width", 0);
-                                    bestHeight = targetH;
-                                }
                                 break;
                             }
                         }
                     }
                 }
 
-                int[] fullPref = {720, 480, 360, 240};
+                int[] fullPref = maxPref == 1080
+                    ? new int[]{1080, 720, 480, 360, 240}
+                    : maxPref == 480
+                        ? new int[]{480, 360, 240, 720}
+                        : new int[]{720, 480, 360, 240, 1080};
+
                 for (int targetH : fullPref) {
-                    if (targetH <= bestHeight && !videoUrl.isEmpty()) break;
+                    if (!videoUrl.isEmpty()) break;
                     for (JSONObject f : h264Videos) {
                         if (f.optInt("height", 0) == targetH) {
                             String u = f.optString("url", "");
@@ -4147,7 +4149,6 @@ public class SonicViewPlaybackService extends Service {
                             }
                         }
                     }
-                    if (!videoUrl.isEmpty() && bestHeight >= targetH) break;
                 }
             }
 
@@ -4196,14 +4197,21 @@ public class SonicViewPlaybackService extends Service {
     }
 
     public JSONObject resolveVideoStreamsNative(String videoId) {
+        return resolveVideoStreamsNative(videoId, 720);
+    }
+
+    public JSONObject resolveVideoStreamsNative(String videoId, int preferredHeight) {
         JSONObject fail = new JSONObject();
         if (videoId == null || videoId.trim().isEmpty()) {
             try { fail.put("ok", false); fail.put("error", "Missing videoId"); } catch (Exception ignored) {}
             return fail;
         }
+        int safePref = (preferredHeight == 480 || preferredHeight == 720 || preferredHeight == 1080)
+            ? preferredHeight : 720;
         String cleanId = videoId.trim();
+        String cacheKey = cleanId + "@" + safePref;
         long now = System.currentTimeMillis();
-        CachedVideoStreams cached = videoStreamCache.get(cleanId);
+        CachedVideoStreams cached = videoStreamCache.get(cacheKey);
         if (cached != null && (now - cached.cachedAtMs) < VIDEO_STREAM_CACHE_TTL_MS) {
             return cached.payload;
         }
@@ -4245,10 +4253,10 @@ public class SonicViewPlaybackService extends Service {
                     JSONObject json = new JSONObject(resp.body().string());
                     JSONObject ps = json.optJSONObject("playabilityStatus");
                     if (ps != null && "OK".equals(ps.optString("status"))) {
-                        JSONObject extracted = extractVideoStreamsFromStreamingData(json.optJSONObject("streamingData"), "VISIONOS");
+                        JSONObject extracted = extractVideoStreamsFromStreamingData(json.optJSONObject("streamingData"), "VISIONOS", safePref);
                         if (extracted != null) {
                             extracted.put("videoId", cleanId);
-                            cacheVideoStreams(cleanId, extracted, now);
+                            cacheVideoStreams(cacheKey, extracted, now);
                             return extracted;
                         }
                     }
@@ -4282,10 +4290,10 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(respText);
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
-                    JSONObject extracted = extractVideoStreamsFromStreamingData(json.optJSONObject("streamingData"), "ANDROID");
+                    JSONObject extracted = extractVideoStreamsFromStreamingData(json.optJSONObject("streamingData"), "ANDROID", safePref);
                     if (extracted != null) {
                         extracted.put("videoId", cleanId);
-                        cacheVideoStreams(cleanId, extracted, now);
+                        cacheVideoStreams(cacheKey, extracted, now);
                         return extracted;
                     }
                 }

@@ -11,6 +11,7 @@ import {
   Trash2, 
   Download, 
   Upload, 
+  Share2,
   Sparkles, 
   RotateCcw,
   Zap,
@@ -23,15 +24,22 @@ import {
 } from 'lucide-react';
 import { 
   ACCENT_COLORS,
+  VIDEO_QUALITY_OPTIONS,
+  normalizeVideoQuality,
   REGION_OPTIONS, 
   DEFAULT_STREAM_CACHE_MB,
   clampStreamCacheLimitMb,
   formatCacheMb,
   formatBytesCompact,
   buildBackupPayload,
-  restoreBackupPayload,
+  restoreBackupPayloadAsync,
   exportLibraryBackup, 
-  importLibraryBackup 
+  importLibraryBackup,
+  pickAndImportNativeBackup,
+  isNativeBackupOpenAvailable,
+  isNativeBackupShareAvailable,
+  shareLibraryBackup,
+  formatBackupSummary
 } from './utils/settings.js';
 import { 
   getStoredUser, 
@@ -61,6 +69,8 @@ export default function Settings({
   const [updateCheckState, setUpdateCheckState] = useState({ status: 'idle', info: null, error: null });
   const [nativeUpdateStatus, setNativeUpdateStatus] = useState(null);
   const [driveSyncBusy, setDriveSyncBusy] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [lastBackupStatus, setLastBackupStatus] = useState(null);
   const [cacheUsageBytes, setCacheUsageBytes] = useState(null);
   const [cacheLimitDraftMb, setCacheLimitDraftMb] = useState(() => {
     try {
@@ -236,25 +246,97 @@ export default function Settings({
     }
   };
 
-  const handleExportBackup = () => {
-    const ok = exportLibraryBackup();
-    if (ok) {
-      showToast('Library backup exported to downloads!');
-    } else {
-      showToast('Export failed.');
+  const handleExportBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    try {
+      const result = await exportLibraryBackup();
+      if (result?.cancelled) {
+        return;
+      }
+      if (result?.ok) {
+        const summary = formatBackupSummary(result.counts);
+        setLastBackupStatus({
+          type: 'export',
+          fileName: result.fileName,
+          location: result.location,
+          counts: result.counts,
+          jsonString: result.jsonString,
+          message: `Saved ${summary} to ${result.location}`
+        });
+        showToast(`Backup saved: ${result.location}`);
+      } else {
+        setLastBackupStatus({
+          type: 'error',
+          message: result?.error || 'Export failed. Please try again.'
+        });
+        showToast(result?.error || 'Export failed.');
+      }
+    } catch (err) {
+      const msg = err?.message || 'Export failed.';
+      setLastBackupStatus({ type: 'error', message: msg });
+      showToast(msg);
+    } finally {
+      setBackupBusy(false);
     }
+  };
+
+  const handleImportButtonClick = async () => {
+    if (backupBusy) return;
+    if (isNativeBackupOpenAvailable()) {
+      setBackupBusy(true);
+      try {
+        const result = await pickAndImportNativeBackup();
+        if (result?.cancelled) return;
+        if (result?.ok) {
+          const summary = formatBackupSummary(result.summary);
+          setLastBackupStatus({
+            type: 'import',
+            fileName: result.fileName,
+            message: `Restored ${summary}`
+          });
+          showToast(`Restored ${summary}!`);
+          if (onRefreshData) onRefreshData();
+        } else {
+          setLastBackupStatus({
+            type: 'error',
+            message: result?.error || 'Could not import backup file.'
+          });
+          showToast(result?.error || 'Import failed.');
+        }
+      } catch (err) {
+        const msg = err?.message || 'Invalid backup file.';
+        setLastBackupStatus({ type: 'error', message: msg });
+        showToast(msg);
+      } finally {
+        setBackupBusy(false);
+      }
+      return;
+    }
+    if (fileInputRef.current) fileInputRef.current.click();
   };
 
   const handleFileImport = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setBackupBusy(true);
     try {
-      await importLibraryBackup(file);
-      showToast('Library backup restored successfully!');
+      const restored = await importLibraryBackup(file);
+      const summary = formatBackupSummary(restored?.summary);
+      setLastBackupStatus({
+        type: 'import',
+        fileName: file.name,
+        message: `Restored ${summary}`
+      });
+      showToast(`Restored ${summary}!`);
       if (onRefreshData) onRefreshData();
-      if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err) {
-      showToast('Invalid backup file.');
+      const msg = err?.message || 'Invalid backup file.';
+      setLastBackupStatus({ type: 'error', message: msg });
+      showToast(msg);
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setBackupBusy(false);
     }
   };
 
@@ -276,8 +358,8 @@ export default function Settings({
     setDriveSyncBusy(true);
     try {
       const payload = await restoreFromGoogleDrive();
-      restoreBackupPayload(payload);
-      showToast('Restored library & Music DNA from Google Drive!');
+      const restored = await restoreBackupPayloadAsync(payload);
+      showToast(`Restored ${formatBackupSummary(restored?.summary)} from Google Drive!`);
       if (onRefreshData) onRefreshData();
     } catch (err) {
       showToast(err?.message || 'Google Drive restore failed.');
@@ -361,9 +443,6 @@ export default function Settings({
                       <div style={{ fontSize: '1rem', fontWeight: 700, color: '#fff', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         {currentUser.name}
                         <CheckCircle2 size={14} color="#10b981" />
-                      </div>
-                      <div style={{ fontSize: '0.8rem', color: 'rgba(255, 255, 255, 0.6)' }}>
-                        {currentUser.email}
                       </div>
                     </div>
                   </div>
@@ -471,7 +550,7 @@ export default function Settings({
                       }}
                       title={accent.label}
                     >
-                      {isSelected && <Check size={18} color="#000" strokeWidth={3} />}
+                      {isSelected && <Check size={18} color={accent.contrast || (isWhiteSwatch ? '#000000' : '#ffffff')} strokeWidth={3} />}
                     </button>
                   );
                 })}
@@ -538,6 +617,35 @@ export default function Settings({
                 <option value="high">High Fidelity (256k Opus)</option>
                 <option value="lossless">Studio Master (FLAC / Lossless)</option>
               </select>
+            </div>
+
+            {/* Video Playback Quality */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '1rem', paddingBottom: '12px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+              <div>
+                <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Video Playback Quality</div>
+                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>
+                  {(VIDEO_QUALITY_OPTIONS.find(o => o.id === normalizeVideoQuality(settings.videoQuality)) || VIDEO_QUALITY_OPTIONS[1]).desc}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                {VIDEO_QUALITY_OPTIONS.map(opt => {
+                  const active = normalizeVideoQuality(settings.videoQuality) === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        onUpdateSetting('videoQuality', opt.id);
+                        showToast(`Video quality set to ${opt.label}`);
+                      }}
+                      className={`sonicview-chip ${active ? 'active' : ''}`}
+                      style={{ fontSize: '0.76rem', padding: '5px 12px', fontWeight: 700 }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Crossfade */}
@@ -825,48 +933,100 @@ export default function Settings({
             </div>
 
             {/* Export & Import Backup + Optional Google Drive Sync */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <div>
-                <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Backup & Restore Library</div>
-                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>Export/restore playlists, favorites, stats, history &amp; settings</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Backup & Restore Library</div>
+                  <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>Saves all playlists (every song), favorites, history, stats &amp; settings to phone storage</div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button 
+                    type="button"
+                    onClick={handleExportBackup}
+                    disabled={backupBusy}
+                    className="sonicview-shelf-action-btn"
+                  >
+                    <Download size={13} /> {backupBusy ? 'Working...' : 'Export JSON'}
+                  </button>
+                  <button 
+                    type="button"
+                    onClick={handleImportButtonClick}
+                    disabled={backupBusy}
+                    className="sonicview-shelf-action-btn"
+                    style={{ background: 'rgba(255,255,255,0.1)' }}
+                  >
+                    <Upload size={13} /> Import JSON
+                  </button>
+                  {canUseGoogleDriveBackup() && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleDriveBackup}
+                        disabled={driveSyncBusy}
+                        className="sonicview-shelf-action-btn"
+                      >
+                        <Upload size={13} /> {driveSyncBusy ? 'Syncing...' : 'Drive Backup'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDriveRestore}
+                        disabled={driveSyncBusy}
+                        className="sonicview-shelf-action-btn"
+                      >
+                        <Download size={13} /> Drive Restore
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button 
-                  onClick={handleExportBackup}
-                  className="sonicview-shelf-action-btn"
+
+              {lastBackupStatus && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                    flexWrap: 'wrap',
+                    padding: '10px 12px',
+                    borderRadius: '12px',
+                    fontSize: '0.78rem',
+                    lineHeight: 1.4,
+                    background:
+                      lastBackupStatus.type === 'error'
+                        ? 'rgba(255, 85, 85, 0.12)'
+                        : 'rgba(16, 185, 129, 0.12)',
+                    border:
+                      lastBackupStatus.type === 'error'
+                        ? '1px solid rgba(255, 85, 85, 0.35)'
+                        : '1px solid rgba(16, 185, 129, 0.35)',
+                    color: lastBackupStatus.type === 'error' ? '#ff9b9b' : '#a7f3d0'
+                  }}
                 >
-                  <Download size={13} /> Export JSON
-                </button>
-                <button 
-                  onClick={() => fileInputRef.current && fileInputRef.current.click()}
-                  className="sonicview-shelf-action-btn"
-                  style={{ background: 'rgba(255,255,255,0.1)' }}
-                >
-                  <Upload size={13} /> Import JSON
-                </button>
-                {canUseGoogleDriveBackup() && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleDriveBackup}
-                      disabled={driveSyncBusy}
-                      className="sonicview-shelf-action-btn"
-                      style={{ background: 'rgba(16, 185, 129, 0.16)', borderColor: 'rgba(16, 185, 129, 0.35)', color: '#34d399' }}
-                    >
-                      <Upload size={13} /> {driveSyncBusy ? 'Syncing...' : 'Drive Backup'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDriveRestore}
-                      disabled={driveSyncBusy}
-                      className="sonicview-shelf-action-btn"
-                      style={{ background: 'rgba(56, 189, 248, 0.14)', borderColor: 'rgba(56, 189, 248, 0.35)', color: '#38bdf8' }}
-                    >
-                      <Download size={13} /> Drive Restore
-                    </button>
-                  </>
-                )}
-              </div>
+                  <span style={{ flex: 1, minWidth: '180px' }}>{lastBackupStatus.message}</span>
+                  {lastBackupStatus.type === 'export' &&
+                    lastBackupStatus.jsonString &&
+                    isNativeBackupShareAvailable() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ok = shareLibraryBackup(lastBackupStatus.fileName, lastBackupStatus.jsonString);
+                          if (!ok) showToast('Could not open share sheet.');
+                        }}
+                        className="sonicview-chip"
+                        style={{
+                          fontSize: '0.74rem',
+                          padding: '5px 12px',
+                          background: 'rgba(16, 185, 129, 0.2)',
+                          borderColor: 'rgba(16, 185, 129, 0.45)',
+                          color: '#fff'
+                        }}
+                      >
+                        <Share2 size={12} /> Share JSON
+                      </button>
+                    )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -976,14 +1136,17 @@ export default function Settings({
         <div
           style={{
             textAlign: 'center',
-            fontSize: '0.8rem',
-            fontWeight: 600,
-            letterSpacing: '0.04em',
+            fontSize: '0.78rem',
+            fontWeight: 500,
+            lineHeight: 1.55,
+            letterSpacing: '0.01em',
             color: 'rgba(255, 255, 255, 0.5)',
-            padding: '18px 0 8px'
+            maxWidth: '520px',
+            margin: '0 auto',
+            padding: '18px 16px 10px'
           }}
         >
-          Developed by Agnish
+          SonicView is an open-source music experience developed by <strong style={{ color: 'rgba(255, 255, 255, 0.88)', fontWeight: 700 }}>Agnish</strong>, built with a passion for music, innovation, and community-driven development. Developers are warmly encouraged to contribute, collaborate, and help shape the future of SonicView.
         </div>
 
       </div>

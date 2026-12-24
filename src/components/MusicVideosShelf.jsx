@@ -18,35 +18,49 @@ const _resolvedVideoCache = new Map();
 const _inflightResolves = new Map();
 const CACHE_TTL_MS = 40 * 60 * 1000;
 
-function getCachedVideoStream(videoId) {
-  const hit = _resolvedVideoCache.get(videoId);
+function normalizeQual(q) {
+  const n = parseInt(q, 10);
+  return n === 480 || n === 720 || n === 1080 ? n : 720;
+}
+
+function getCachedVideoStream(videoId, preferredHeight = 720) {
+  const key = `${videoId}@${normalizeQual(preferredHeight)}`;
+  const hit = _resolvedVideoCache.get(key);
   if (!hit) return null;
   if (Date.now() - hit.ts > CACHE_TTL_MS) {
-    _resolvedVideoCache.delete(videoId);
+    _resolvedVideoCache.delete(key);
     return null;
   }
   return hit.data;
 }
 
-async function resolveVideoStream(videoId) {
+async function resolveVideoStream(videoId, preferredHeight = 720) {
   if (!videoId) return { ok: false };
-  const cached = getCachedVideoStream(videoId);
+  const safeQ = normalizeQual(preferredHeight);
+  const key = `${videoId}@${safeQ}`;
+  const cached = getCachedVideoStream(videoId, safeQ);
   if (cached) return cached;
 
-  if (_inflightResolves.has(videoId)) {
-    return _inflightResolves.get(videoId);
+  if (_inflightResolves.has(key)) {
+    return _inflightResolves.get(key);
   }
 
-  const canUseNative =
+  const hasQualityMethod =
+    isNativeAndroidBridge() && typeof window.AndroidAudio?.resolveVideoStreamWithQualityAsync === 'function';
+  const hasLegacyMethod =
     isNativeAndroidBridge() && typeof window.AndroidAudio?.resolveVideoStreamAsync === 'function';
-  if (!canUseNative) {
+  if (!hasQualityMethod && !hasLegacyMethod) {
     return { ok: false, fallbackEmbed: true };
   }
 
-  const promise = callNativeAsync('resolveVideoStreamAsync', [videoId], 15000)
+  const promise = (
+    hasQualityMethod
+      ? callNativeAsync('resolveVideoStreamWithQualityAsync', [videoId, safeQ], 15000)
+      : callNativeAsync('resolveVideoStreamAsync', [videoId], 15000)
+  )
     .then((res) => {
       if (res && res.ok && (res.muxedUrl || res.previewUrl || res.videoUrl)) {
-        _resolvedVideoCache.set(videoId, { ts: Date.now(), data: res });
+        _resolvedVideoCache.set(key, { ts: Date.now(), data: res });
         if (_resolvedVideoCache.size > 40) {
           const oldest = _resolvedVideoCache.keys().next().value;
           if (oldest) _resolvedVideoCache.delete(oldest);
@@ -57,10 +71,10 @@ async function resolveVideoStream(videoId) {
     })
     .catch(() => ({ ok: false, fallbackEmbed: true }))
     .finally(() => {
-      _inflightResolves.delete(videoId);
+      _inflightResolves.delete(key);
     });
 
-  _inflightResolves.set(videoId, promise);
+  _inflightResolves.set(key, promise);
   return promise;
 }
 
@@ -81,6 +95,7 @@ function InlineVideoCard({
   isActive,
   canAutoPlay,
   isMuted,
+  videoQuality = '720',
   onToggleMute,
   onOpenModal,
   onPauseBackgroundAudio,
@@ -88,7 +103,7 @@ function InlineVideoCard({
 }) {
   const videoRef = useRef(null);
   const audioRef = useRef(null);
-  const [streamData, setStreamData] = useState(() => getCachedVideoStream(vid.id));
+  const [streamData, setStreamData] = useState(() => getCachedVideoStream(vid.id, videoQuality));
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [isVideoFailed, setIsVideoFailed] = useState(false);
 
@@ -100,12 +115,12 @@ function InlineVideoCard({
       return;
     }
     let cancelled = false;
-    const cached = getCachedVideoStream(vid.id);
+    const cached = getCachedVideoStream(vid.id, videoQuality);
     if (cached) {
       setStreamData(cached);
       return;
     }
-    resolveVideoStream(vid.id).then((res) => {
+    resolveVideoStream(vid.id, videoQuality).then((res) => {
       if (cancelled) return;
       if (res?.ok && (res.muxedUrl || res.previewUrl || res.videoUrl)) {
         setStreamData(res);
@@ -116,7 +131,7 @@ function InlineVideoCard({
     return () => {
       cancelled = true;
     };
-  }, [shouldLoadInline, vid.id]);
+  }, [shouldLoadInline, vid.id, videoQuality]);
 
   const inlineVideoUrl = streamData?.muxedUrl || streamData?.previewUrl || streamData?.videoUrl || '';
   const inlineAudioUrl = !streamData?.muxedUrl ? (streamData?.audioUrl || '') : '';
@@ -286,6 +301,8 @@ function InlineVideoCard({
  */
 export function MusicVideosShelf({
   videos,
+  isLoading = false,
+  videoQuality = '720',
   isHomeVisible,
   onOpenModal,
   onPauseBackgroundAudio,
@@ -392,7 +409,31 @@ export function MusicVideosShelf({
     });
   }, [onPauseBackgroundAudio]);
 
-  if (!videos || videos.length === 0) return null;
+  if ((!videos || videos.length === 0) && !isLoading) return null;
+
+  if (!videos || videos.length === 0) {
+    return (
+      <div ref={shelfRef}>
+        <div className="sonicview-shelf-header">
+          <div className="sonicview-shelf-title-wrap">
+            <span className="sonicview-shelf-eyebrow">TRENDING NOW</span>
+            <h2 className="sonicview-shelf-title">
+              <Video size={19} color="var(--accent-color)" /> Music with videos
+            </h2>
+          </div>
+        </div>
+        <div className="sonicview-carousel sonicview-video-carousel">
+          {[0, 1].map((idx) => (
+            <div key={`video-skel-${idx}`} className="sonicview-video-card">
+              <div className="sonicview-video-thumb-box sonicview-video-skeleton" />
+              <div className="sonicview-video-skeleton-line" />
+              <div className="sonicview-video-skeleton-line is-short" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   const canAutoPlay = isHomeVisible && isShelfInView && isPageVisible && isOnline;
 
@@ -419,6 +460,7 @@ export function MusicVideosShelf({
             isActive={idx === activeIndex}
             canAutoPlay={canAutoPlay}
             isMuted={isMuted}
+            videoQuality={videoQuality}
             onToggleMute={handleToggleMute}
             onOpenModal={onOpenModal}
             onPauseBackgroundAudio={onPauseBackgroundAudio}
@@ -434,16 +476,21 @@ export function MusicVideosShelf({
  * In-app native video player modal (H.264 MP4 + synced AAC/Opus audio).
  * Falls back cleanly to YouTube embed iframe only if direct stream resolution fails.
  */
-export function MusicVideoModal({ video, initialStreamData, onClose, onPlayAudioOnly }) {
+export function MusicVideoModal({ video, initialStreamData, videoQuality = '720', onClose, onPlayAudioOnly }) {
   const videoRef = useRef(null);
   const audioRef = useRef(null);
   const wrapRef = useRef(null);
 
   const [streamData, setStreamData] = useState(
-    () => initialStreamData || getCachedVideoStream(video?.id)
+    () => (initialStreamData?.ok && Number(initialStreamData.height) === normalizeQual(videoQuality))
+      ? initialStreamData
+      : getCachedVideoStream(video?.id, videoQuality)
   );
   const [isLoading, setIsLoading] = useState(
-    () => !(initialStreamData?.ok || getCachedVideoStream(video?.id)?.ok)
+    () => !(
+      (initialStreamData?.ok && Number(initialStreamData.height) === normalizeQual(videoQuality)) ||
+      getCachedVideoStream(video?.id, videoQuality)?.ok
+    )
   );
   const [useEmbedFallback, setUseEmbedFallback] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
@@ -456,9 +503,7 @@ export function MusicVideoModal({ video, initialStreamData, onClose, onPlayAudio
     if (!video?.id) return;
     let cancelled = false;
 
-    const existing = initialStreamData?.ok
-      ? initialStreamData
-      : getCachedVideoStream(video.id);
+    const existing = getCachedVideoStream(video.id, videoQuality);
 
     if (existing) {
       setStreamData(existing);
@@ -469,7 +514,7 @@ export function MusicVideoModal({ video, initialStreamData, onClose, onPlayAudio
 
     setIsLoading(true);
     setUseEmbedFallback(false);
-    resolveVideoStream(video.id).then((res) => {
+    resolveVideoStream(video.id, videoQuality).then((res) => {
       if (cancelled) return;
       setIsLoading(false);
       if (res?.ok && (res.muxedUrl || res.videoUrl || res.previewUrl)) {
@@ -482,7 +527,7 @@ export function MusicVideoModal({ video, initialStreamData, onClose, onPlayAudio
     return () => {
       cancelled = true;
     };
-  }, [video?.id, initialStreamData]);
+  }, [video?.id, videoQuality]);
 
   const videoUrl = streamData?.muxedUrl || streamData?.videoUrl || streamData?.previewUrl || '';
   const audioUrl = !streamData?.muxedUrl ? (streamData?.audioUrl || '') : '';
@@ -564,7 +609,10 @@ export function MusicVideoModal({ video, initialStreamData, onClose, onPlayAudio
         <div className="sonicview-video-modal-header">
           <div style={{ minWidth: 0, flex: 1 }}>
             <div className="sonicview-video-modal-title">{video.title}</div>
-            <div className="sonicview-video-modal-artist">{video.artist}</div>
+            <div className="sonicview-video-modal-artist">
+              {video.artist}
+              {streamData?.height ? ` • ${streamData.height}p` : ''}
+            </div>
           </div>
           <button
             type="button"

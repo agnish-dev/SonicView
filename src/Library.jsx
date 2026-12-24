@@ -27,6 +27,12 @@ import {
   fetchUserGooglePlaylists, 
   fetchGooglePlaylistTracks 
 } from './utils/auth.js';
+import {
+  importLibraryBackup,
+  pickAndImportNativeBackup,
+  isNativeBackupOpenAvailable,
+  formatBackupSummary
+} from './utils/settings.js';
 import { 
   Play, 
   Trash2, 
@@ -54,7 +60,8 @@ import {
   Clock,
   Flame,
   Award,
-  Headphones
+  Headphones,
+  Upload
 } from 'lucide-react';
 
 function BlobTrackArt({ track }) {
@@ -259,10 +266,46 @@ export default function Library({
   };
 
   const fileInputRef = useRef(null);
+  const backupFileInputRef = useRef(null);
 
   const showToast = (msg) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3200);
+  };
+
+  const handleRestoreBackupClick = async () => {
+    if (isNativeBackupOpenAvailable()) {
+      try {
+        const result = await pickAndImportNativeBackup();
+        if (result?.cancelled) return;
+        if (result?.ok) {
+          await loadAllData();
+          if (onTasteUpdated) onTasteUpdated();
+          showToast(`Restored ${formatBackupSummary(result.summary)}!`);
+        } else {
+          showToast(result?.error || 'Could not restore backup file.');
+        }
+      } catch (err) {
+        showToast(err?.message || 'Invalid backup file.');
+      }
+      return;
+    }
+    if (backupFileInputRef.current) backupFileInputRef.current.click();
+  };
+
+  const handleBackupFileSelected = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const restored = await importLibraryBackup(file);
+      await loadAllData();
+      if (onTasteUpdated) onTasteUpdated();
+      showToast(`Restored ${formatBackupSummary(restored?.summary)}!`);
+    } catch (err) {
+      showToast(err?.message || 'Invalid backup file.');
+    } finally {
+      if (backupFileInputRef.current) backupFileInputRef.current.value = '';
+    }
   };
 
   const loadAllData = async () => {
@@ -295,6 +338,10 @@ export default function Library({
       setSelectedPlaylist(prev => (prev ? updated.find(p => p.id === prev.id) || prev : null));
     };
     window.addEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
+    const handleFavoritesUpdated = () => setFavorites(getFavorites() || []);
+    window.addEventListener('sonicview_favorites_updated', handleFavoritesUpdated);
+    const handleBackupRestored = () => { loadAllData(); };
+    window.addEventListener('sonicview_backup_restored', handleBackupRestored);
     const handleStatsUpdated = () => setStatsSummary(getListeningStatsSummary());
     window.addEventListener('sonicview_stats_updated', handleStatsUpdated);
     const handleDownloadsUpdated = async () => {
@@ -316,6 +363,8 @@ export default function Library({
     window.addEventListener('sonicview_force_downloaded_tab', handleForceDownloaded);
     return () => {
       window.removeEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
+      window.removeEventListener('sonicview_favorites_updated', handleFavoritesUpdated);
+      window.removeEventListener('sonicview_backup_restored', handleBackupRestored);
       window.removeEventListener('sonicview_stats_updated', handleStatsUpdated);
       window.removeEventListener('sonicview_downloads_updated', handleDownloadsUpdated);
       window.removeEventListener('sonicview_force_downloaded_tab', handleForceDownloaded);
@@ -602,6 +651,15 @@ export default function Library({
         onChange={handleFileUpload} 
       />
 
+      {/* Hidden File Input for JSON Backup Restore (web fallback) */}
+      <input
+        ref={backupFileInputRef}
+        type="file"
+        accept=".json"
+        style={{ display: 'none' }}
+        onChange={handleBackupFileSelected}
+      />
+
       {/* Header View: If viewing a single playlist */}
       {selectedPlaylist ? (
         <div style={{ marginBottom: '1.5rem' }}>
@@ -837,6 +895,13 @@ export default function Library({
                   style={{ background: 'rgba(255, 255, 255, 0.10)', borderColor: 'rgba(255, 255, 255, 0.65)', color: '#ffffff', padding: '10px 18px' }}
                 >
                   <Plus size={16} /> Import YouTube Playlist
+                </button>
+                <button
+                  className="sonicview-shelf-action-btn"
+                  onClick={handleRestoreBackupClick}
+                  style={{ background: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.4)', color: '#34d399', padding: '10px 18px' }}
+                >
+                  <Upload size={16} /> Restore Backup (.json)
                 </button>
               </div>
             </div>

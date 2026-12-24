@@ -2,12 +2,15 @@ package com.sonicview.app;
 
 import android.Manifest;
 import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.database.Cursor;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -15,9 +18,12 @@ import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
@@ -36,6 +42,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -76,6 +83,13 @@ public class MainActivity extends BridgeActivity {
     );
     private OkHttpClient bridgeHttpClient;
     private ActivityResultLauncher<Intent> ytLoginLauncher;
+    private ActivityResultLauncher<Intent> saveBackupLauncher;
+    private ActivityResultLauncher<Intent> openBackupLauncher;
+    private volatile String pendingSaveBackupRequestId = null;
+    private volatile String pendingSaveBackupFileName = null;
+    private volatile String pendingSaveBackupContent = null;
+    private volatile String pendingOpenBackupRequestId = null;
+    private static final int MAX_BACKUP_READ_BYTES = 50 * 1024 * 1024;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -122,6 +136,74 @@ public class MainActivity extends BridgeActivity {
                 } else {
                     sendAuthEvent("");
                 }
+            }
+        );
+
+        saveBackupLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                final String reqId = pendingSaveBackupRequestId;
+                final String fallbackName = pendingSaveBackupFileName;
+                final String content = pendingSaveBackupContent;
+                pendingSaveBackupRequestId = null;
+                pendingSaveBackupFileName = null;
+                pendingSaveBackupContent = null;
+                if (reqId == null) return;
+
+                if (result.getResultCode() != RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+                    sendBackupResult(reqId, false, true, "Save cancelled.", null, null, null, null);
+                    return;
+                }
+                final Uri uri = result.getData().getData();
+                submitAsyncBridgeTask(reqId, () -> {
+                    try {
+                        byte[] bytes = (content != null ? content : "{}").getBytes(StandardCharsets.UTF_8);
+                        try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                            if (os == null) throw new IOException("Could not open destination file for writing.");
+                            os.write(bytes);
+                            os.flush();
+                        }
+                        String resolvedName = queryDisplayName(uri, fallbackName != null ? fallbackName : "SonicView_Backup.json");
+                        JSONObject out = new JSONObject();
+                        out.put("ok", true);
+                        out.put("fileName", resolvedName);
+                        out.put("location", resolvedName);
+                        out.put("uri", uri.toString());
+                        out.put("savedVia", "saf");
+                        out.put("bytes", bytes.length);
+                        sendAsyncBridgeResult(reqId, out.toString());
+                    } catch (Exception e) {
+                        sendBackupResult(reqId, false, false, e.getMessage() != null ? e.getMessage() : "Failed to save backup file.", null, null, null, null);
+                    }
+                });
+            }
+        );
+
+        openBackupLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                final String reqId = pendingOpenBackupRequestId;
+                pendingOpenBackupRequestId = null;
+                if (reqId == null) return;
+
+                if (result.getResultCode() != RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+                    sendBackupResult(reqId, false, true, "File selection cancelled.", null, null, null, null);
+                    return;
+                }
+                final Uri uri = result.getData().getData();
+                submitAsyncBridgeTask(reqId, () -> {
+                    try {
+                        String fileName = queryDisplayName(uri, "SonicView_Backup.json");
+                        String text = readUriUtf8Bounded(uri, MAX_BACKUP_READ_BYTES);
+                        JSONObject out = new JSONObject();
+                        out.put("ok", true);
+                        out.put("fileName", fileName);
+                        out.put("content", text);
+                        sendAsyncBridgeResult(reqId, out.toString());
+                    } catch (Exception e) {
+                        sendBackupResult(reqId, false, false, e.getMessage() != null ? e.getMessage() : "Failed to read backup file.", null, null, null, null);
+                    }
+                });
             }
         );
 
@@ -318,6 +400,99 @@ public class MainActivity extends BridgeActivity {
             };
             connectivityManager.registerDefaultNetworkCallback(networkCallback);
         } catch (Throwable ignored) {}
+    }
+
+    private static String sanitizeBackupFileName(String rawName) {
+        String name = rawName != null ? rawName.trim() : "";
+        name = name.replace('\\', '_').replace('/', '_').replaceAll("[^a-zA-Z0-9._-]", "_");
+        while (name.contains("..")) {
+            name = name.replace("..", "_");
+        }
+        if (name.isEmpty() || name.equals(".") || name.equals(".json")) {
+            name = "SonicView_Backup.json";
+        }
+        if (!name.toLowerCase(Locale.US).endsWith(".json")) {
+            name = name + ".json";
+        }
+        if (name.length() > 100) {
+            name = name.substring(0, 95) + ".json";
+        }
+        return name;
+    }
+
+    private String queryDisplayName(Uri uri, String fallback) {
+        if (uri == null) return fallback;
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = cursor.getString(idx);
+                    if (n != null && !n.trim().isEmpty()) return n.trim();
+                }
+            }
+        } catch (Exception ignored) {}
+        return fallback;
+    }
+
+    private String readUriUtf8Bounded(Uri uri, int maxBytes) throws IOException {
+        try (InputStream is = getContentResolver().openInputStream(uri);
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            if (is == null) throw new IOException("Could not open selected file.");
+            byte[] buf = new byte[16384];
+            int read;
+            int total = 0;
+            while ((read = is.read(buf)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IOException("Backup file is too large (max 50 MB).");
+                }
+                baos.write(buf, 0, read);
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private void sendBackupResult(String requestId, boolean ok, boolean cancelled, String error,
+                                  String fileName, String location, String uri, String savedVia) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("ok", ok);
+            if (cancelled) obj.put("cancelled", true);
+            if (error != null) obj.put("error", error);
+            if (fileName != null) obj.put("fileName", fileName);
+            if (location != null) obj.put("location", location);
+            if (uri != null) obj.put("uri", uri);
+            if (savedVia != null) obj.put("savedVia", savedVia);
+            sendAsyncBridgeResult(requestId, obj.toString());
+        } catch (Exception ignored) {}
+    }
+
+    private void launchSaveBackupDocumentPicker(String requestId, String safeName, String jsonContent) {
+        runOnUiThread(() -> {
+            try {
+                if (saveBackupLauncher == null) {
+                    sendBackupResult(requestId, false, false, "File saver is unavailable.", null, null, null, null);
+                    return;
+                }
+                if (pendingSaveBackupRequestId != null && !pendingSaveBackupRequestId.equals(requestId)) {
+                    sendBackupResult(pendingSaveBackupRequestId, false, true, "Superseded by a new save request.", null, null, null, null);
+                }
+                pendingSaveBackupRequestId = requestId;
+                pendingSaveBackupFileName = safeName;
+                pendingSaveBackupContent = jsonContent != null ? jsonContent : "{}";
+
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/json");
+                intent.putExtra(Intent.EXTRA_TITLE, safeName);
+                saveBackupLauncher.launch(intent);
+            } catch (Exception e) {
+                pendingSaveBackupRequestId = null;
+                pendingSaveBackupFileName = null;
+                pendingSaveBackupContent = null;
+                sendBackupResult(requestId, false, false, e.getMessage() != null ? e.getMessage() : "Could not open Save dialog.", null, null, null, null);
+            }
+        });
     }
 
     public void sendAsyncBridgeResult(String requestId, String payloadJson) {
@@ -838,6 +1013,11 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void resolveVideoStreamAsync(String requestId, String videoId) {
+            resolveVideoStreamWithQualityAsync(requestId, videoId, 720);
+        }
+
+        @JavascriptInterface
+        public void resolveVideoStreamWithQualityAsync(String requestId, String videoId, int preferredHeight) {
             submitAsyncBridgeTask(requestId, () -> {
                 JSONObject result = new JSONObject();
                 try {
@@ -853,7 +1033,7 @@ public class MainActivity extends BridgeActivity {
                         result.put("ok", false);
                         result.put("error", "Playback service unavailable");
                     } else {
-                        result = service.resolveVideoStreamsNative(videoId);
+                        result = service.resolveVideoStreamsNative(videoId, preferredHeight);
                     }
                 } catch (Throwable t) {
                     try {
@@ -1069,6 +1249,132 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void clearStreamCache() {
             SonicViewPlaybackService.clearStreamCache(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void saveBackupJsonAsync(String requestId, String fileName, String jsonContent) {
+            final String safeName = sanitizeBackupFileName(fileName);
+            final String safeContent = jsonContent != null ? jsonContent : "{}";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                submitAsyncBridgeTask(requestId, () -> {
+                    ContentResolver resolver = getContentResolver();
+                    Uri insertedUri = null;
+                    try {
+                        byte[] bytes = safeContent.getBytes(StandardCharsets.UTF_8);
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                        values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                        values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                        insertedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        if (insertedUri == null) {
+                            throw new IOException("MediaStore returned null URI.");
+                        }
+                        try (OutputStream os = resolver.openOutputStream(insertedUri, "wt")) {
+                            if (os == null) throw new IOException("Could not open Downloads stream.");
+                            os.write(bytes);
+                            os.flush();
+                        }
+                        ContentValues doneValues = new ContentValues();
+                        doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
+                        resolver.update(insertedUri, doneValues, null, null);
+
+                        String finalName = queryDisplayName(insertedUri, safeName);
+                        JSONObject out = new JSONObject();
+                        out.put("ok", true);
+                        out.put("fileName", finalName);
+                        out.put("location", "Downloads/" + finalName);
+                        out.put("uri", insertedUri.toString());
+                        out.put("savedVia", "mediastore");
+                        out.put("bytes", bytes.length);
+                        sendAsyncBridgeResult(requestId, out.toString());
+                    } catch (Exception mediaStoreErr) {
+                        if (insertedUri != null) {
+                            try { resolver.delete(insertedUri, null, null); } catch (Exception ignored) {}
+                        }
+                        // Fallback cleanly to Android system Save-As dialog
+                        launchSaveBackupDocumentPicker(requestId, safeName, safeContent);
+                    }
+                });
+            } else {
+                launchSaveBackupDocumentPicker(requestId, safeName, safeContent);
+            }
+        }
+
+        @JavascriptInterface
+        public void openBackupJsonAsync(String requestId) {
+            runOnUiThread(() -> {
+                try {
+                    if (openBackupLauncher == null) {
+                        sendBackupResult(requestId, false, false, "File picker is unavailable.", null, null, null, null);
+                        return;
+                    }
+                    if (pendingOpenBackupRequestId != null && !pendingOpenBackupRequestId.equals(requestId)) {
+                        sendBackupResult(pendingOpenBackupRequestId, false, true, "Superseded by a new file picker request.", null, null, null, null);
+                    }
+                    pendingOpenBackupRequestId = requestId;
+
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                        "application/json",
+                        "text/json",
+                        "text/plain",
+                        "application/octet-stream"
+                    });
+                    openBackupLauncher.launch(intent);
+                } catch (Exception e) {
+                    pendingOpenBackupRequestId = null;
+                    sendBackupResult(requestId, false, false, e.getMessage() != null ? e.getMessage() : "Could not open file picker.", null, null, null, null);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean shareBackupJson(String fileName, String jsonContent) {
+            final String safeName = sanitizeBackupFileName(fileName);
+            final String safeContent = jsonContent != null ? jsonContent : "{}";
+            try {
+                File backupsDir = new File(getCacheDir(), "backups");
+                if (!backupsDir.exists()) backupsDir.mkdirs();
+                // Clean old temp backup copies in cache
+                File[] oldFiles = backupsDir.listFiles();
+                if (oldFiles != null) {
+                    for (File f : oldFiles) {
+                        if (f.isFile() && !f.getName().equals(safeName)) {
+                            try { f.delete(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+                File outFile = new File(backupsDir, safeName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(safeContent.getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                final Uri shareUri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    getPackageName() + ".fileprovider",
+                    outFile
+                );
+                runOnUiThread(() -> {
+                    try {
+                        Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                        shareIntent.setType("application/json");
+                        shareIntent.putExtra(Intent.EXTRA_STREAM, shareUri);
+                        shareIntent.putExtra(Intent.EXTRA_SUBJECT, "SonicView Library Backup");
+                        shareIntent.putExtra(Intent.EXTRA_TEXT, "SonicView playlists & favorites backup (" + safeName + ")");
+                        shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        Intent chooser = Intent.createChooser(shareIntent, "Share SonicView Backup");
+                        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(chooser);
+                    } catch (Exception ignored) {}
+                });
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         @JavascriptInterface

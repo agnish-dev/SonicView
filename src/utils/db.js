@@ -1077,6 +1077,50 @@ export const clearRecentSearches = () => {
 export const getDurableJson = durableGetItem;
 export const setDurableJson = durableSetItem;
 
+export const setDurableJsonAsync = async (key, valueObj) => {
+  try {
+    _kvMemoryCache.set(key, valueObj);
+  } catch {}
+  try {
+    localStorage.setItem(key, JSON.stringify(valueObj));
+  } catch {
+    // Fallback cleanly to IndexedDB if localStorage 5MB quota is exceeded
+  }
+  try {
+    const db = await initDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(KV_STORE, 'readwrite');
+      const req = tx.objectStore(KV_STORE).put({ key, value: valueObj, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+      req.onerror = () => reject(req.error);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const getDurableJsonAsync = async (key, fallback = null) => {
+  if (_kvMemoryCache.has(key)) {
+    return _kvMemoryCache.get(key);
+  }
+  try {
+    const db = await initDB();
+    const row = await new Promise((resolve) => {
+      const tx = db.transaction(KV_STORE, 'readonly');
+      const req = tx.objectStore(KV_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+    if (row && row.value !== undefined) {
+      _kvMemoryCache.set(key, row.value);
+      return row.value;
+    }
+  } catch {}
+  return durableGetItem(key, fallback);
+};
+
 
 
 

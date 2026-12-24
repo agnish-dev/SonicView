@@ -492,20 +492,43 @@ export async function generateUniqueFeed(userRegion = 'English', forceRefresh = 
     localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(feed));
   } catch (e) {}
 
-  // 3. Asynchronous Non-Blocking Enrichment (Updates Home live once recs arrive)
+  // 3. Asynchronous Enrichment: await (with 3.5s cap) on explicit forceRefresh so pull-to-refresh shows real fresh tracks before spinner stops
+  if (forceRefresh) {
+    const enrichPromise = enrichFeedInBackground(feed, userRegion, onEnriched, true).catch(() => {});
+    await Promise.race([enrichPromise, new Promise((r) => setTimeout(r, 3500))]);
+    return feed;
+  }
   setTimeout(() => {
-    enrichFeedInBackground(feed, userRegion, onEnriched).catch(() => {});
+    enrichFeedInBackground(feed, userRegion, onEnriched, false).catch(() => {});
   }, 60);
 
   return feed;
 }
 
 // Background enrichment: updates cache & notifies live Home UI without blocking
-async function enrichFeedInBackground(currentFeed, userRegion, onEnriched = null) {
+async function enrichFeedInBackground(currentFeed, userRegion, onEnriched = null, rotateSeed = false) {
   try {
     const profile = currentFeed.profile;
     const feedback = profile?.trackFeedback || {};
-    const seedTrack = profile?.mostRecentSeed;
+    let seedTrack = profile?.mostRecentSeed;
+
+    if (rotateSeed) {
+      const seedCandidates = [];
+      const seenSeeds = new Set();
+      const pushSeed = (t) => {
+        if (t?.id && !t.id.startsWith('local_') && !seenSeeds.has(t.id)) {
+          seenSeeds.add(t.id);
+          seedCandidates.push(t);
+        }
+      };
+      (getRecentHistory() || []).slice(0, 10).forEach(pushSeed);
+      (getFavorites() || []).slice(0, 8).forEach(pushSeed);
+      if (profile?.mostRecentSeed) pushSeed(profile.mostRecentSeed);
+      if (seedCandidates.length > 0) {
+        const idx = refreshNonce % seedCandidates.length;
+        seedTrack = seedCandidates[idx];
+      }
+    }
 
     if (seedTrack?.id) {
       const liveRecs = await fetchRadioRecommendationsClient(seedTrack.id);

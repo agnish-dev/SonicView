@@ -16,6 +16,7 @@ const AMOLED_THEME = {
 
 export const ACCENT_COLORS = [
   { id: 'white', label: 'Pure White', hex: '#ffffff', glow: 'rgba(255, 255, 255, 0.40)', hue: 0, contrast: '#000000' },
+  { id: 'red', label: 'Sonic Red', hex: '#da2e43', glow: 'rgba(218, 46, 67, 0.45)', hue: 353, contrast: '#ffffff' },
   { id: 'purple', label: 'Neon Purple', hex: '#a855f7', glow: 'rgba(168, 85, 247, 0.45)', hue: 271, contrast: '#ffffff' },
   { id: 'cyan', label: 'Electric Cyan', hex: '#00e5ff', glow: 'rgba(0, 229, 255, 0.45)', hue: 186, contrast: '#ffffff' },
   { id: 'pink', label: 'Hot Pink', hex: '#ff4081', glow: 'rgba(255, 64, 129, 0.45)', hue: 339, contrast: '#ffffff' },
@@ -23,6 +24,18 @@ export const ACCENT_COLORS = [
   { id: 'gold', label: 'Amber Gold', hex: '#f59e0b', glow: 'rgba(245, 158, 11, 0.45)', hue: 38, contrast: '#ffffff' },
   { id: 'blue', label: 'Sky Blue', hex: '#38bdf8', glow: 'rgba(56, 189, 248, 0.45)', hue: 199, contrast: '#ffffff' },
 ];
+
+export const VIDEO_QUALITY_OPTIONS = [
+  { id: '480', label: '480p', desc: 'Standard • Data Saver' },
+  { id: '720', label: '720p', desc: 'HD • Balanced (Default)' },
+  { id: '1080', label: '1080p', desc: 'Full HD • Best Quality' },
+];
+
+export function normalizeVideoQuality(value) {
+  const s = String(value || '720').trim();
+  if (s === '480' || s === '720' || s === '1080') return s;
+  return '720';
+}
 
 export const REGION_OPTIONS = [
   { id: 'English', label: 'Global / English Hits' },
@@ -73,6 +86,7 @@ export const DEFAULT_SETTINGS = {
   pureAmoledPlayer: true,
   visualizerStyle: 'dna', // 'dna' | 'bars' | 'wave'
   audioQuality: 'high', // 'low' | 'normal' | 'high' | 'lossless'
+  videoQuality: '720', // '480' | '720' | '1080'
   gaplessPlayback: true,
   crossfade: 4,
   loudnessNormalization: true,
@@ -93,6 +107,7 @@ export function getAppSettings() {
         ...JSON.parse(raw),
         theme: 'amoled',
         pureAmoledPlayer: true,
+        videoQuality: normalizeVideoQuality(JSON.parse(raw)?.videoQuality),
         streamCacheLimitMb: clampStreamCacheLimitMb(JSON.parse(raw)?.streamCacheLimitMb ?? DEFAULT_STREAM_CACHE_MB),
       };
     }
@@ -166,8 +181,11 @@ export function applyThemeToDOM(settings) {
 }
 
 import {
+  hydrateStorageFromIDB,
   getDurableJson,
   setDurableJson,
+  getDurableJsonAsync,
+  setDurableJsonAsync,
   getFavorites,
   getRecentHistory,
   getArtistStats,
@@ -176,103 +194,378 @@ import {
   getUserPlaylists,
   getRecentSearches
 } from './db.js';
+import { callNativeAsync } from './nativeBridge.js';
+
+function sanitizeBackupTrack(track) {
+  if (!track || typeof track !== 'object') return null;
+  if (!track.id && !track.title) return null;
+  const clean = {};
+  for (const [k, v] of Object.entries(track)) {
+    if (k === 'audioBlob' || k === 'imageBlob' || k === 'fileBlob' || k === 'nativeAudioUri') continue;
+    if (v === undefined || typeof v === 'function') continue;
+    if (typeof Blob !== 'undefined' && v instanceof Blob) continue;
+    clean[k] = v;
+  }
+  return clean;
+}
+
+function sanitizeBackupPlaylist(pl, index = 0) {
+  if (!pl || typeof pl !== 'object') return null;
+  const title = typeof pl.title === 'string' && pl.title.trim() ? pl.title.trim() : `Playlist ${index + 1}`;
+  const rawTracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+  const tracks = rawTracks.map(sanitizeBackupTrack).filter(Boolean);
+  return {
+    id: pl.id || `pl_${Date.now()}_${index}`,
+    title,
+    description: typeof pl.description === 'string' ? pl.description : '',
+    art: typeof pl.art === 'string' && pl.art ? pl.art : (tracks[0]?.art || ''),
+    author: typeof pl.author === 'string' && pl.author ? pl.author : 'User',
+    tracks,
+    trackCount: tracks.length,
+    createdAt: Number(pl.createdAt) || Date.now(),
+    updatedAt: Number(pl.updatedAt) || Date.now()
+  };
+}
+
+function summarizeBackupData(playlists, favorites, recentTracks) {
+  const safePlaylists = Array.isArray(playlists) ? playlists : [];
+  const safeFavorites = Array.isArray(favorites) ? favorites : [];
+  const safeRecents = Array.isArray(recentTracks) ? recentTracks : [];
+  const playlistTracks = safePlaylists.reduce((sum, p) => sum + (Array.isArray(p?.tracks) ? p.tracks.length : 0), 0);
+  return {
+    playlists: safePlaylists.length,
+    playlistTracks,
+    favorites: safeFavorites.length,
+    recentTracks: safeRecents.length
+  };
+}
 
 export function buildBackupPayload() {
+  const userPlaylists = (getUserPlaylists() || []).map(sanitizeBackupPlaylist).filter(Boolean);
+  const favorites = (getFavorites() || []).map(sanitizeBackupTrack).filter(Boolean);
+  const recentTracks = (getRecentHistory() || []).map(sanitizeBackupTrack).filter(Boolean);
+  let eqConfig = {};
+  try {
+    eqConfig = JSON.parse(localStorage.getItem('sonicview_eq_config') || '{}') || {};
+  } catch {}
+
   return {
     app: 'SonicView',
-    version: '2.0.0',
+    version: '2.1.0',
     exportedAt: new Date().toISOString(),
-    favorites: getFavorites(),
-    recentTracks: getRecentHistory(),
+    counts: summarizeBackupData(userPlaylists, favorites, recentTracks),
+    userPlaylists,
+    favorites,
+    recentTracks,
     tasteProfile: getDurableJson('sonicview_taste_profile', {}),
     artistStats: getArtistStats(),
     trackFeedback: getTrackFeedback(),
     listeningStats: getListeningStatsRaw(),
-    userPlaylists: getUserPlaylists(),
     recentSearches: getRecentSearches(),
     settings: getAppSettings(),
-    eqConfig: JSON.parse(localStorage.getItem('sonicview_eq_config') || '{}'),
+    eqConfig,
   };
 }
 
-export function restoreBackupPayload(data) {
-  if (!data || typeof data !== 'object') {
-    throw new Error('Invalid backup payload');
+export async function buildBackupPayloadAsync() {
+  try {
+    await hydrateStorageFromIDB();
+  } catch {}
+
+  const [
+    rawPlaylists,
+    rawFavorites,
+    rawRecents,
+    tasteProfile,
+    artistStats,
+    trackFeedback,
+    listeningStats,
+    recentSearches
+  ] = await Promise.all([
+    getDurableJsonAsync('sonicview_user_playlists', getUserPlaylists()),
+    getDurableJsonAsync('sonicview_favorites', getFavorites()),
+    getDurableJsonAsync('sonicview_recent_tracks', getRecentHistory()),
+    getDurableJsonAsync('sonicview_taste_profile', {}),
+    getDurableJsonAsync('sonicview_artist_stats', getArtistStats()),
+    getDurableJsonAsync('sonicview_track_feedback', getTrackFeedback()),
+    getDurableJsonAsync('sonicview_listening_stats', getListeningStatsRaw()),
+    getDurableJsonAsync('sonicview_recent_searches', getRecentSearches())
+  ]);
+
+  const userPlaylists = (Array.isArray(rawPlaylists) ? rawPlaylists : []).map(sanitizeBackupPlaylist).filter(Boolean);
+  const favorites = (Array.isArray(rawFavorites) ? rawFavorites : []).map(sanitizeBackupTrack).filter(Boolean);
+  const recentTracks = (Array.isArray(rawRecents) ? rawRecents : []).map(sanitizeBackupTrack).filter(Boolean);
+  let eqConfig = {};
+  try {
+    eqConfig = JSON.parse(localStorage.getItem('sonicview_eq_config') || '{}') || {};
+  } catch {}
+
+  return {
+    app: 'SonicView',
+    version: '2.1.0',
+    exportedAt: new Date().toISOString(),
+    counts: summarizeBackupData(userPlaylists, favorites, recentTracks),
+    userPlaylists,
+    favorites,
+    recentTracks,
+    tasteProfile: tasteProfile && typeof tasteProfile === 'object' ? tasteProfile : {},
+    artistStats: artistStats && typeof artistStats === 'object' ? artistStats : {},
+    trackFeedback: trackFeedback && typeof trackFeedback === 'object' ? trackFeedback : {},
+    listeningStats: listeningStats && typeof listeningStats === 'object' ? listeningStats : getListeningStatsRaw(),
+    recentSearches: Array.isArray(recentSearches) ? recentSearches : [],
+    settings: getAppSettings(),
+    eqConfig,
+  };
+}
+
+function validateAndNormalizeBackupPayload(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('This file is not a valid SonicView backup JSON.');
   }
-  if (Array.isArray(data.favorites)) {
-    setDurableJson('sonicview_favorites', data.favorites);
+  const hasKnownKey =
+    data.app === 'SonicView' ||
+    Array.isArray(data.userPlaylists) ||
+    Array.isArray(data.favorites) ||
+    Array.isArray(data.recentTracks) ||
+    Array.isArray(data.history) ||
+    (data.settings && typeof data.settings === 'object');
+  if (!hasKnownKey) {
+    throw new Error('This JSON file does not contain SonicView playlists or favorites.');
   }
-  const recents = Array.isArray(data.recentTracks) ? data.recentTracks : (Array.isArray(data.history) ? data.history : null);
-  if (recents) {
-    setDurableJson('sonicview_recent_tracks', recents);
-  }
-  if (data.tasteProfile && typeof data.tasteProfile === 'object') {
-    setDurableJson('sonicview_taste_profile', data.tasteProfile);
-  }
-  if (data.artistStats && typeof data.artistStats === 'object') {
-    setDurableJson('sonicview_artist_stats', data.artistStats);
-  }
-  if (data.trackFeedback && typeof data.trackFeedback === 'object') {
-    setDurableJson('sonicview_track_feedback', data.trackFeedback);
-  }
-  if (data.listeningStats && typeof data.listeningStats === 'object') {
-    setDurableJson('sonicview_listening_stats', data.listeningStats);
-  }
-  if (Array.isArray(data.userPlaylists)) {
-    setDurableJson('sonicview_user_playlists', data.userPlaylists);
-  }
-  if (Array.isArray(data.recentSearches)) {
-    setDurableJson('sonicview_recent_searches', data.recentSearches);
-  }
-  if (data.settings && typeof data.settings === 'object') {
-    saveAppSettings(data.settings);
-    applyThemeToDOM(data.settings);
-  }
-  if (data.eqConfig && typeof data.eqConfig === 'object') {
-    localStorage.setItem('sonicview_eq_config', JSON.stringify(data.eqConfig));
-  }
+
+  const normalizedPlaylists = Array.isArray(data.userPlaylists)
+    ? data.userPlaylists.map(sanitizeBackupPlaylist).filter(Boolean)
+    : null;
+  const normalizedFavorites = Array.isArray(data.favorites)
+    ? data.favorites.map(sanitizeBackupTrack).filter(Boolean)
+    : null;
+  const rawRecents = Array.isArray(data.recentTracks)
+    ? data.recentTracks
+    : (Array.isArray(data.history) ? data.history : null);
+  const normalizedRecents = rawRecents
+    ? rawRecents.map(sanitizeBackupTrack).filter(Boolean)
+    : null;
+
+  return {
+    normalizedPlaylists,
+    normalizedFavorites,
+    normalizedRecents,
+    tasteProfile: data.tasteProfile && typeof data.tasteProfile === 'object' ? data.tasteProfile : null,
+    artistStats: data.artistStats && typeof data.artistStats === 'object' ? data.artistStats : null,
+    trackFeedback: data.trackFeedback && typeof data.trackFeedback === 'object' ? data.trackFeedback : null,
+    listeningStats: data.listeningStats && typeof data.listeningStats === 'object' ? data.listeningStats : null,
+    recentSearches: Array.isArray(data.recentSearches) ? data.recentSearches : null,
+    settings: data.settings && typeof data.settings === 'object' ? data.settings : null,
+    eqConfig: data.eqConfig && typeof data.eqConfig === 'object' ? data.eqConfig : null
+  };
+}
+
+function dispatchBackupRestoredEvents() {
   try {
     localStorage.removeItem('sonicview_cached_feed_v5');
   } catch {}
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('sonicview_playlists_updated'));
+    window.dispatchEvent(new CustomEvent('sonicview_favorites_updated'));
     window.dispatchEvent(new CustomEvent('sonicview_stats_updated'));
+    window.dispatchEvent(new CustomEvent('sonicview_backup_restored'));
   }
-  return data;
 }
 
-export function exportLibraryBackup() {
+export function restoreBackupPayload(data) {
+  const n = validateAndNormalizeBackupPayload(data);
+  if (n.normalizedFavorites) {
+    setDurableJson('sonicview_favorites', n.normalizedFavorites);
+  }
+  if (n.normalizedRecents) {
+    setDurableJson('sonicview_recent_tracks', n.normalizedRecents);
+  }
+  if (n.tasteProfile) {
+    setDurableJson('sonicview_taste_profile', n.tasteProfile);
+  }
+  if (n.artistStats) {
+    setDurableJson('sonicview_artist_stats', n.artistStats);
+  }
+  if (n.trackFeedback) {
+    setDurableJson('sonicview_track_feedback', n.trackFeedback);
+  }
+  if (n.listeningStats) {
+    setDurableJson('sonicview_listening_stats', n.listeningStats);
+  }
+  if (n.normalizedPlaylists) {
+    setDurableJson('sonicview_user_playlists', n.normalizedPlaylists);
+  }
+  if (n.recentSearches) {
+    setDurableJson('sonicview_recent_searches', n.recentSearches);
+  }
+  if (n.settings) {
+    saveAppSettings(n.settings);
+    applyThemeToDOM(n.settings);
+  }
+  if (n.eqConfig) {
+    try {
+      localStorage.setItem('sonicview_eq_config', JSON.stringify(n.eqConfig));
+    } catch {}
+  }
+  dispatchBackupRestoredEvents();
+  return {
+    ...data,
+    summary: summarizeBackupData(n.normalizedPlaylists || [], n.normalizedFavorites || [], n.normalizedRecents || [])
+  };
+}
+
+export async function restoreBackupPayloadAsync(data) {
+  const n = validateAndNormalizeBackupPayload(data);
+  const writes = [];
+  if (n.normalizedFavorites) writes.push(setDurableJsonAsync('sonicview_favorites', n.normalizedFavorites));
+  if (n.normalizedRecents) writes.push(setDurableJsonAsync('sonicview_recent_tracks', n.normalizedRecents));
+  if (n.tasteProfile) writes.push(setDurableJsonAsync('sonicview_taste_profile', n.tasteProfile));
+  if (n.artistStats) writes.push(setDurableJsonAsync('sonicview_artist_stats', n.artistStats));
+  if (n.trackFeedback) writes.push(setDurableJsonAsync('sonicview_track_feedback', n.trackFeedback));
+  if (n.listeningStats) writes.push(setDurableJsonAsync('sonicview_listening_stats', n.listeningStats));
+  if (n.normalizedPlaylists) writes.push(setDurableJsonAsync('sonicview_user_playlists', n.normalizedPlaylists));
+  if (n.recentSearches) writes.push(setDurableJsonAsync('sonicview_recent_searches', n.recentSearches));
+  await Promise.all(writes);
+
+  if (n.settings) {
+    saveAppSettings(n.settings);
+    applyThemeToDOM(n.settings);
+  }
+  if (n.eqConfig) {
+    try {
+      localStorage.setItem('sonicview_eq_config', JSON.stringify(n.eqConfig));
+    } catch {}
+  }
+  dispatchBackupRestoredEvents();
+  return {
+    ...data,
+    summary: summarizeBackupData(n.normalizedPlaylists || [], n.normalizedFavorites || [], n.normalizedRecents || [])
+  };
+}
+
+export function isNativeBackupSaveAvailable() {
+  return typeof window !== 'undefined' && typeof window.AndroidAudio?.saveBackupJsonAsync === 'function';
+}
+
+export function isNativeBackupOpenAvailable() {
+  return typeof window !== 'undefined' && typeof window.AndroidAudio?.openBackupJsonAsync === 'function';
+}
+
+export function isNativeBackupShareAvailable() {
+  return typeof window !== 'undefined' && typeof window.AndroidAudio?.shareBackupJson === 'function';
+}
+
+export function shareLibraryBackup(fileName, jsonString) {
+  if (!isNativeBackupShareAvailable()) return false;
   try {
-    const backup = buildBackupPayload();
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `SonicView_Backup_${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    return true;
-  } catch (e) {
-    console.error('Failed to export backup', e);
+    return Boolean(window.AndroidAudio.shareBackupJson(fileName, jsonString));
+  } catch {
     return false;
   }
+}
+
+export async function exportLibraryBackup() {
+  const backup = await buildBackupPayloadAsync();
+  const jsonString = JSON.stringify(backup, null, 2);
+  const fileName = `SonicView_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+
+  if (isNativeBackupSaveAvailable()) {
+    const res = await callNativeAsync('saveBackupJsonAsync', [fileName, jsonString], 120000);
+    if (!res?.ok) {
+      return {
+        ok: false,
+        cancelled: Boolean(res?.cancelled),
+        error: res?.error || 'Could not save backup file.',
+        counts: backup.counts
+      };
+    }
+    return {
+      ok: true,
+      fileName: res.fileName || fileName,
+      location: res.location || `Downloads/${res.fileName || fileName}`,
+      savedVia: res.savedVia || 'mediastore',
+      counts: backup.counts,
+      jsonString
+    };
+  }
+
+  const blob = new Blob([jsonString], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return {
+    ok: true,
+    fileName,
+    location: `Downloads/${fileName}`,
+    savedVia: 'browser',
+    counts: backup.counts,
+    jsonString
+  };
+}
+
+export async function importBackupJsonText(jsonText) {
+  if (!jsonText || typeof jsonText !== 'string') {
+    throw new Error('Selected backup file is empty.');
+  }
+  const cleanText = jsonText.replace(/^\uFEFF/, '').trim();
+  let data;
+  try {
+    data = JSON.parse(cleanText);
+  } catch {
+    throw new Error('Invalid JSON format. Please select a valid SonicView backup file.');
+  }
+  return await restoreBackupPayloadAsync(data);
+}
+
+export async function pickAndImportNativeBackup() {
+  if (!isNativeBackupOpenAvailable()) {
+    return { ok: false, unavailable: true };
+  }
+  const res = await callNativeAsync('openBackupJsonAsync', [], 300000);
+  if (!res?.ok) {
+    return {
+      ok: false,
+      cancelled: Boolean(res?.cancelled),
+      error: res?.error || 'Could not open backup file.'
+    };
+  }
+  const restored = await importBackupJsonText(res.content);
+  return {
+    ok: true,
+    fileName: res.fileName || 'SonicView_Backup.json',
+    summary: restored.summary
+  };
 }
 
 export async function importLibraryBackup(file) {
   return new Promise((resolve, reject) => {
     if (!file) return reject(new Error('No file selected'));
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
-        const data = JSON.parse(e.target.result);
-        resolve(restoreBackupPayload(data));
+        const result = await importBackupJsonText(String(e.target?.result || ''));
+        resolve(result);
       } catch (err) {
         reject(err);
       }
     };
-    reader.onerror = () => reject(reader.error);
+    reader.onerror = () => reject(reader.error || new Error('Failed to read file.'));
     reader.readAsText(file);
   });
+}
+
+export function formatBackupSummary(summary) {
+  if (!summary) return 'library restored';
+  const plCount = Number(summary.playlists ?? summary.playlistsCount) || 0;
+  const trackCount = Number(summary.playlistTracks ?? summary.playlistTracksCount) || 0;
+  const favCount = Number(summary.favorites ?? summary.favoritesCount) || 0;
+  const parts = [];
+  parts.push(`${plCount} ${plCount === 1 ? 'playlist' : 'playlists'} (${trackCount} ${trackCount === 1 ? 'song' : 'songs'})`);
+  parts.push(`${favCount} ${favCount === 1 ? 'favorite' : 'favorites'}`);
+  return parts.join(' & ');
 }

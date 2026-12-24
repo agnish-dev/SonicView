@@ -72,7 +72,7 @@ import {
   removeRecentSearch,
   clearRecentSearches
 } from './utils/db.js';
-import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchTrendingMusicVideosClient, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, clearCachedDirectStream, fetchPlaylistClient, syncRemoteClientConfig, getDynamicClientConfig } from './utils/ytClient.js';
+import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchTrendingMusicVideosClient, getCachedMusicVideos, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, clearCachedDirectStream, fetchPlaylistClient, syncRemoteClientConfig, getDynamicClientConfig } from './utils/ytClient.js';
 import { MusicVideosShelf, MusicVideoModal } from './components/MusicVideosShelf.jsx';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 import { callNativeAsync } from './utils/nativeBridge.js';
@@ -1101,6 +1101,18 @@ function App({ onCloseWeb } = {}) {
 
   const isTrackFav = (id) => favorites.some(f => f.id === id);
 
+  useEffect(() => {
+    const handleBackupRestored = () => {
+      setFavorites(getFavorites() || []);
+      setRecentHistory(getRecentHistory() || []);
+      setUserPlaylistsList(getUserPlaylists() || []);
+      setUserTaste(getUserTasteProfile());
+      setAppSettings(getAppSettings());
+    };
+    window.addEventListener('sonicview_backup_restored', handleBackupRestored);
+    return () => window.removeEventListener('sonicview_backup_restored', handleBackupRestored);
+  }, []);
+
   const showPlaylistFeedback = (msg) => {
     setPlaylistToast(msg);
     if (playlistToastTimerRef.current) clearTimeout(playlistToastTimerRef.current);
@@ -1665,18 +1677,33 @@ function App({ onCloseWeb } = {}) {
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
   const [activeMusicVideo, setActiveMusicVideo] = useState(null);
   const [activeMusicVideoStream, setActiveMusicVideoStream] = useState(null);
-  const [trendingMusicVideos, setTrendingMusicVideos] = useState([]);
+  const [trendingMusicVideos, setTrendingMusicVideos] = useState(() =>
+    getCachedMusicVideos(activeLanguage || (activeRegion === 'Indian' ? 'Hindi' : 'Mix'))
+  );
+  const [isLoadingMusicVideos, setIsLoadingMusicVideos] = useState(() =>
+    getCachedMusicVideos(activeLanguage || (activeRegion === 'Indian' ? 'Hindi' : 'Mix')).length === 0
+  );
 
   useEffect(() => {
     let cancelled = false;
-    const lang = activeLanguage || (activeRegion === 'Indian' ? 'Hindi' : 'English');
+    const lang = activeLanguage || (activeRegion === 'Indian' ? 'Hindi' : 'Mix');
+    const cached = getCachedMusicVideos(lang);
+    if (cached.length > 0) {
+      setTrendingMusicVideos(cached);
+      setIsLoadingMusicVideos(false);
+    } else {
+      setIsLoadingMusicVideos(true);
+    }
     fetchTrendingMusicVideosClient(lang)
       .then((list) => {
         if (!cancelled && Array.isArray(list) && list.length > 0) {
           setTrendingMusicVideos(list);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingMusicVideos(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -1812,11 +1839,15 @@ function App({ onCloseWeb } = {}) {
     showFullPlayer,
     showTasteModal,
     showAuthModal,
-    isPullRefreshing
+    activeMusicVideo,
+    isPullRefreshing,
+    activeLanguage,
+    activeRegion
   };
 
   triggerHomePullRefreshRef.current = async () => {
-    if (pullGuardStateRef.current.isPullRefreshing) return;
+    const g = pullGuardStateRef.current;
+    if (g.isPullRefreshing) return;
     if (!checkDeviceOnline()) {
       setPullDistance(0);
       setIsPullDragging(false);
@@ -1830,8 +1861,16 @@ function App({ onCloseWeb } = {}) {
       setHomeMood(null);
       setRecentHistory(getRecentHistory());
       setFavorites(getFavorites());
+      const videoLang = g.activeLanguage || (g.activeRegion === 'Indian' ? 'Hindi' : 'Mix');
       await Promise.all([
         loadPersonalizedFeed(null, true),
+        fetchTrendingMusicVideosClient(videoLang, true)
+          .then((list) => {
+            if (Array.isArray(list) && list.length > 0) {
+              setTrendingMusicVideos(list);
+            }
+          })
+          .catch(() => {}),
         new Promise((r) => setTimeout(r, 750))
       ]);
     } catch {}
@@ -1856,13 +1895,14 @@ function App({ onCloseWeb } = {}) {
         g.showFullPlayer ||
         g.showTasteModal ||
         g.showAuthModal ||
+        g.activeMusicVideo ||
         g.isPullRefreshing
       ) {
         return;
       }
       if (!e.touches || e.touches.length !== 1) return;
-      if (getScrollTop() > 2) return;
-      if (e.target?.closest?.('.sonicview-mini-player, .sonicview-bottom-nav, .sonicview-modal, input, textarea')) {
+      if (getScrollTop() > 4) return;
+      if (e.target?.closest?.('.sonicview-mini-player, .sonicview-bottom-nav, .sonicview-modal, .sonicview-video-modal, input, textarea')) {
         return;
       }
       homePullRef.current.active = true;
@@ -1876,14 +1916,14 @@ function App({ onCloseWeb } = {}) {
       const state = homePullRef.current;
       if (!state.active || state.blocked || !e.touches || e.touches.length !== 1) return;
       const g = pullGuardStateRef.current;
-      if (g.activeTab !== 'home' || g.selectedTrack || g.showFullPlayer || g.isPullRefreshing) {
+      if (g.activeTab !== 'home' || g.selectedTrack || g.showFullPlayer || g.activeMusicVideo || g.isPullRefreshing) {
         state.active = false;
         return;
       }
       const dx = e.touches[0].clientX - state.startX;
       const dy = e.touches[0].clientY - state.startY;
       if (state.distance === 0) {
-        if (getScrollTop() > 2 || dy < -4 || Math.abs(dx) > Math.max(8, dy * 0.85)) {
+        if (getScrollTop() > 4 || dy < -4 || Math.abs(dx) > Math.max(8, dy * 0.85)) {
           state.blocked = true;
           state.active = false;
           return;
@@ -3896,7 +3936,9 @@ function App({ onCloseWeb } = {}) {
             <div className="sonicview-screen-container">
               <div
                 style={{
-                  transform: pullDistance > 0 ? `translateY(${Math.round(pullDistance * 0.65)}px)` : undefined,
+                  transform: pullDistance > 0 && (isPullDragging || (typeof window !== 'undefined' ? (window.scrollY || 0) <= 4 : true))
+                    ? `translateY(${Math.round(pullDistance * 0.65)}px)`
+                    : undefined,
                   transition: isPullDragging ? 'none' : 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)'
                 }}
               >
@@ -4085,7 +4127,36 @@ function App({ onCloseWeb } = {}) {
                 SHELF 2B: MUSIC WITH VIDEOS (INLINE PLAYABLE TRENDING VIDEOS)
                 ---------------------------------------------------- */}
             <MusicVideosShelf
-              videos={trendingMusicVideos}
+              videos={
+                trendingMusicVideos.length > 0
+                  ? trendingMusicVideos
+                  : (() => {
+                      if (isLoadingMusicVideos) return [];
+                      // Resilient fallback so the shelf never disappears during transient YouTube search 403/rate-limits
+                      const seenFallback = new Set();
+                      return [
+                        ...(recentHistory || []),
+                        ...(regionalSongs || []),
+                        ...(timeOfDaySongs || []),
+                        ...(similarArtistSongs || [])
+                      ]
+                        .filter((t) => {
+                          if (!t?.id || typeof t.id !== 'string') return false;
+                          if (t.id.startsWith('local_') || t.id.startsWith('jiosaavn:')) return false;
+                          if (seenFallback.has(t.id)) return false;
+                          seenFallback.add(t.id);
+                          return true;
+                        })
+                        .slice(0, 12)
+                        .map((t) => ({
+                          ...t,
+                          thumb: `https://i.ytimg.com/vi/${t.id}/mqdefault.jpg`,
+                          isMusicVideo: true
+                        }));
+                    })()
+              }
+              isLoading={isLoadingMusicVideos}
+              videoQuality={appSettings.videoQuality || '720'}
               isHomeVisible={activeTab === 'home' && !showFullPlayer && !activeMusicVideo && !showAuthModal}
               onOpenModal={handleOpenMusicVideo}
               onPauseBackgroundAudio={pauseBackgroundAudioForVideo}
@@ -4975,8 +5046,10 @@ function App({ onCloseWeb } = {}) {
             onOpenEqualizer={() => setShowEQModal(true)}
             onClearHistory={handleClearHistory}
             onRefreshData={() => {
-              setFavorites(getFavorites());
-              setRecentHistory(getRecentHistory());
+              setFavorites(getFavorites() || []);
+              setRecentHistory(getRecentHistory() || []);
+              setUserPlaylistsList(getUserPlaylists() || []);
+              setAppSettings(getAppSettings());
               const updatedTaste = getUserTasteProfile();
               setUserTaste(updatedTaste);
             }}
@@ -6295,6 +6368,7 @@ function App({ onCloseWeb } = {}) {
         <MusicVideoModal
           video={activeMusicVideo}
           initialStreamData={activeMusicVideoStream}
+          videoQuality={appSettings.videoQuality || '720'}
           onClose={() => {
             setActiveMusicVideo(null);
             setActiveMusicVideoStream(null);
