@@ -24,7 +24,8 @@ import {
 import { 
   getAppSettings, 
   saveAppSettings, 
-  applyThemeToDOM 
+  applyThemeToDOM,
+  normalizeAudioQuality
 } from './utils/settings.js';
 import { 
   GENRE_SOUNDBANKS,
@@ -168,25 +169,72 @@ const prefetchTrackStream = (trackId, quality = 'high', warmAudioBuffer = false)
 
 const FALLBACK_ALBUM_ART = '/music_placeholder.svg';
 
-const handleArtworkLoad = (e) => {
-  // YouTube returns a 120x90 grey placeholder when an image is unavailable or missing
-  if (e.currentTarget.naturalWidth === 120 && e.currentTarget.naturalHeight === 90) {
-    e.currentTarget.src = '/music_placeholder.svg';
+const extractYtIdFromImg = (src) => {
+  const m = String(src || '').match(/i\.ytimg\.com\/vi(?:_webp)?\/([A-Za-z0-9_-]{6,})\//);
+  return m ? m[1] : null;
+};
+
+const getHighResArt = (url, trackId = null, preferSquareMax = true) => {
+  const cleanUrl = typeof url === 'string' ? url.trim() : '';
+  const hasYtId = trackId && typeof trackId === 'string' && !trackId.startsWith('local_') && !trackId.startsWith('jiosaavn:');
+
+  if (!cleanUrl) {
+    return hasYtId ? `https://i.ytimg.com/vi/${trackId}/maxresdefault.jpg` : '/dna.png';
   }
+  if (cleanUrl.includes('googleusercontent.com') || cleanUrl.includes('ggpht.com')) {
+    if (cleanUrl.includes('=')) {
+      const size = preferSquareMax ? 'w1080-h1080-l90-rj' : 'w800-h800-l90-rj';
+      return cleanUrl.split('=')[0] + '=' + size;
+    }
+    return cleanUrl;
+  }
+  if (cleanUrl.includes('saavncdn.com')) {
+    return cleanUrl.replace(/(?:-|_)(?:50x50|150x150)(\.[a-z0-9]+)$/i, '-500x500$1');
+  }
+  if (/i\.ytimg\.com\/vi(?:_webp)?\/[A-Za-z0-9_-]+\/(?:default|mqdefault|hqdefault|sddefault)\.(?:jpg|webp)/i.test(cleanUrl)) {
+    const id = extractYtIdFromImg(cleanUrl) || (hasYtId ? trackId : null);
+    if (id) return `https://i.ytimg.com/vi/${id}/maxresdefault.jpg`;
+  }
+  return cleanUrl;
 };
 
 const handleArtworkError = (e, trackId) => {
-  const current = e.currentTarget.src || '';
-  if (current.includes('music_placeholder.svg') || current.includes('/dna.png')) {
+  const img = e.currentTarget;
+  const current = img.src || '';
+  if (!current || current.includes('music_placeholder.svg') || current.includes('/dna.png')) {
     return;
   }
-  if (trackId && typeof trackId === 'string' && !trackId.startsWith('local_')) {
+  const ytId = (trackId && typeof trackId === 'string' && !trackId.startsWith('local_') && !trackId.startsWith('jiosaavn:'))
+    ? trackId
+    : extractYtIdFromImg(current);
+
+  if (ytId) {
+    if (current.includes('maxresdefault.jpg')) {
+      img.src = `https://i.ytimg.com/vi/${ytId}/sddefault.jpg`;
+      return;
+    }
+    if (current.includes('sddefault.jpg')) {
+      img.src = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+      return;
+    }
     if (current.includes('hqdefault.jpg')) {
-      e.currentTarget.src = `https://i.ytimg.com/vi/${trackId}/mqdefault.jpg`;
+      img.src = `https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`;
+      return;
+    }
+    if (current.includes('googleusercontent.com') || current.includes('ggpht.com')) {
+      img.src = `https://i.ytimg.com/vi/${ytId}/sddefault.jpg`;
       return;
     }
   }
-  e.currentTarget.src = '/music_placeholder.svg';
+  img.src = '/music_placeholder.svg';
+};
+
+const handleArtworkLoad = (e, trackId = null) => {
+  const img = e.currentTarget;
+  // YouTube returns a 120x90 grey placeholder when maxresdefault/sddefault is unavailable
+  if (img.naturalWidth === 120 && img.naturalHeight === 90) {
+    handleArtworkError(e, trackId || extractYtIdFromImg(img.src));
+  }
 };
 
 function TrackPlayButton({ track, onPlay }) {
@@ -541,7 +589,8 @@ const collectUniqueCovers = (tracksList = [], extraUrls = [], max = 4) => {
   const out = [];
   for (const t of tracksList || []) {
     if (!t) continue;
-    const url = t.art || (t.id && !String(t.id).startsWith('local_') ? `https://i.ytimg.com/vi/${t.id}/hqdefault.jpg` : '');
+    const rawUrl = t.art || (t.id && !String(t.id).startsWith('local_') ? `https://i.ytimg.com/vi/${t.id}/maxresdefault.jpg` : '');
+    const url = rawUrl ? getHighResArt(rawUrl, t.id) : '';
     if (!url || url.includes('music_placeholder.svg') || seen.has(url)) continue;
     seen.add(url);
     out.push({ src: url, id: t.id || null });
@@ -991,8 +1040,11 @@ function App({ onCloseWeb } = {}) {
       handleLanguageChange(val);
     }
     if (key === 'audioQuality') {
-      setAudioQuality(val === 'low' ? 'standard' : val === 'lossless' ? 'high' : 'good');
-      handleQualityChange(val);
+      const normalizedQual = normalizeAudioQuality(val);
+      setAudioQuality(normalizedQual);
+      const eqUpdated = { ...eqConfig, quality: normalizedQual };
+      setEqConfig(eqUpdated);
+      saveEQConfig(eqUpdated);
     }
     if (key === 'crossfade') {
       handleCrossfadeChange(val);
@@ -1237,9 +1289,16 @@ function App({ onCloseWeb } = {}) {
   };
 
   const handleQualityChange = (q) => {
-    const updated = { ...eqConfig, quality: q };
-    setEqConfig(updated);
-    saveEQConfig(updated);
+    const normalizedQual = normalizeAudioQuality(q);
+    const updatedEq = { ...eqConfig, quality: normalizedQual };
+    setEqConfig(updatedEq);
+    saveEQConfig(updatedEq);
+    setAudioQuality(normalizedQual);
+    setAppSettings(prev => {
+      const next = { ...prev, audioQuality: normalizedQual };
+      saveAppSettings(next);
+      return next;
+    });
   };
 
   const toggleShuffle = () => {
@@ -1314,14 +1373,6 @@ function App({ onCloseWeb } = {}) {
   const suggestAbortRef = useRef(null);
   const searchInputRef = useRef(null);
   const latestSearchQueryRef = useRef('');
-
-  const getHighResArt = (url) => {
-    if (!url) return '/dna.png';
-    if (url.includes('googleusercontent.com') && url.includes('=')) {
-      return url.split('=')[0] + '=w1080-h1080-l90-rj';
-    }
-    return url;
-  };
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -2166,7 +2217,9 @@ function App({ onCloseWeb } = {}) {
     prevOverlayCountRef.current = overlayCount;
   }, [showFullPlayer, selectedTrack, showEQModal, showSleepModal, showTasteModal, showAuthModal]);
   const [duration, setDuration] = useState(0);
-  const [audioQuality, setAudioQuality] = useState(localStorage.getItem('sonicview_quality') || 'high');
+  const [audioQuality, setAudioQuality] = useState(() =>
+    normalizeAudioQuality(appSettings?.audioQuality || localStorage.getItem('sonicview_quality'))
+  );
 
   // Load official YouTube IFrame API for client-side playback fallback
   useEffect(() => {
@@ -4023,11 +4076,11 @@ function App({ onCloseWeb } = {}) {
                     >
                       <div className="sonicview-quick-pick-art-wrap">
                         <img 
-                          src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                          src={getHighResArt(track.art, track.id)} 
                           alt={track.title} 
                           className="sonicview-quick-pick-art" 
                           referrerPolicy="no-referrer"
-                          onLoad={handleArtworkLoad}
+                          onLoad={(e) => handleArtworkLoad(e, track.id)}
                           onError={(e) => handleArtworkError(e, track.id)}
                         />
                         <div className="sonicview-quick-pick-play-overlay">
@@ -4104,11 +4157,11 @@ function App({ onCloseWeb } = {}) {
                 >
                   <div className="sonicview-card-art-box">
                     <img 
-                      src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                      src={getHighResArt(track.art, track.id)} 
                       alt={track.title} 
                       className="sonicview-card-art" 
                       referrerPolicy="no-referrer"
-                      onLoad={handleArtworkLoad}
+                      onLoad={(e) => handleArtworkLoad(e, track.id)}
                       onError={(e) => handleArtworkError(e, track.id)}
                     />
                     <div className="sonicview-card-overlay">
@@ -4150,7 +4203,7 @@ function App({ onCloseWeb } = {}) {
                         .slice(0, 12)
                         .map((t) => ({
                           ...t,
-                          thumb: `https://i.ytimg.com/vi/${t.id}/mqdefault.jpg`,
+                          thumb: `https://i.ytimg.com/vi/${t.id}/maxresdefault.jpg`,
                           isMusicVideo: true
                         }));
                     })()
@@ -4161,6 +4214,7 @@ function App({ onCloseWeb } = {}) {
               onOpenModal={handleOpenMusicVideo}
               onPauseBackgroundAudio={pauseBackgroundAudioForVideo}
               onThumbError={handleArtworkError}
+              onThumbLoad={handleArtworkLoad}
             />
 
             {/* ----------------------------------------------------
@@ -4192,11 +4246,11 @@ function App({ onCloseWeb } = {}) {
                     >
                       <div className="sonicview-card-art-box">
                         <img 
-                          src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                          src={getHighResArt(track.art, track.id)} 
                           alt={track.title} 
                           className="sonicview-card-art" 
                           referrerPolicy="no-referrer"
-                          onLoad={handleArtworkLoad}
+                          onLoad={(e) => handleArtworkLoad(e, track.id)}
                           onError={(e) => handleArtworkError(e, track.id)}
                         />
                         <div className="sonicview-card-overlay">
@@ -4242,11 +4296,11 @@ function App({ onCloseWeb } = {}) {
                     >
                       <div className="sonicview-card-art-box">
                         <img 
-                          src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                          src={getHighResArt(track.art, track.id)} 
                           alt={track.title} 
                           className="sonicview-card-art" 
                           referrerPolicy="no-referrer"
-                          onLoad={handleArtworkLoad}
+                          onLoad={(e) => handleArtworkLoad(e, track.id)}
                           onError={(e) => handleArtworkError(e, track.id)}
                         />
                         <div className="sonicview-card-overlay">
@@ -4439,11 +4493,11 @@ function App({ onCloseWeb } = {}) {
                 >
                   <div className="sonicview-card-art-box">
                     <img 
-                      src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                      src={getHighResArt(track.art, track.id)} 
                       alt={track.title} 
                       className="sonicview-card-art" 
                       referrerPolicy="no-referrer"
-                      onLoad={handleArtworkLoad}
+                      onLoad={(e) => handleArtworkLoad(e, track.id)}
                       onError={(e) => handleArtworkError(e, track.id)}
                     />
                     <div className="sonicview-card-overlay">
@@ -4516,11 +4570,11 @@ function App({ onCloseWeb } = {}) {
                   >
                     <div className="sonicview-list-art-box">
                       <img 
-                        src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                        src={getHighResArt(track.art, track.id)} 
                         alt={track.title} 
                         className="sonicview-list-art" 
                         referrerPolicy="no-referrer"
-                        onLoad={handleArtworkLoad}
+                        onLoad={(e) => handleArtworkLoad(e, track.id)}
                         onError={(e) => handleArtworkError(e, track.id)}
                       />
                       <span className="sonicview-chart-rank">#{idx + 1}</span>
@@ -4751,7 +4805,17 @@ function App({ onCloseWeb } = {}) {
                   className="sonicview-search-input"
                 />
                 {isSearching && (
-                  <div className="spinner" style={{ width: '15px', height: '15px', borderWidth: '2px', marginRight: '6px', flexShrink: 0 }} />
+                  <div
+                    className="spinner"
+                    style={{
+                      width: '16px',
+                      height: '16px',
+                      borderWidth: '2px',
+                      margin: 0,
+                      boxSizing: 'border-box',
+                      flexShrink: 0
+                    }}
+                  />
                 )}
                 {query && (
                   <button 
@@ -4836,11 +4900,11 @@ function App({ onCloseWeb } = {}) {
                     >
                       <div className="sonicview-list-art-box">
                         <img 
-                          src={track.art || `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg`} 
+                          src={getHighResArt(track.art, track.id)} 
                           alt={track.title} 
                           className="sonicview-list-art" 
                           referrerPolicy="no-referrer"
-                          onLoad={handleArtworkLoad}
+                          onLoad={(e) => handleArtworkLoad(e, track.id)}
                           onError={(e) => handleArtworkError(e, track.id)}
                         />
                         <div className="sonicview-list-play-overlay">
@@ -4908,11 +4972,11 @@ function App({ onCloseWeb } = {}) {
                     {item.track ? (
                       <div className="sonicview-list-art-box">
                         <img
-                          src={item.track.art || `https://i.ytimg.com/vi/${item.track.id}/hqdefault.jpg`}
+                          src={getHighResArt(item.track.art, item.track.id)}
                           alt={item.track.title}
                           className="sonicview-list-art"
                           referrerPolicy="no-referrer"
-                          onLoad={handleArtworkLoad}
+                          onLoad={(e) => handleArtworkLoad(e, item.track.id)}
                           onError={(e) => handleArtworkError(e, item.track.id)}
                         />
                         <div className="sonicview-list-play-overlay">
@@ -5301,11 +5365,11 @@ function App({ onCloseWeb } = {}) {
             style={trackStageStyle}
           >
             <img 
-              src={currentPlayingTrack.art || '/dna.png'} 
+              src={getHighResArt(currentPlayingTrack.art, currentPlayingTrack.id)} 
               alt={currentPlayingTrack.title} 
               draggable={false}
               referrerPolicy="no-referrer"
-              onLoad={handleArtworkLoad}
+              onLoad={(e) => handleArtworkLoad(e, currentPlayingTrack.id)}
               onError={(e) => handleArtworkError(e, currentPlayingTrack.id)}
               className={`sonicview-mini-art ${isPlaying ? 'rotating' : 'paused'}`} 
             />
@@ -5388,7 +5452,7 @@ function App({ onCloseWeb } = {}) {
             </button>
 
             <span className="sonicview-badge-mini full-player-hq-badge">
-              {appSettings.audioQuality === 'low' ? 'DATA SAVER • 96K' : appSettings.audioQuality === 'normal' ? 'STANDARD • 160K' : 'HQ AUDIO'}
+              {appSettings.audioQuality === 'low' ? 'DATA SAVER' : appSettings.audioQuality === 'normal' ? 'GOOD' : 'HIGH QUALITY'}
             </span>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
@@ -5573,15 +5637,14 @@ function App({ onCloseWeb } = {}) {
                   <div className="sonicview-fx-card">
                     <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>STREAMING QUALITY</span>
                     <select 
-                      value={eqConfig.quality || 'high'}
+                      value={normalizeAudioQuality(eqConfig.quality || appSettings.audioQuality)}
                       onChange={(e) => handleQualityChange(e.target.value)}
                       className="sonicview-quality-select"
                       style={{ width: '100%', padding: '6px 10px' }}
                     >
-                      <option value="low">Data Saver (96k Opus)</option>
-                      <option value="normal">Standard (160k AAC)</option>
-                      <option value="high">High Fidelity (256k Opus)</option>
-                      <option value="lossless">Studio Master (FLAC / Lossless)</option>
+                      <option value="low">Data Saver (96k)</option>
+                      <option value="normal">Good (160k AAC)</option>
+                      <option value="high">High (Up to 320k)</option>
                     </select>
                   </div>
 
@@ -5920,10 +5983,11 @@ function App({ onCloseWeb } = {}) {
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                           <img 
-                            src={currentPlayingTrack.art || FALLBACK_ALBUM_ART} 
+                            src={getHighResArt(currentPlayingTrack.art, currentPlayingTrack.id)} 
                             alt={currentPlayingTrack.title} 
                             className="sonic-queue-now-playing-art"
-                            onLoad={handleArtworkLoad}
+                            referrerPolicy="no-referrer"
+                            onLoad={(e) => handleArtworkLoad(e, currentPlayingTrack.id)}
                             onError={(e) => handleArtworkError(e, currentPlayingTrack.id)}
                           />
                           <div style={{ flex: 1, minWidth: 0 }}>
@@ -5994,10 +6058,11 @@ function App({ onCloseWeb } = {}) {
                             <span className="sonic-queue-index">{qIdx + 1}</span>
                             <div className="sonic-queue-art-box">
                               <img 
-                                src={qTrack.art || FALLBACK_ALBUM_ART} 
+                                src={getHighResArt(qTrack.art, qTrack.id)} 
                                 alt={qTrack.title} 
                                 className="sonic-queue-art" 
-                                onLoad={handleArtworkLoad} 
+                                referrerPolicy="no-referrer"
+                                onLoad={(e) => handleArtworkLoad(e, qTrack.id)} 
                                 onError={(e) => handleArtworkError(e, qTrack.id)} 
                               />
                               <div className="sonic-queue-play-overlay">

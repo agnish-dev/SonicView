@@ -99,7 +99,8 @@ function InlineVideoCard({
   onToggleMute,
   onOpenModal,
   onPauseBackgroundAudio,
-  onThumbError
+  onThumbError,
+  onThumbLoad
 }) {
   const videoRef = useRef(null);
   const audioRef = useRef(null);
@@ -181,7 +182,9 @@ function InlineVideoCard({
     };
   }, [shouldLoadInline, inlineVideoUrl, inlineAudioUrl, isMuted, playWithSound, onPauseBackgroundAudio]);
 
-  const posterUrl = vid.thumb || `https://i.ytimg.com/vi/${vid.id}/mqdefault.jpg`;
+  const posterUrl = vid?.id
+    ? `https://i.ytimg.com/vi/${vid.id}/maxresdefault.jpg`
+    : (vid.thumb || vid.art || '');
 
   return (
     <div
@@ -196,11 +199,12 @@ function InlineVideoCard({
           loading="lazy"
           className="sonicview-video-thumb"
           referrerPolicy="no-referrer"
+          onLoad={(e) => onThumbLoad?.(e, vid.id)}
           onError={(e) => {
-            if (vid.art && e.currentTarget.src !== vid.art) {
+            if (onThumbError) {
+              onThumbError(e, vid.id);
+            } else if (vid.art && e.currentTarget.src !== vid.art) {
               e.currentTarget.src = vid.art;
-            } else {
-              onThumbError?.(e, vid.id);
             }
           }}
         />
@@ -306,7 +310,8 @@ export function MusicVideosShelf({
   isHomeVisible,
   onOpenModal,
   onPauseBackgroundAudio,
-  onThumbError
+  onThumbError,
+  onThumbLoad
 }) {
   const shelfRef = useRef(null);
   const carouselRef = useRef(null);
@@ -465,6 +470,7 @@ export function MusicVideosShelf({
             onOpenModal={onOpenModal}
             onPauseBackgroundAudio={onPauseBackgroundAudio}
             onThumbError={onThumbError}
+            onThumbLoad={onThumbLoad}
           />
         ))}
       </div>
@@ -643,7 +649,7 @@ export function MusicVideoModal({ video, initialStreamData, videoQuality = '720'
               <video
                 ref={videoRef}
                 src={videoUrl}
-                poster={video.thumb || `https://i.ytimg.com/vi/${video.id}/mqdefault.jpg`}
+                poster={video?.id ? `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg` : (video.thumb || video.art)}
                 className="sonicview-video-native-player"
                 playsInline
                 autoPlay

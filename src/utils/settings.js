@@ -80,12 +80,19 @@ export function formatBytesCompact(bytes) {
   return `${gb.toFixed(gb >= 10 ? 1 : 2)} GB`;
 }
 
+export function normalizeAudioQuality(value) {
+  const s = String(value || 'high').trim().toLowerCase();
+  if (s === 'low' || s === 'standard') return 'low';
+  if (s === 'normal' || s === 'good') return 'normal';
+  return 'high'; // maps 'high', 'lossless', or unknown -> 'high'
+}
+
 export const DEFAULT_SETTINGS = {
   theme: 'amoled',
   accentColor: '#a855f7',
   pureAmoledPlayer: true,
   visualizerStyle: 'dna', // 'dna' | 'bars' | 'wave'
-  audioQuality: 'high', // 'low' | 'normal' | 'high' | 'lossless'
+  audioQuality: 'high', // 'low' (Data Saver) | 'normal' (Good) | 'high' (High)
   videoQuality: '720', // '480' | '720' | '1080'
   gaplessPlayback: true,
   crossfade: 4,
@@ -107,6 +114,7 @@ export function getAppSettings() {
         ...JSON.parse(raw),
         theme: 'amoled',
         pureAmoledPlayer: true,
+        audioQuality: normalizeAudioQuality(JSON.parse(raw)?.audioQuality),
         videoQuality: normalizeVideoQuality(JSON.parse(raw)?.videoQuality),
         streamCacheLimitMb: clampStreamCacheLimitMb(JSON.parse(raw)?.streamCacheLimitMb ?? DEFAULT_STREAM_CACHE_MB),
       };

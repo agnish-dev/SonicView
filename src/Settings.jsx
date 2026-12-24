@@ -605,17 +605,16 @@ export default function Settings({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', paddingBottom: '12px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
               <div>
                 <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Streaming Audio Quality</div>
-                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>Select audio bitrate and Opus/FLAC codec</div>
+                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>Select streaming bitrate (Data Saver, Good, or High)</div>
               </div>
               <select
-                value={settings.audioQuality || 'high'}
+                value={settings.audioQuality === 'lossless' ? 'high' : (settings.audioQuality || 'high')}
                 onChange={(e) => onUpdateSetting('audioQuality', e.target.value)}
                 className="sonicview-quality-select"
               >
-                <option value="low">Data Saver (96k Opus)</option>
-                <option value="normal">Standard (160k AAC)</option>
-                <option value="high">High Fidelity (256k Opus)</option>
-                <option value="lossless">Studio Master (FLAC / Lossless)</option>
+                <option value="low">Data Saver (96k)</option>
+                <option value="normal">Good (160k AAC)</option>
+                <option value="high">High (Up to 320k)</option>
               </select>
             </div>
 

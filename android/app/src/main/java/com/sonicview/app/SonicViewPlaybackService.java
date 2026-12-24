@@ -1753,12 +1753,13 @@ public class SonicViewPlaybackService extends Service {
                     prioritized.add(f);
                 }
             }
-        }
-        for (JSONObject f : audioFormats) {
-            if (f.optString("mimeType", "").contains("audio/mp4") && !prioritized.contains(f)) {
-                prioritized.add(f);
+            for (JSONObject f : audioFormats) {
+                if (f.optString("mimeType", "").contains("audio/mp4") && !prioritized.contains(f)) {
+                    prioritized.add(f);
+                }
             }
         }
+        // For "high" (and any remaining fallback), audioFormats is already sorted highest bitrate first (Opus ~160k / AAC)
         for (JSONObject f : audioFormats) {
             if (!prioritized.contains(f)) {
                 prioritized.add(f);
@@ -2205,13 +2206,14 @@ public class SonicViewPlaybackService extends Service {
                         ordered.add(s);
                     }
                 }
-            }
-            for (AudioStream s : usable) {
-                String fmt = s.getFormat() != null ? s.getFormat().getName().toLowerCase(Locale.ROOT) : "";
-                if ((fmt.contains("m4a") || fmt.contains("mp4")) && !ordered.contains(s)) {
-                    ordered.add(s);
+                for (AudioStream s : usable) {
+                    String fmt = s.getFormat() != null ? s.getFormat().getName().toLowerCase(Locale.ROOT) : "";
+                    if ((fmt.contains("m4a") || fmt.contains("mp4")) && !ordered.contains(s)) {
+                        ordered.add(s);
+                    }
                 }
             }
+            // For "high", usable is already sorted descending by highest bitrate
             for (AudioStream s : usable) {
                 if (!ordered.contains(s)) {
                     ordered.add(s);
