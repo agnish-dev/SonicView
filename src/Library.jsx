@@ -33,10 +33,17 @@ import {
   isNativeBackupOpenAvailable,
   formatBackupSummary
 } from './utils/settings.js';
+import {
+  startPlaylistDownload,
+  cancelPlaylistDownload,
+  getPlaylistDownloadState,
+  subscribePlaylistDownload
+} from './utils/playlistDownloader.js';
 import { 
   Play, 
   Trash2, 
-  DownloadCloud, 
+  DownloadCloud,
+  Download,
   Music2, 
   ArrowRight, 
   Heart, 
@@ -131,6 +138,71 @@ export default function Library({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [newPlaylistDesc, setNewPlaylistDesc] = useState('');
+
+  // Live sequential playlist downloader state
+  const [plDownloadState, setPlDownloadState] = useState(() => getPlaylistDownloadState());
+
+  useEffect(() => {
+    const unsubscribe = subscribePlaylistDownload(setPlDownloadState);
+    return unsubscribe;
+  }, []);
+
+  const savedTrackIds = useMemo(() => new Set((savedTracks || []).map((t) => t.id)), [savedTracks]);
+
+  const getPlaylistOfflineStats = (pl) => {
+    const eligible = (pl?.tracks || []).filter((t) => t && t.id && !t.id.startsWith('local_'));
+    const total = eligible.length;
+    let downloaded = 0;
+    for (const t of eligible) {
+      if (savedTrackIds.has(t.id)) downloaded++;
+    }
+    const isActive = Boolean(plDownloadState.isDownloading && plDownloadState.activePlaylistId === pl?.id);
+    const isComplete = total > 0 && downloaded === total;
+    return { total, downloaded, isComplete, isActive };
+  };
+
+  const downloadedPlaylists = useMemo(() => {
+    return (userPlaylists || []).filter((pl) => {
+      const stats = getPlaylistOfflineStats(pl);
+      return stats.isComplete || stats.isActive;
+    });
+  }, [userPlaylists, savedTrackIds, plDownloadState.isDownloading, plDownloadState.activePlaylistId]);
+
+  const handleDownloadPlaylist = async (e, pl) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (!pl) return;
+    if (plDownloadState.isDownloading) {
+      if (plDownloadState.activePlaylistId === pl.id) {
+        cancelPlaylistDownload();
+        showToast('Stopping playlist download...');
+      } else {
+        showToast(`Already downloading "${plDownloadState.activePlaylistTitle}"`);
+      }
+      return;
+    }
+    const stats = getPlaylistOfflineStats(pl);
+    if (stats.total === 0) {
+      showToast('No downloadable songs in this playlist');
+      return;
+    }
+    if (stats.isComplete) {
+      showToast(`"${pl.title}" is already downloaded offline`);
+      return;
+    }
+    showToast(`Downloading "${pl.title}" (${stats.total - stats.downloaded} songs)...`);
+    const result = await startPlaylistDownload(pl, savedTrackIds);
+    const offline = await getAllSavedTracks();
+    setSavedTracks(offline || []);
+    if (result?.cancelled) {
+      showToast(`Download cancelled (${result.completed} saved)`);
+    } else if (result?.started) {
+      if (result.failed > 0) {
+        showToast(`Downloaded ${result.completed} songs (${result.failed} failed)`);
+      } else {
+        showToast(`Downloaded "${pl.title}" offline!`);
+      }
+    }
+  };
 
   // Import Playlist Modal States
   const [showImportModal, setShowImportModal] = useState(false);
@@ -556,22 +628,32 @@ export default function Library({
     );
   }, [currentList, searchQuery]);
 
+  const savedTracksById = useMemo(() => {
+    const map = new Map();
+    for (const st of savedTracks || []) {
+      if (st?.id) map.set(st.id, st);
+    }
+    return map;
+  }, [savedTracks]);
+
   const prepareQueueTrack = (track) => {
     if (!track) return track;
-    if (track.nativeAudioUri) {
+    const offlineCopy = savedTracksById.get(track.id);
+    const merged = offlineCopy ? { ...track, ...offlineCopy } : track;
+    if (merged.nativeAudioUri) {
       return {
-        ...track,
+        ...merged,
         isOffline: true,
-        audioUrl: track.nativeAudioUri
+        audioUrl: merged.nativeAudioUri
       };
     }
-    if ((track.isLocal && track.fileBlob) || track.audioBlob) {
+    if ((merged.isLocal && merged.fileBlob) || merged.audioBlob) {
       return {
-        ...track,
+        ...merged,
         isOffline: true
       };
     }
-    return track;
+    return merged;
   };
 
   const shouldLockCollectionQueue = Boolean(
@@ -708,6 +790,49 @@ export default function Library({
             >
               <Shuffle size={14} /> Shuffle
             </button>
+            {(() => {
+              const st = getPlaylistOfflineStats(selectedPlaylist);
+              if (st.total === 0) return null;
+              return (
+                <button
+                  type="button"
+                  className="sonicview-shelf-action-btn"
+                  onClick={(e) => handleDownloadPlaylist(e, selectedPlaylist)}
+                  style={{
+                    padding: '8px 16px',
+                    fontSize: '0.88rem',
+                    ...(st.isComplete ? {
+                      borderColor: 'rgba(74, 222, 128, 0.45)',
+                      background: 'rgba(74, 222, 128, 0.14)',
+                      color: '#86efac'
+                    } : st.isActive ? {
+                      borderColor: 'var(--accent-color)',
+                      background: 'var(--accent-glow-subtle, rgba(255,255,255,0.1))',
+                      color: '#fff'
+                    } : {})
+                  }}
+                  title={st.isActive ? 'Cancel download' : st.isComplete ? 'Downloaded offline' : 'Download Playlist'}
+                >
+                  {st.isActive ? (
+                    <>
+                      <Loader2 size={14} className="sonicview-spin" />
+                      {plDownloadState.isCancelling
+                        ? 'Stopping...'
+                        : `Downloading ${plDownloadState.completedCount}/${plDownloadState.totalCount}`}
+                    </>
+                  ) : st.isComplete ? (
+                    <>
+                      <CheckCircle2 size={14} /> Downloaded
+                    </>
+                  ) : (
+                    <>
+                      <DownloadCloud size={14} />
+                      {st.downloaded > 0 ? `Download (${st.downloaded}/${st.total})` : 'Download Playlist'}
+                    </>
+                  )}
+                </button>
+              );
+            })()}
             <button 
               className="sonicview-shelf-action-btn"
               onClick={() => {
@@ -729,6 +854,25 @@ export default function Library({
               <Trash2 size={16} />
             </button>
           </div>
+
+          {plDownloadState.isDownloading && plDownloadState.activePlaylistId === selectedPlaylist.id && (
+            <div style={{ marginTop: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'rgba(255,255,255,0.7)', marginBottom: '5px' }}>
+                <span>Downloading song by song ({plDownloadState.completedCount}/{plDownloadState.totalCount})</span>
+                <span>{Math.round(plDownloadState.activeTrackProgress || 0)}%</span>
+              </div>
+              <div style={{ width: '100%', height: '4px', borderRadius: '999px', background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.min(100, Math.round(((plDownloadState.completedCount + (plDownloadState.activeTrackProgress || 0) / 100) / Math.max(1, plDownloadState.totalCount)) * 100))}%`,
+                    background: 'var(--accent-color)',
+                    transition: 'width 0.25s ease'
+                  }}
+                />
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* Standard SonicView Library Header (title lives in top bar) */
@@ -946,10 +1090,63 @@ export default function Library({
                     <div style={{ fontWeight: 700, color: '#fff', fontSize: '0.95rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {pl.title}
                     </div>
-                    <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>
-                      {pl.tracks?.length || pl.trackCount || 0} songs • {pl.author || 'YouTube'}
-                    </div>
+                    {(() => {
+                      const st = getPlaylistOfflineStats(pl);
+                      return (
+                        <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.5)', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                          <span>{pl.tracks?.length || pl.trackCount || 0} songs • {pl.author || 'YouTube'}</span>
+                          {st.isActive && (
+                            <span style={{ color: 'var(--accent-color)', fontWeight: 700 }}>
+                              • {plDownloadState.completedCount}/{plDownloadState.totalCount}
+                            </span>
+                          )}
+                          {!st.isActive && st.isComplete && (
+                            <span style={{ color: '#4ade80', fontWeight: 700 }}>
+                              • Downloaded
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
+                  {(() => {
+                    const st = getPlaylistOfflineStats(pl);
+                    if (st.total === 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={(e) => handleDownloadPlaylist(e, pl)}
+                        title={st.isActive ? 'Cancel download' : st.isComplete ? 'Downloaded offline' : 'Download Playlist'}
+                        style={{
+                          width: '34px',
+                          height: '34px',
+                          borderRadius: '50%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          cursor: 'pointer',
+                          border: st.isComplete
+                            ? '1px solid rgba(74, 222, 128, 0.45)'
+                            : st.isActive
+                              ? '1px solid var(--accent-color)'
+                              : '1px solid rgba(255, 255, 255, 0.14)',
+                          background: st.isComplete
+                            ? 'rgba(74, 222, 128, 0.14)'
+                            : 'rgba(255, 255, 255, 0.06)',
+                          color: st.isComplete ? '#4ade80' : '#ffffff'
+                        }}
+                      >
+                        {st.isActive ? (
+                          <Loader2 size={15} className="sonicview-spin" />
+                        ) : st.isComplete ? (
+                          <CheckCircle2 size={15} />
+                        ) : (
+                          <Download size={15} />
+                        )}
+                      </button>
+                    );
+                  })()}
                   <button 
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1141,6 +1338,77 @@ export default function Library({
         );
       })()}
 
+      {/* DOWNLOADED PLAYLISTS SECTION (Shown at top of Downloaded tab) */}
+      {activeFilter === 'downloaded' && !selectedPlaylist && downloadedPlaylists.length > 0 && (
+        <div style={{ marginBottom: '1.35rem' }}>
+          <div style={{ fontSize: '0.74rem', fontWeight: 800, letterSpacing: '0.08em', color: 'rgba(255,255,255,0.5)', marginBottom: '10px', textTransform: 'uppercase' }}>
+            Downloaded Playlists
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px' }}>
+            {downloadedPlaylists.map((pl) => {
+              const st = getPlaylistOfflineStats(pl);
+              return (
+                <div
+                  key={`dl-pl-${pl.id}`}
+                  onClick={() => setSelectedPlaylist(pl)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '12px',
+                    padding: '10px 12px',
+                    borderRadius: '14px',
+                    background: 'rgba(255, 255, 255, 0.04)',
+                    border: st.isActive ? '1px solid var(--accent-color)' : '1px solid rgba(74, 222, 128, 0.28)',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <img
+                    src={pl.art || '/music_placeholder.svg'}
+                    alt={pl.title}
+                    style={{ width: '50px', height: '50px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
+                    onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
+                  />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, color: '#fff', fontSize: '0.9rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {pl.title}
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: st.isActive ? 'var(--accent-color)' : '#4ade80', fontWeight: 600, marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      {st.isActive ? (
+                        <>
+                          <Loader2 size={11} className="sonicview-spin" />
+                          Downloading {plDownloadState.completedCount}/{plDownloadState.totalCount}
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 size={11} />
+                          Offline • {st.downloaded} songs
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (pl.tracks && pl.tracks.length > 0) {
+                        const preparedPl = pl.tracks.map(prepareQueueTrack);
+                        const plOpts = { lockQueue: true, queueLabel: pl.title || 'Playlist' };
+                        if (onPlayAll) onPlayAll(preparedPl, plOpts);
+                        else onPlayTrack(preparedPl[0], preparedPl, plOpts);
+                      }
+                    }}
+                    className="sonicview-mini-play-btn"
+                    title="Play Downloaded Playlist"
+                  >
+                    <Play size={14} fill="currentColor" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* TRACKS LIST VIEW (For Downloaded, Favorites, Local, Recent, or Active Playlist) */}
       {((activeFilter !== 'playlists' && activeFilter !== 'stats') || selectedPlaylist) && (
         filteredList.length === 0 ? (
@@ -1261,6 +1529,34 @@ export default function Library({
                       {activeFilter === 'downloaded' && (
                         <span className="sonicview-badge-mini">OFFLINE</span>
                       )}
+                      {selectedPlaylist && (() => {
+                        const isPlDlActive = plDownloadState.isDownloading && plDownloadState.activePlaylistId === selectedPlaylist.id;
+                        const isThisDownloading = isPlDlActive && plDownloadState.activeTrackId === track.id;
+                        const isThisQueued = isPlDlActive && plDownloadState.queuedTrackIds.includes(track.id);
+                        const isThisFailed = isPlDlActive && plDownloadState.failedTrackIds.includes(track.id);
+                        const isSavedOffline = savedTrackIds.has(track.id);
+                        if (isThisDownloading) {
+                          return (
+                            <span className="sonicview-badge-mini" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: 'var(--accent-glow-subtle, rgba(255,255,255,0.12))', color: '#fff' }}>
+                              <Loader2 size={10} className="sonicview-spin" /> {Math.round(plDownloadState.activeTrackProgress || 0)}%
+                            </span>
+                          );
+                        }
+                        if (isThisQueued) {
+                          return <span className="sonicview-badge-mini" style={{ opacity: 0.7 }}>QUEUED</span>;
+                        }
+                        if (isThisFailed) {
+                          return <span className="sonicview-badge-mini" style={{ background: 'rgba(239,68,68,0.18)', color: '#f87171' }}>FAILED</span>;
+                        }
+                        if (isSavedOffline) {
+                          return (
+                            <span className="sonicview-badge-mini" style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', background: 'rgba(74, 222, 128, 0.14)', color: '#4ade80' }}>
+                              <CheckCircle2 size={10} /> OFFLINE
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
                       {activeFilter === 'local' && (
                         <span className="sonicview-badge-mini" style={{ background: 'rgba(56, 189, 248, 0.2)', color: '#38bdf8' }}>DEVICE</span>
                       )}
