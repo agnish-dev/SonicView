@@ -182,9 +182,7 @@ function InlineVideoCard({
     };
   }, [shouldLoadInline, inlineVideoUrl, inlineAudioUrl, isMuted, playWithSound, onPauseBackgroundAudio]);
 
-  const posterUrl = vid?.id
-    ? `https://i.ytimg.com/vi/${vid.id}/maxresdefault.jpg`
-    : (vid.thumb || vid.art || '');
+  const posterUrl = vid?.thumb || vid?.art || (vid?.id ? `https://i.ytimg.com/vi/${vid.id}/mqdefault.jpg` : '');
 
   return (
     <div
@@ -197,6 +195,7 @@ function InlineVideoCard({
           src={posterUrl}
           alt={vid.title}
           loading="lazy"
+          decoding="async"
           className="sonicview-video-thumb"
           referrerPolicy="no-referrer"
           onLoad={(e) => onThumbLoad?.(e, vid.id)}

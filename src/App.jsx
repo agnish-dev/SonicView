@@ -174,21 +174,49 @@ const extractYtIdFromImg = (src) => {
   return m ? m[1] : null;
 };
 
-const getHighResArt = (url, trackId = null) => {
+const resolvedThumbCache = new Map();
+const resolvedHdArtCache = new Map();
+
+const cacheResolvedArt = (cache, key, val) => {
+  if (!key || !val) return;
+  if (cache.size >= 400) {
+    const oldest = cache.keys().next().value;
+    if (oldest) cache.delete(oldest);
+  }
+  cache.set(key, val);
+};
+
+const resolveArtworkUrl = (url, trackId = null, quality = 'hd') => {
   const cleanUrl = typeof url === 'string' ? url.trim() : '';
   const hasYtId = trackId && typeof trackId === 'string' && !trackId.startsWith('local_') && !trackId.startsWith('jiosaavn:');
+  const cache = quality === 'thumb' ? resolvedThumbCache : resolvedHdArtCache;
+
+  if (hasYtId && cache.has(trackId)) {
+    return cache.get(trackId);
+  }
 
   if (!cleanUrl) {
-    return hasYtId ? `https://i.ytimg.com/vi/${trackId}/maxresdefault.jpg` : '/dna.png';
+    if (!hasYtId) return '/dna.png';
+    return quality === 'thumb'
+      ? `https://i.ytimg.com/vi/${trackId}/hqdefault.jpg`
+      : `https://i.ytimg.com/vi/${trackId}/maxresdefault.jpg`;
   }
   if (cleanUrl.includes('googleusercontent.com') || cleanUrl.includes('ggpht.com')) {
     if (cleanUrl.includes('=')) {
-      return cleanUrl.split('=')[0] + '=w720-h720-l90-rj';
+      const suffix = quality === 'thumb' ? '=w360-h360-l80-rj' : '=w720-h720-l90-rj';
+      return cleanUrl.split('=')[0] + suffix;
     }
     return cleanUrl;
   }
   if (cleanUrl.includes('saavncdn.com')) {
     return cleanUrl.replace(/(?:-|_)(?:50x50|150x150)(\.[a-z0-9]+)$/i, '-500x500$1');
+  }
+  if (quality === 'thumb') {
+    if (/i\.ytimg\.com\/vi(?:_webp)?\/[A-Za-z0-9_-]+\/default\.(?:jpg|webp)/i.test(cleanUrl)) {
+      const id = extractYtIdFromImg(cleanUrl) || (hasYtId ? trackId : null);
+      if (id) return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+    }
+    return cleanUrl;
   }
   if (/i\.ytimg\.com\/vi(?:_webp)?\/[A-Za-z0-9_-]+\/(?:default|mqdefault|hqdefault|sddefault)\.(?:jpg|webp)/i.test(cleanUrl)) {
     const id = extractYtIdFromImg(cleanUrl) || (hasYtId ? trackId : null);
@@ -196,6 +224,9 @@ const getHighResArt = (url, trackId = null) => {
   }
   return cleanUrl;
 };
+
+const getHighResArt = (url, trackId = null) => resolveArtworkUrl(url, trackId, 'hd');
+const getThumbArt = (url, trackId = null) => resolveArtworkUrl(url, trackId, 'thumb');
 
 const handleArtworkError = (e, trackId) => {
   const img = e.currentTarget;
@@ -207,23 +238,37 @@ const handleArtworkError = (e, trackId) => {
     ? trackId
     : extractYtIdFromImg(current);
 
+  const applyFallback = (nextUrl) => {
+    if (ytId) {
+      cacheResolvedArt(resolvedHdArtCache, ytId, nextUrl);
+      if (!nextUrl.includes('maxresdefault.jpg')) {
+        cacheResolvedArt(resolvedThumbCache, ytId, nextUrl);
+      }
+    }
+    img.src = nextUrl;
+  };
+
   if (ytId) {
     if (current.includes('maxresdefault.jpg')) {
-      img.src = `https://i.ytimg.com/vi/${ytId}/sddefault.jpg`;
+      applyFallback(`https://i.ytimg.com/vi/${ytId}/sddefault.jpg`);
       return;
     }
     if (current.includes('sddefault.jpg')) {
-      img.src = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+      applyFallback(`https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`);
       return;
     }
     if (current.includes('hqdefault.jpg')) {
-      img.src = `https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`;
+      applyFallback(`https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`);
       return;
     }
     if (current.includes('googleusercontent.com') || current.includes('ggpht.com')) {
-      img.src = `https://i.ytimg.com/vi/${ytId}/sddefault.jpg`;
+      applyFallback(`https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`);
       return;
     }
+  }
+  if (ytId) {
+    cacheResolvedArt(resolvedThumbCache, ytId, '/music_placeholder.svg');
+    cacheResolvedArt(resolvedHdArtCache, ytId, '/music_placeholder.svg');
   }
   img.src = '/music_placeholder.svg';
 };
@@ -588,8 +633,8 @@ const collectUniqueCovers = (tracksList = [], extraUrls = [], max = 4) => {
   const out = [];
   for (const t of tracksList || []) {
     if (!t) continue;
-    const rawUrl = t.art || (t.id && !String(t.id).startsWith('local_') ? `https://i.ytimg.com/vi/${t.id}/maxresdefault.jpg` : '');
-    const url = rawUrl ? getHighResArt(rawUrl, t.id) : '';
+    const rawUrl = t.art || (t.id && !String(t.id).startsWith('local_') ? `https://i.ytimg.com/vi/${t.id}/hqdefault.jpg` : '');
+    const url = rawUrl ? getThumbArt(rawUrl, t.id) : '';
     if (!url || url.includes('music_placeholder.svg') || seen.has(url)) continue;
     seen.add(url);
     out.push({ src: url, id: t.id || null });
@@ -615,8 +660,10 @@ function CoverArtBackdrop({ covers }) {
               key={`${item.src}-${i}`}
               src={item.src}
               alt=""
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
-              onLoad={handleArtworkLoad}
+              onLoad={(e) => handleArtworkLoad(e, item.id)}
               onError={(e) => handleArtworkError(e, item.id)}
             />
           ))}
@@ -631,8 +678,10 @@ function CoverArtBackdrop({ covers }) {
         src={covers[0].src}
         alt=""
         className="sonicview-cover-single"
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
-        onLoad={handleArtworkLoad}
+        onLoad={(e) => handleArtworkLoad(e, covers[0].id)}
         onError={(e) => handleArtworkError(e, covers[0].id)}
         aria-hidden="true"
       />
@@ -1780,7 +1829,7 @@ function App({ onCloseWeb } = {}) {
     setActiveMusicVideo(vidTrack);
   }, [pauseBackgroundAudioForVideo]);
 
-  const fluidBlobUrl = ambientBlob.url || getHighResArt(currentPlayingTrack?.art);
+  const fluidBlobUrl = ambientBlob.url || getThumbArt(currentPlayingTrack?.art, currentPlayingTrack?.id);
   const fluidBlobStyle = useMemo(
     () => (fluidBlobUrl ? { backgroundImage: `url(${fluidBlobUrl})` } : undefined),
     [fluidBlobUrl]
@@ -1798,7 +1847,7 @@ function App({ onCloseWeb } = {}) {
     }
     const cache = preloadedArtMapRef.current;
     for (const item of toWarm) {
-      const url = getHighResArt(item?.art);
+      const url = getHighResArt(item?.art, item?.id);
       if (!url || cache.has(url) || url.startsWith('/')) continue;
       const img = new Image();
       img.referrerPolicy = 'no-referrer';
@@ -1819,7 +1868,7 @@ function App({ onCloseWeb } = {}) {
     const thumbUrl = (rawArt.includes('googleusercontent.com') && rawArt.includes('='))
       ? rawArt.split('=')[0] + '=w180-h180-l80-rj'
       : rawArt;
-    const fallbackUrl = getHighResArt(rawArt);
+    const fallbackUrl = getThumbArt(rawArt, currentPlayingTrack?.id);
 
     const cached = ambientBlobCacheRef.current.get(thumbUrl);
     if (cached) {
@@ -4075,9 +4124,10 @@ function App({ onCloseWeb } = {}) {
                     >
                       <div className="sonicview-quick-pick-art-wrap">
                         <img 
-                          src={getHighResArt(track.art, track.id)} 
+                          src={getThumbArt(track.art, track.id)} 
                           alt={track.title} 
                           className="sonicview-quick-pick-art" 
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onLoad={(e) => handleArtworkLoad(e, track.id)}
                           onError={(e) => handleArtworkError(e, track.id)}
@@ -4156,9 +4206,11 @@ function App({ onCloseWeb } = {}) {
                 >
                   <div className="sonicview-card-art-box">
                     <img 
-                      src={getHighResArt(track.art, track.id)} 
+                      src={getThumbArt(track.art, track.id)} 
                       alt={track.title} 
                       className="sonicview-card-art" 
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onLoad={(e) => handleArtworkLoad(e, track.id)}
                       onError={(e) => handleArtworkError(e, track.id)}
@@ -4202,7 +4254,7 @@ function App({ onCloseWeb } = {}) {
                         .slice(0, 12)
                         .map((t) => ({
                           ...t,
-                          thumb: `https://i.ytimg.com/vi/${t.id}/maxresdefault.jpg`,
+                          thumb: `https://i.ytimg.com/vi/${t.id}/mqdefault.jpg`,
                           isMusicVideo: true
                         }));
                     })()
@@ -4245,9 +4297,11 @@ function App({ onCloseWeb } = {}) {
                     >
                       <div className="sonicview-card-art-box">
                         <img 
-                          src={getHighResArt(track.art, track.id)} 
+                          src={getThumbArt(track.art, track.id)} 
                           alt={track.title} 
                           className="sonicview-card-art" 
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onLoad={(e) => handleArtworkLoad(e, track.id)}
                           onError={(e) => handleArtworkError(e, track.id)}
@@ -4295,9 +4349,11 @@ function App({ onCloseWeb } = {}) {
                     >
                       <div className="sonicview-card-art-box">
                         <img 
-                          src={getHighResArt(track.art, track.id)} 
+                          src={getThumbArt(track.art, track.id)} 
                           alt={track.title} 
                           className="sonicview-card-art" 
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onLoad={(e) => handleArtworkLoad(e, track.id)}
                           onError={(e) => handleArtworkError(e, track.id)}
@@ -4492,9 +4548,11 @@ function App({ onCloseWeb } = {}) {
                 >
                   <div className="sonicview-card-art-box">
                     <img 
-                      src={getHighResArt(track.art, track.id)} 
+                      src={getThumbArt(track.art, track.id)} 
                       alt={track.title} 
                       className="sonicview-card-art" 
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onLoad={(e) => handleArtworkLoad(e, track.id)}
                       onError={(e) => handleArtworkError(e, track.id)}
@@ -4569,9 +4627,11 @@ function App({ onCloseWeb } = {}) {
                   >
                     <div className="sonicview-list-art-box">
                       <img 
-                        src={getHighResArt(track.art, track.id)} 
+                        src={getThumbArt(track.art, track.id)} 
                         alt={track.title} 
                         className="sonicview-list-art" 
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         onLoad={(e) => handleArtworkLoad(e, track.id)}
                         onError={(e) => handleArtworkError(e, track.id)}
@@ -4899,9 +4959,11 @@ function App({ onCloseWeb } = {}) {
                     >
                       <div className="sonicview-list-art-box">
                         <img 
-                          src={getHighResArt(track.art, track.id)} 
+                          src={getThumbArt(track.art, track.id)} 
                           alt={track.title} 
                           className="sonicview-list-art" 
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onLoad={(e) => handleArtworkLoad(e, track.id)}
                           onError={(e) => handleArtworkError(e, track.id)}
@@ -4971,9 +5033,11 @@ function App({ onCloseWeb } = {}) {
                     {item.track ? (
                       <div className="sonicview-list-art-box">
                         <img
-                          src={getHighResArt(item.track.art, item.track.id)}
+                          src={getThumbArt(item.track.art, item.track.id)}
                           alt={item.track.title}
                           className="sonicview-list-art"
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onLoad={(e) => handleArtworkLoad(e, item.track.id)}
                           onError={(e) => handleArtworkError(e, item.track.id)}
@@ -5364,9 +5428,10 @@ function App({ onCloseWeb } = {}) {
             style={trackStageStyle}
           >
             <img 
-              src={getHighResArt(currentPlayingTrack.art, currentPlayingTrack.id)} 
+              src={getThumbArt(currentPlayingTrack.art, currentPlayingTrack.id)} 
               alt={currentPlayingTrack.title} 
               draggable={false}
+              decoding="async"
               referrerPolicy="no-referrer"
               onLoad={(e) => handleArtworkLoad(e, currentPlayingTrack.id)}
               onError={(e) => handleArtworkError(e, currentPlayingTrack.id)}
@@ -6057,9 +6122,11 @@ function App({ onCloseWeb } = {}) {
                             <span className="sonic-queue-index">{qIdx + 1}</span>
                             <div className="sonic-queue-art-box">
                               <img 
-                                src={getHighResArt(qTrack.art, qTrack.id)} 
+                                src={getThumbArt(qTrack.art, qTrack.id)} 
                                 alt={qTrack.title} 
                                 className="sonic-queue-art" 
+                                loading="lazy"
+                                decoding="async"
                                 referrerPolicy="no-referrer"
                                 onLoad={(e) => handleArtworkLoad(e, qTrack.id)} 
                                 onError={(e) => handleArtworkError(e, qTrack.id)} 
