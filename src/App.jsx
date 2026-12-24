@@ -76,6 +76,7 @@ import {
 } from './utils/db.js';
 import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchTrendingMusicVideosClient, getCachedMusicVideos, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, clearCachedDirectStream, fetchPlaylistClient, syncRemoteClientConfig, getDynamicClientConfig } from './utils/ytClient.js';
 import { MusicVideosShelf, MusicVideoModal } from './components/MusicVideosShelf.jsx';
+import ImportPlaylistModal from './components/ImportPlaylistModal.jsx';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 import { callNativeAsync } from './utils/nativeBridge.js';
 
@@ -1051,6 +1052,7 @@ function App({ onCloseWeb } = {}) {
   });
 
   const [isAutoplayEnabled, setIsAutoplayEnabled] = useState(() => appSettings.continuousAutoplay !== false);
+  const [showGlobalImportModal, setShowGlobalImportModal] = useState(false);
   const [offlineSaveState, setOfflineSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
   const [offlineDownloadProgress, setOfflineDownloadProgress] = useState(0);
 
@@ -1059,7 +1061,7 @@ function App({ onCloseWeb } = {}) {
     window.addEventListener('hashchange', handleOAuthRedirectHash);
     const handleAuth = (e) => setCurrentUser(e.detail);
     window.addEventListener('sonicview_auth_change', handleAuth);
-    const handleOpenImport = () => navigateTab('library');
+    const handleOpenImport = () => setShowGlobalImportModal(true);
     window.addEventListener('sonicview_open_import_playlist', handleOpenImport);
     return () => {
       window.removeEventListener('hashchange', handleOAuthRedirectHash);
@@ -2155,6 +2157,7 @@ function App({ onCloseWeb } = {}) {
     showSleepModal,
     showTasteModal,
     showAuthModal,
+    showGlobalImportModal,
     showSuggestions,
     playlistPickerTrack,
     demoDownloadTrack,
@@ -2189,6 +2192,7 @@ function App({ onCloseWeb } = {}) {
       if (s.showSleepModal) { setShowSleepModal(false); return true; }
       if (s.showTasteModal) { setShowTasteModal(false); return true; }
       if (s.showAuthModal) { setShowAuthModal(false); return true; }
+      if (s.showGlobalImportModal) { setShowGlobalImportModal(false); return true; }
       if (window.__sonicviewChildBack?.settingsAuth?.()) return true;
       if (window.__sonicviewChildBack?.libraryModal?.()) return true;
 
@@ -6526,6 +6530,15 @@ function App({ onCloseWeb } = {}) {
         onSuccess={(user) => {
           setCurrentUser(user);
         }}
+      />
+
+      {/* Global Import YouTube Playlist Modal (works directly from Settings & Library) */}
+      <ImportPlaylistModal
+        isOpen={showGlobalImportModal}
+        onClose={() => setShowGlobalImportModal(false)}
+        apiBase={API_BASE}
+        onTasteUpdated={() => loadPersonalizedFeed()}
+        onNotify={showPlaylistFeedback}
       />
     </div>
   );

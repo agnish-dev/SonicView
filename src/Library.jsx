@@ -142,6 +142,8 @@ export default function Library({
 
   // Live concurrent per-playlist downloader state
   const [plDownloadState, setPlDownloadState] = useState(() => getPlaylistDownloadState());
+  const [clearingPlaylistId, setClearingPlaylistId] = useState(null);
+  const [playlistToDelete, setPlaylistToDelete] = useState(null);
 
   useEffect(() => {
     const unsubscribe = subscribePlaylistDownload(setPlDownloadState);
@@ -203,32 +205,40 @@ export default function Library({
     setSavedTracks(offline || []);
   };
 
-  // Import Playlist Modal States
-  const [showImportModal, setShowImportModal] = useState(false);
-  const [importTab, setImportTab] = useState('google'); // 'google' | 'link'
-  const [importUrl, setImportUrl] = useState('');
-  const [isFetchingPlaylist, setIsFetchingPlaylist] = useState(false);
-  const [importError, setImportError] = useState(null);
-  const [fetchedPreview, setFetchedPreview] = useState(null);
-  const [syncTasteOption, setSyncTasteOption] = useState(true);
-  const [addToFavsOption, setAddToFavsOption] = useState(false);
+  const handleClearPlaylistDownloads = async (e, pl) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (!pl || clearingPlaylistId === pl.id) return;
+    const activeJob = plDownloadState.byPlaylistId?.[pl.id];
+    if (activeJob?.isDownloading) {
+      cancelPlaylistDownload(pl.id);
+    }
+    const idsToDelete = [...new Set(
+      (pl.tracks || [])
+        .filter((t) => t && t.id && !t.id.startsWith('local_') && savedTrackIds.has(t.id))
+        .map((t) => t.id)
+    )];
+    if (idsToDelete.length === 0) return;
 
-  // Google Playlists States
-  const [googlePlaylists, setGooglePlaylists] = useState([]);
-  const [isLoadingGooglePlaylists, setIsLoadingGooglePlaylists] = useState(false);
-  const [googlePlaylistsError, setGooglePlaylistsError] = useState(null);
-  const [googleSearchFilter, setGoogleSearchFilter] = useState('');
-  const [currentUser, setCurrentUser] = useState(() => getStoredUser());
+    setClearingPlaylistId(pl.id);
+    try {
+      await Promise.all(idsToDelete.map((id) => deleteTrackFromDB(id).catch(() => {})));
+      const offline = await getAllSavedTracks();
+      setSavedTracks(offline || []);
+    } finally {
+      setClearingPlaylistId(null);
+    }
+  };
 
+  // Keep track of open modals/playlists for Android hardware back
   useEffect(() => {
     window.__sonicviewChildBack = window.__sonicviewChildBack || {};
     window.__sonicviewChildBack.libraryModal = () => {
-      if (showCreateModal) {
-        setShowCreateModal(false);
+      if (playlistToDelete) {
+        setPlaylistToDelete(null);
         return true;
       }
-      if (showImportModal) {
-        setShowImportModal(false);
+      if (showCreateModal) {
+        setShowCreateModal(false);
         return true;
       }
       return false;
@@ -244,8 +254,8 @@ export default function Library({
       }
       return false;
     };
-    window.__sonicviewChildBack.hasLibraryOpen = () => Boolean(showCreateModal || showImportModal || selectedPlaylist || isDownloadedMusicOpen);
-    if (showCreateModal || showImportModal || selectedPlaylist || isDownloadedMusicOpen) {
+    window.__sonicviewChildBack.hasLibraryOpen = () => Boolean(playlistToDelete || showCreateModal || selectedPlaylist || isDownloadedMusicOpen);
+    if (playlistToDelete || showCreateModal || selectedPlaylist || isDownloadedMusicOpen) {
       window.dispatchEvent(new CustomEvent('sonicview_nav_state'));
     }
     return () => {
@@ -255,7 +265,7 @@ export default function Library({
         delete window.__sonicviewChildBack.hasLibraryOpen;
       }
     };
-  }, [showCreateModal, showImportModal, selectedPlaylist, isDownloadedMusicOpen]);
+  }, [playlistToDelete, showCreateModal, selectedPlaylist, isDownloadedMusicOpen]);
 
   useEffect(() => {
     if (typeof onPlaylistOpenChange !== 'function') return;
@@ -264,81 +274,6 @@ export default function Library({
       onPlaylistOpenChange(false);
     };
   }, [selectedPlaylist, isDownloadedMusicOpen, onPlaylistOpenChange]);
-
-  const loadGooglePlaylists = async (token = null) => {
-    const t = token || getStoredAccessToken();
-    if (!t && !hasGoogleAuthSession()) return;
-    setIsLoadingGooglePlaylists(true);
-    setGooglePlaylistsError(null);
-    try {
-      const lists = await fetchUserGooglePlaylists(t);
-      setGooglePlaylists(lists || []);
-    } catch (err) {
-      console.error('Failed to load Google playlists:', err);
-      setGooglePlaylistsError(err.message || 'Could not load playlists from your Google Account.');
-    } finally {
-      setIsLoadingGooglePlaylists(false);
-    }
-  };
-
-  const handleConnectGoogle = () => {
-    try {
-      requestGoogleSignIn({
-        scope: 'openid profile email https://www.googleapis.com/auth/youtube.readonly',
-        onSuccess: (user, token) => {
-          setCurrentUser(user);
-          loadGooglePlaylists(token);
-        },
-        onError: (err) => {
-          console.error('Google Auth Error:', err);
-          setGooglePlaylistsError('Google connection failed or was cancelled.');
-        }
-      });
-    } catch (e) {
-      console.error(e);
-      setGooglePlaylistsError(e.message || 'Error initiating Google login.');
-    }
-  };
-
-  const handleSelectGooglePlaylist = async (pl) => {
-    setIsFetchingPlaylist(true);
-    setImportError(null);
-    setFetchedPreview(null);
-    try {
-      // 1. Try OAuth token for direct personal access (supports private playlists)
-      let tracks = [];
-      try {
-        tracks = await fetchGooglePlaylistTracks(pl.id);
-      } catch (e) {
-        console.warn('OAuth track fetch fallback to public/unlisted client:', e);
-      }
-
-      // 2. Fallback to backend client parser
-      if (!tracks || tracks.length === 0) {
-        const res = await fetchPlaylistClient(pl.id, apiBase);
-        if (res && res.tracks) tracks = res.tracks;
-      }
-
-      if (!tracks || tracks.length === 0) {
-        throw new Error(`No tracks found in "${pl.title}". Verify playlist has videos.`);
-      }
-
-      setFetchedPreview({
-        id: pl.id,
-        title: pl.title,
-        description: pl.description || '',
-        art: pl.art || tracks[0]?.art || '',
-        author: pl.author || 'My Google Account',
-        tracks,
-        item_count: tracks.length
-      });
-    } catch (err) {
-      console.error('Playlist selection failed:', err);
-      setImportError(err.message || 'Failed to load tracks for this playlist.');
-    } finally {
-      setIsFetchingPlaylist(false);
-    }
-  };
 
   const fileInputRef = useRef(null);
   const backupFileInputRef = useRef(null);
@@ -429,7 +364,6 @@ export default function Library({
     const handleForceDownloaded = async () => {
       setSelectedPlaylist(null);
       setIsDownloadedMusicOpen(false);
-      setShowImportModal(false);
       setActiveFilter('downloaded');
       try {
         const offline = await getAllSavedTracks();
@@ -437,6 +371,11 @@ export default function Library({
       } catch {}
     };
     window.addEventListener('sonicview_force_downloaded_tab', handleForceDownloaded);
+    const handlePlaylistImported = () => {
+      const updated = getUserPlaylists() || [];
+      setUserPlaylists(updated);
+    };
+    window.addEventListener('sonicview_playlist_imported', handlePlaylistImported);
     return () => {
       window.removeEventListener('sonicview_playlists_updated', handlePlaylistsUpdated);
       window.removeEventListener('sonicview_favorites_updated', handleFavoritesUpdated);
@@ -444,25 +383,9 @@ export default function Library({
       window.removeEventListener('sonicview_stats_updated', handleStatsUpdated);
       window.removeEventListener('sonicview_downloads_updated', handleDownloadsUpdated);
       window.removeEventListener('sonicview_force_downloaded_tab', handleForceDownloaded);
+      window.removeEventListener('sonicview_playlist_imported', handlePlaylistImported);
     };
   }, []);
-
-  useEffect(() => {
-    const handleOpenImport = () => {
-      setShowImportModal(true);
-    };
-    window.addEventListener('sonicview_open_import_playlist', handleOpenImport);
-    return () => window.removeEventListener('sonicview_open_import_playlist', handleOpenImport);
-  }, []);
-
-  useEffect(() => {
-    if (showImportModal) {
-      const token = getStoredAccessToken();
-      if ((token || hasGoogleAuthSession()) && googlePlaylists.length === 0) {
-        loadGooglePlaylists(token);
-      }
-    }
-  }, [showImportModal]);
 
   useEffect(() => {
     const handleAuthChange = (e) => {
@@ -519,78 +442,18 @@ export default function Library({
   };
 
   const handleDeletePlaylist = (e, playlistId) => {
-    e.stopPropagation();
+    if (e && e.stopPropagation) e.stopPropagation();
+    const activeJob = plDownloadState.byPlaylistId?.[playlistId];
+    if (activeJob?.isDownloading) {
+      cancelPlaylistDownload(playlistId);
+    }
     const updated = deleteUserPlaylist(playlistId);
     setUserPlaylists(updated);
     if (selectedPlaylist && selectedPlaylist.id === playlistId) {
       setSelectedPlaylist(null);
     }
+    setPlaylistToDelete(null);
     showToast('Playlist deleted');
-  };
-
-  // Fetch playlist preview from backend
-  const handleInspectPlaylist = async (e) => {
-    if (e) e.preventDefault();
-    if (!importUrl || !importUrl.trim()) {
-      setImportError('Please enter a YouTube playlist URL or ID');
-      return;
-    }
-    setIsFetchingPlaylist(true);
-    setImportError(null);
-    setFetchedPreview(null);
-
-    try {
-      const result = await fetchPlaylistClient(importUrl.trim(), apiBase);
-      if (!result || !result.tracks || result.tracks.length === 0) {
-        throw new Error('No tracks found. Please verify the playlist is public or unlisted.');
-      }
-      setFetchedPreview(result);
-    } catch (err) {
-      console.error('Playlist fetch failed', err);
-      setImportError(err.message || 'Could not fetch playlist. Please check the URL.');
-    } finally {
-      setIsFetchingPlaylist(false);
-    }
-  };
-
-  // Confirm and save imported playlist
-  const handleConfirmImport = () => {
-    if (!fetchedPreview || !fetchedPreview.tracks || fetchedPreview.tracks.length === 0) return;
-    
-    // 1. Save playlist to local playlists store
-    const updatedLists = saveUserPlaylist({
-      id: `yt_${fetchedPreview.id || Date.now()}`,
-      title: fetchedPreview.title || 'YouTube Playlist',
-      description: fetchedPreview.description || '',
-      art: fetchedPreview.art || (fetchedPreview.tracks[0]?.art || ''),
-      author: fetchedPreview.author || 'YouTube Music',
-      tracks: fetchedPreview.tracks
-    });
-    setUserPlaylists(updatedLists);
-
-    // 2. Optionally sync with taste profile & music DNA
-    if (syncTasteOption) {
-      syncPlaylistWithTasteProfile(fetchedPreview.tracks);
-      if (onTasteUpdated) {
-        onTasteUpdated();
-      }
-    }
-
-    // 3. Optionally add to favorites
-    if (addToFavsOption) {
-      const updatedFavs = addMultipleFavorites(fetchedPreview.tracks);
-      setFavorites(updatedFavs);
-    }
-
-    const importedPl = updatedLists.find(p => p.id === `yt_${fetchedPreview.id || Date.now()}`) || updatedLists[0];
-    showToast(`Imported "${fetchedPreview.title}" (${fetchedPreview.tracks.length} songs)!`);
-
-    // Reset modal and switch view to this playlist
-    setShowImportModal(false);
-    setImportUrl('');
-    setFetchedPreview(null);
-    setActiveFilter('playlists');
-    setSelectedPlaylist(importedPl);
   };
 
   const handleCreatePlaylist = (e) => {
@@ -837,42 +700,59 @@ export default function Library({
                 </button>
               );
             })()}
-            <button 
-              className="sonicview-shelf-action-btn"
-              onClick={() => {
-                syncPlaylistWithTasteProfile(selectedPlaylist.tracks || []);
-                if (onTasteUpdated) onTasteUpdated();
-                showToast('Boosted your Music DNA with this playlist!');
-              }}
-              style={{ padding: '8px 16px', fontSize: '0.88rem', borderColor: 'rgba(255,255,255,0.15)' }}
-              title="Teach algorithm your tastes"
-            >
-              <Sparkles size={14} color="var(--accent-color)" /> Sync DNA
-            </button>
-            <button 
-              className="sonicview-icon-btn-danger"
-              onClick={(e) => handleDeletePlaylist(e, selectedPlaylist.id)}
-              style={{ marginLeft: 'auto', padding: '8px' }}
-              title="Delete Playlist"
-            >
-              <Trash2 size={16} />
-            </button>
+            {(() => {
+              const st = getPlaylistOfflineStats(selectedPlaylist);
+              const isClearing = clearingPlaylistId === selectedPlaylist.id;
+              const isDisabled = st.downloaded === 0 || isClearing;
+              return (
+                <button
+                  type="button"
+                  className="sonicview-shelf-action-btn"
+                  disabled={isDisabled}
+                  onClick={(e) => handleClearPlaylistDownloads(e, selectedPlaylist)}
+                  style={{
+                    padding: '8px 16px',
+                    fontSize: '0.88rem',
+                    borderColor: isDisabled ? 'rgba(255,255,255,0.1)' : 'rgba(248, 113, 113, 0.35)',
+                    color: isDisabled ? 'rgba(255,255,255,0.4)' : '#fca5a5',
+                    background: isDisabled ? 'rgba(255,255,255,0.03)' : 'rgba(239, 68, 68, 0.08)',
+                    opacity: isDisabled ? 0.65 : 1,
+                    cursor: isDisabled ? 'not-allowed' : 'pointer'
+                  }}
+                  title={st.downloaded > 0 ? `Remove ${st.downloaded} downloaded song(s) from this playlist` : 'No downloaded songs to clear'}
+                >
+                  {isClearing ? (
+                    <>
+                      <Loader2 size={14} className="sonicview-spin" /> Clearing...
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 size={14} /> Clear Downloads
+                    </>
+                  )}
+                </button>
+              );
+            })()}
           </div>
 
           {(() => {
             const activeJob = plDownloadState.byPlaylistId?.[selectedPlaylist.id];
             if (!activeJob?.isDownloading) return null;
+            const overallPct = Math.min(
+              100,
+              Math.round(((activeJob.completedCount + (activeJob.activeTrackProgress || 0) / 100) / Math.max(1, activeJob.totalCount)) * 100)
+            );
             return (
               <div style={{ marginTop: '12px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'rgba(255,255,255,0.7)', marginBottom: '5px' }}>
                   <span>Downloading song by song ({activeJob.completedCount}/{activeJob.totalCount})</span>
-                  <span>{Math.round(activeJob.activeTrackProgress || 0)}%</span>
+                  <span>{overallPct}%</span>
                 </div>
                 <div style={{ width: '100%', height: '4px', borderRadius: '999px', background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
                   <div
                     style={{
                       height: '100%',
-                      width: `${Math.min(100, Math.round(((activeJob.completedCount + (activeJob.activeTrackProgress || 0) / 100) / Math.max(1, activeJob.totalCount)) * 100))}%`,
+                      width: `${overallPct}%`,
                       background: 'var(--accent-color)',
                       transition: 'width 0.25s ease'
                     }}
@@ -943,7 +823,7 @@ export default function Library({
         /* Standard SonicView Library Header (title lives in top bar) */
         <div
           className="sonicview-header"
-          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '10px', margin: '0 0 0.75rem' }}
+          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '10px', margin: '0.85rem 0 1.15rem' }}
         >
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
             {activeFilter === 'playlists' && (
@@ -962,7 +842,7 @@ export default function Library({
 
             <button 
               className="sonicview-shelf-action-btn"
-              onClick={() => setShowImportModal(true)}
+              onClick={() => window.dispatchEvent(new CustomEvent('sonicview_open_import_playlist'))}
               style={{ background: 'rgba(255, 255, 255, 0.10)', borderColor: 'rgba(255, 255, 255, 0.65)', color: '#ffffff' }}
             >
               <Plus size={14} /> Import YouTube
@@ -983,7 +863,7 @@ export default function Library({
 
       {/* SonicView Filter Chips (Hidden when viewing inside a specific playlist or Music subfolder) */}
       {!selectedPlaylist && !(activeFilter === 'downloaded' && isDownloadedMusicOpen) && (
-        <div className="sonicview-chips-row">
+        <div className="sonicview-chips-row" style={{ marginBottom: '1.15rem' }}>
           <button 
             className={`sonicview-chip ${activeFilter === 'playlists' ? 'active' : ''}`}
             onClick={() => { setIsDownloadedMusicOpen(false); setActiveFilter('playlists'); }}
@@ -1100,7 +980,7 @@ export default function Library({
                 </button>
                 <button 
                   className="sonicview-shelf-action-btn" 
-                  onClick={() => setShowImportModal(true)}
+                  onClick={() => window.dispatchEvent(new CustomEvent('sonicview_open_import_playlist'))}
                   style={{ background: 'rgba(255, 255, 255, 0.10)', borderColor: 'rgba(255, 255, 255, 0.65)', color: '#ffffff', padding: '10px 18px' }}
                 >
                   <Plus size={16} /> Import YouTube Playlist
@@ -1174,6 +1054,30 @@ export default function Library({
                       );
                     })()}
                   </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPlaylistToDelete(pl);
+                    }}
+                    title="Delete Playlist"
+                    aria-label="Delete Playlist"
+                    style={{
+                      width: '34px',
+                      height: '34px',
+                      borderRadius: '50%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                      cursor: 'pointer',
+                      border: '1px solid rgba(248, 113, 113, 0.28)',
+                      background: 'rgba(239, 68, 68, 0.08)',
+                      color: '#f87171'
+                    }}
+                  >
+                    <Trash2 size={15} />
+                  </button>
                   {(() => {
                     const st = getPlaylistOfflineStats(pl);
                     if (st.total === 0) return null;
@@ -1799,414 +1703,6 @@ export default function Library({
         )
       )}
 
-      {/* ========================================================
-          IMPORT YOUTUBE PLAYLIST & LIKED MUSIC MODAL
-          ======================================================== */}
-      {showImportModal && (
-        <div className="sonicview-modal-backdrop" onClick={() => setShowImportModal(false)}>
-          <div className="sonicview-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
-            {/* Modal Header */}
-            <div className="sonicview-modal-header">
-              <div>
-                <span className="sonicview-shelf-eyebrow" style={{ color: '#ff4b72' }}>LIBRARY SYNC</span>
-                <h2 style={{ color: '#fff', fontSize: '1.25rem', fontWeight: 700, margin: '2px 0 0' }}>
-                  Import YouTube Playlist
-                </h2>
-                <p style={{ color: 'rgba(255,255,255,0.6)', fontSize: '0.82rem', margin: '4px 0 0' }}>
-                  Import YouTube Music or YouTube playlists, Liked Songs, or albums into SonicView.
-                </p>
-              </div>
-              <button 
-                onClick={() => setShowImportModal(false)}
-                style={{ background: 'transparent', border: 'none', color: 'rgba(255,255,255,0.6)', cursor: 'pointer', padding: '4px' }}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            {/* Mode Switcher Tabs */}
-            <div style={{ display: 'flex', gap: '6px', marginBottom: '1.25rem', background: 'rgba(255,255,255,0.05)', padding: '4px', borderRadius: '12px' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setImportTab('google');
-                  if (!googlePlaylists.length) loadGooglePlaylists();
-                }}
-                style={{
-                  flex: 1,
-                  padding: '9px 12px',
-                  borderRadius: '9px',
-                  border: 'none',
-                  fontSize: '0.82rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  background: importTab === 'google' ? 'var(--accent-color)' : 'transparent',
-                  color: importTab === 'google' ? '#000' : 'rgba(255,255,255,0.7)',
-                  transition: 'all 0.2s ease'
-                }}
-              >
-                <Globe size={15} /> My Google Playlists
-              </button>
-              <button
-                type="button"
-                onClick={() => setImportTab('link')}
-                style={{
-                  flex: 1,
-                  padding: '9px 12px',
-                  borderRadius: '9px',
-                  border: 'none',
-                  fontSize: '0.82rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  background: importTab === 'link' ? 'var(--accent-color)' : 'transparent',
-                  color: importTab === 'link' ? '#000' : 'rgba(255,255,255,0.7)',
-                  transition: 'all 0.2s ease'
-                }}
-              >
-                <Share2 size={15} /> Paste Playlist Link
-              </button>
-            </div>
-
-            {/* TAB 1: FROM MY GOOGLE ACCOUNT */}
-            {importTab === 'google' && !fetchedPreview && (
-              <div style={{ marginBottom: '1.25rem' }}>
-                {!hasGoogleAuthSession() ? (
-                  <div style={{
-                    background: 'rgba(255,255,255,0.03)',
-                    border: '1px solid rgba(255,255,255,0.08)',
-                    borderRadius: '16px',
-                    padding: '1.5rem 1rem',
-                    textAlign: 'center'
-                  }}>
-                    <div style={{
-                      width: '46px',
-                      height: '46px',
-                      borderRadius: '50%',
-                      background: 'rgba(255, 75, 114, 0.12)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      margin: '0 auto 12px',
-                      color: 'var(--accent-color)'
-                    }}>
-                      <Globe size={24} />
-                    </div>
-                    <h3 style={{ color: '#fff', fontSize: '1.05rem', fontWeight: 700, margin: '0 0 6px' }}>
-                      Connect Your Google Account
-                    </h3>
-                    <p style={{ color: 'rgba(255,255,255,0.6)', fontSize: '0.82rem', maxWidth: '340px', margin: '0 auto 16px', lineHeight: 1.45 }}>
-                      Sign in to view and 1-tap import all your YouTube Music playlists directly into SonicView.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleConnectGoogle}
-                      className="sonicview-primary-btn"
-                      style={{ margin: '0 auto', padding: '10px 22px', borderRadius: '12px' }}
-                    >
-                      <Globe size={16} /> Connect Google Account & Load Playlists
-                    </button>
-                  </div>
-                ) : (
-                  <div>
-                    {/* Account Header */}
-                    <div style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginBottom: '10px',
-                      background: 'rgba(255,255,255,0.04)',
-                      padding: '8px 12px',
-                      borderRadius: '12px'
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
-                        {currentUser?.avatar ? (
-                          <img 
-                            src={currentUser.avatar} 
-                            alt={currentUser.name} 
-                            style={{ width: '28px', height: '28px', borderRadius: '50%', objectFit: 'cover' }}
-                          />
-                        ) : (
-                          <div style={{ width: '28px', height: '28px', borderRadius: '50%', background: 'var(--accent-color)', color: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.78rem', fontWeight: 700 }}>
-                            {currentUser?.name?.[0] || 'G'}
-                          </div>
-                        )}
-                        <div style={{ fontSize: '0.82rem', fontWeight: 600, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {currentUser?.name || currentUser?.email || 'Google Account'}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => loadGooglePlaylists()}
-                        disabled={isLoadingGooglePlaylists}
-                        className="sonicview-chip"
-                        style={{ padding: '4px 8px', fontSize: '0.75rem', gap: '4px' }}
-                        title="Refresh Playlists"
-                      >
-                        <RefreshCw size={12} className={isLoadingGooglePlaylists ? 'spin-animate' : ''} /> Refresh
-                      </button>
-                    </div>
-
-                    {/* Loading State */}
-                    {isLoadingGooglePlaylists && (
-                      <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'rgba(255,255,255,0.6)', fontSize: '0.85rem' }}>
-                        <Loader2 size={24} className="spin-animate" style={{ margin: '0 auto 10px', color: 'var(--accent-color)' }} />
-                        <div>Loading playlists from your Google account...</div>
-                      </div>
-                    )}
-
-                    {/* Error State */}
-                    {!isLoadingGooglePlaylists && googlePlaylistsError && (
-                      <div style={{
-                        background: 'rgba(239, 68, 68, 0.12)',
-                        border: '1px solid rgba(239, 68, 68, 0.3)',
-                        borderRadius: '12px',
-                        padding: '12px',
-                        marginBottom: '1rem',
-                        fontSize: '0.82rem',
-                        color: '#f87171'
-                      }}>
-                        <div style={{ marginBottom: '6px' }}>{googlePlaylistsError}</div>
-                        <button
-                          type="button"
-                          onClick={handleConnectGoogle}
-                          style={{ background: 'none', border: 'none', color: '#fff', textDecoration: 'underline', cursor: 'pointer', padding: 0, fontSize: '0.78rem' }}
-                        >
-                          Reconnect Google Account
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Loaded Playlists List */}
-                    {!isLoadingGooglePlaylists && !googlePlaylistsError && (
-                      <div>
-                        {googlePlaylists.length > 3 && (
-                          <div style={{ marginBottom: '8px' }}>
-                            <input 
-                              type="text" 
-                              placeholder="Filter your playlists..."
-                              value={googleSearchFilter}
-                              onChange={(e) => setGoogleSearchFilter(e.target.value)}
-                              className="sonicview-search-input"
-                              style={{
-                                width: '100%',
-                                background: 'rgba(255,255,255,0.05)',
-                                border: '1px solid rgba(255,255,255,0.1)',
-                                borderRadius: '10px',
-                                padding: '8px 12px',
-                                fontSize: '0.82rem',
-                                color: '#fff'
-                              }}
-                            />
-                          </div>
-                        )}
-
-                        <div style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '6px',
-                          maxHeight: '260px',
-                          overflowY: 'auto',
-                          paddingRight: '4px'
-                        }}>
-                          {googlePlaylists
-                            .filter(pl => !googleSearchFilter.trim() || pl.title.toLowerCase().includes(googleSearchFilter.toLowerCase()))
-                            .map(pl => (
-                              <div
-                                key={pl.id}
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '12px',
-                                  padding: '8px 10px',
-                                  borderRadius: '12px',
-                                  background: 'rgba(255,255,255,0.03)',
-                                  border: '1px solid rgba(255,255,255,0.06)',
-                                  transition: 'background 0.2s ease'
-                                }}
-                              >
-                                <img 
-                                  src={pl.art || '/music_placeholder.svg'} 
-                                  alt={pl.title}
-                                  style={{ width: '44px', height: '44px', borderRadius: '8px', objectFit: 'cover' }}
-                                  onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
-                                />
-                                <div style={{ flex: 1, overflow: 'hidden' }}>
-                                  <div style={{ fontWeight: 600, color: '#fff', fontSize: '0.88rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                    {pl.title}
-                                  </div>
-                                  <div style={{ fontSize: '0.74rem', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>
-                                    {pl.itemCount} {pl.itemCount === 1 ? 'song' : 'songs'} • {pl.author}
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleSelectGooglePlaylist(pl)}
-                                  disabled={isFetchingPlaylist}
-                                  className="sonicview-primary-btn"
-                                  style={{ padding: '6px 12px', fontSize: '0.78rem', borderRadius: '10px', whiteSpace: 'nowrap' }}
-                                >
-                                  {isFetchingPlaylist ? <Loader2 size={12} className="spin-animate" /> : 'Import'}
-                                </button>
-                              </div>
-                            ))}
-
-                          {googlePlaylists.length === 0 && (
-                            <div style={{ padding: '1.5rem', textAlign: 'center', color: 'rgba(255,255,255,0.5)', fontSize: '0.82rem' }}>
-                              No playlists found on this Google account. Create a playlist in YouTube Music or paste a link below.
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* TAB 2: PASTE PLAYLIST LINK */}
-            {importTab === 'link' && !fetchedPreview && (
-              <form onSubmit={handleInspectPlaylist} style={{ marginBottom: '1.25rem' }}>
-                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'rgba(255,255,255,0.7)', marginBottom: '6px', textTransform: 'uppercase' }}>
-                  Playlist URL or ID
-                </label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input 
-                    type="text" 
-                    placeholder="e.g. https://music.youtube.com/playlist?list=PL... or PL..."
-                    value={importUrl}
-                    onChange={(e) => {
-                      setImportUrl(e.target.value);
-                      if (importError) setImportError(null);
-                    }}
-                    className="sonicview-search-input"
-                    style={{
-                      flex: 1,
-                      background: 'rgba(255,255,255,0.06)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                      borderRadius: '12px',
-                      padding: '10px 14px',
-                      fontSize: '0.88rem',
-                      color: '#fff'
-                    }}
-                  />
-                  <button 
-                    type="submit"
-                    disabled={isFetchingPlaylist}
-                    className="sonicview-primary-btn"
-                    style={{ padding: '10px 18px', borderRadius: '12px', whiteSpace: 'nowrap' }}
-                  >
-                    {isFetchingPlaylist ? (
-                      <><Loader2 size={16} className="spin-animate" /> Fetching...</>
-                    ) : (
-                      'Inspect'
-                    )}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* Error Message */}
-            {importError && (
-              <div style={{
-                background: 'rgba(239, 68, 68, 0.12)',
-                border: '1px solid rgba(239, 68, 68, 0.3)',
-                borderRadius: '12px',
-                padding: '10px 14px',
-                color: '#f87171',
-                fontSize: '0.82rem',
-                marginBottom: '1rem',
-                lineHeight: 1.4
-              }}>
-                {importError}
-              </div>
-            )}
-
-            {/* Fetched Preview */}
-            {fetchedPreview && (
-              <div style={{
-                background: 'rgba(255,255,255,0.04)',
-                border: '1px solid rgba(255,255,255,0.1)',
-                borderRadius: '16px',
-                padding: '14px',
-                marginBottom: '1.25rem'
-              }}>
-                <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginBottom: '12px' }}>
-                  <img 
-                    src={fetchedPreview.art || '/music_placeholder.svg'} 
-                    alt={fetchedPreview.title}
-                    style={{ width: '64px', height: '64px', borderRadius: '10px', objectFit: 'cover' }}
-                    onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
-                  />
-                  <div style={{ flex: 1, overflow: 'hidden' }}>
-                    <div style={{ fontWeight: 700, color: '#fff', fontSize: '1rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {fetchedPreview.title}
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.6)', marginTop: '2px' }}>
-                      {fetchedPreview.item_count || fetchedPreview.tracks?.length} tracks • By {fetchedPreview.author}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setFetchedPreview(null)}
-                    style={{ background: 'transparent', border: 'none', color: 'rgba(255,255,255,0.5)', cursor: 'pointer', padding: '4px' }}
-                    title="Change Playlist"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-
-                {/* Option Toggles */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.82rem', color: 'rgba(255,255,255,0.85)', cursor: 'pointer' }}>
-                    <input 
-                      type="checkbox" 
-                      checked={syncTasteOption} 
-                      onChange={(e) => setSyncTasteOption(e.target.checked)}
-                      style={{ accentColor: 'var(--accent-color)', width: '16px', height: '16px' }}
-                    />
-                    <span>⚡ Boost Music DNA & Personalization with these artists</span>
-                  </label>
-
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.82rem', color: 'rgba(255,255,255,0.85)', cursor: 'pointer' }}>
-                    <input 
-                      type="checkbox" 
-                      checked={addToFavsOption} 
-                      onChange={(e) => setAddToFavsOption(e.target.checked)}
-                      style={{ accentColor: '#ff4081', width: '16px', height: '16px' }}
-                    />
-                    <span>❤️ Also add all songs to Favorites</span>
-                  </label>
-                </div>
-
-                {/* Confirm Import Button */}
-                <button 
-                  onClick={handleConfirmImport}
-                  className="sonicview-primary-btn"
-                  style={{ width: '100%', marginTop: '14px', padding: '12px', justifyContent: 'center' }}
-                >
-                  <Check size={16} /> Import {fetchedPreview.tracks?.length} Songs to SonicView
-                </button>
-              </div>
-            )}
-
-            {/* Tip / Guidance */}
-            <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.45)', lineHeight: 1.45, background: 'rgba(255,255,255,0.02)', padding: '10px 12px', borderRadius: '10px' }}>
-              <strong>💡 Direct Google Account & Link Sync:</strong>
-              <br />
-              Connected Google accounts load your personal & private playlists automatically. Any public or unlisted YouTube Music playlist link can also be pasted directly.
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* CREATE PLAYLIST MODAL */}
       {showCreateModal && (
         <div
@@ -2339,6 +1835,61 @@ export default function Library({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          DELETE PLAYLIST CONFIRMATION MODAL
+          ======================================================== */}
+      {playlistToDelete && (
+        <div className="sonicview-modal-backdrop" onClick={() => setPlaylistToDelete(null)}>
+          <div className="sonicview-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '380px' }}>
+            <div className="sonicview-modal-header" style={{ marginBottom: '0.5rem' }}>
+              <h2 style={{ color: '#fff', fontSize: '1.15rem', fontWeight: 700, margin: 0 }}>
+                Delete Playlist?
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPlaylistToDelete(null)}
+                style={{ background: 'transparent', border: 'none', color: 'rgba(255,255,255,0.6)', cursor: 'pointer', padding: '4px' }}
+                aria-label="Close"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <p style={{ color: 'rgba(255,255,255,0.72)', fontSize: '0.88rem', margin: '0 0 1.25rem', lineHeight: 1.5 }}>
+              Are you sure you want to delete <strong style={{ color: '#fff' }}>"{playlistToDelete.title}"</strong>? This action cannot be undone.
+            </p>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => setPlaylistToDelete(null)}
+                className="sonicview-chip"
+                style={{ padding: '8px 16px', fontSize: '0.84rem' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={(e) => handleDeletePlaylist(e, playlistToDelete.id)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '8px 16px',
+                  fontSize: '0.84rem',
+                  fontWeight: 700,
+                  borderRadius: '999px',
+                  border: '1px solid rgba(248, 113, 113, 0.45)',
+                  background: '#ef4444',
+                  color: '#fff',
+                  cursor: 'pointer'
+                }}
+              >
+                <Trash2 size={14} /> Delete
+              </button>
+            </div>
           </div>
         </div>
       )}
