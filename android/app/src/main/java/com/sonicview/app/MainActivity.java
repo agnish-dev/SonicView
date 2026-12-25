@@ -1074,6 +1074,18 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void openExternalUrl(String url) {
+            if (url == null) return;
+            String trimmed = url.trim();
+            if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return;
+            try {
+                Intent browserIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(trimmed));
+                browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(browserIntent);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
         public boolean deleteOfflineTrack(String videoId) {
             try {
                 SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();
