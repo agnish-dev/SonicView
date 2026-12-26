@@ -3540,6 +3540,7 @@ public class SonicViewPlaybackService extends Service {
             }
 
             offlineDownloadProgress.put(videoId, 100);
+            SonicViewNotifications.notifyDownloadComplete(this, title, artist);
             res.put("ok", true);
             res.put("audioUri", Uri.fromFile(finalAudio).toString());
             res.put("sizeBytes", written);

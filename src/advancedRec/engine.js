@@ -296,20 +296,27 @@ export async function getAdvancedRecommendations({
     };
   }
 
-  const cacheKey = `v2|${effectiveSeed.id}|${limit}`;
+  const cacheKey = `v3|${effectiveSeed.id}|${limit}`;
+  const seedFeaturesForCache = extractTrackFeatures(effectiveSeed);
+  const sanitizeCachedPayload = (payload) => {
+    if (!payload || !Array.isArray(payload.tracks)) return payload;
+    const clean = payload.tracks.filter((t) => !isRejectedVariant(t, effectiveSeed, seedFeaturesForCache));
+    return clean.length === payload.tracks.length ? payload : { ...payload, tracks: clean };
+  };
   if (!forceRefresh) {
     const mem = _resultMemoryCache.get(cacheKey);
     if (mem && Date.now() - mem.ts < RESULTS_TTL_MS) {
-      return mem.payload;
+      return sanitizeCachedPayload(mem.payload);
     }
     const persisted = await getCachedResult(cacheKey);
     if (persisted?.payload?.tracks?.length > 0) {
+      const cleaned = sanitizeCachedPayload(persisted.payload);
       if (_resultMemoryCache.size >= MAX_RESULT_CACHE) {
         const oldest = _resultMemoryCache.keys().next().value;
         if (oldest) _resultMemoryCache.delete(oldest);
       }
-      _resultMemoryCache.set(cacheKey, { ts: persisted.updatedAt, payload: persisted.payload });
-      return persisted.payload;
+      _resultMemoryCache.set(cacheKey, { ts: persisted.updatedAt, payload: cleaned });
+      return cleaned;
     }
   }
 

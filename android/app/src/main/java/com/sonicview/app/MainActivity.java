@@ -230,6 +230,8 @@ public class MainActivity extends BridgeActivity {
         }
 
         // Bind cleanly without triggering Android's 5-second startForegroundService timeout while idle
+        SonicViewNotifications.createChannel(this);
+        SonicViewNotifications.syncJobs(this);
         bindPlaybackService();
         registerConnectivityMonitor();
 
@@ -1073,6 +1075,44 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean isNetworkAvailable() {
             return isNetworkConnected();
+        }
+
+        @JavascriptInterface
+        public void setNotificationPreferences(String prefsJson) {
+            SonicViewNotifications.applyPreferencesJson(getApplicationContext(), prefsJson);
+        }
+
+        @JavascriptInterface
+        public String getNotificationStatus() {
+            return SonicViewNotifications.getStatusJson(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    try {
+                        if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
+                                != PackageManager.PERMISSION_GRANTED) {
+                            ActivityCompat.requestPermissions(
+                                MainActivity.this,
+                                new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                                101
+                            );
+                        }
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            runOnUiThread(() -> SonicViewNotifications.openSystemNotificationSettings(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public String sendTestNotification() {
+            return SonicViewNotifications.sendTestNotification(getApplicationContext());
         }
 
         @JavascriptInterface

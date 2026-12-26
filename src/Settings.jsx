@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { 
+  Bell,
   Palette,
   Sliders, 
   Globe, 
@@ -72,6 +73,80 @@ export default function Settings({
   const [lastBackupStatus, setLastBackupStatus] = useState(null);
   const [advRecStats, setAdvRecStats] = useState(null);
   const [advRecBusy, setAdvRecBusy] = useState(false);
+  const [notifStatus, setNotifStatus] = useState(() => {
+    try {
+      if (typeof window !== 'undefined' && typeof window.AndroidAudio?.getNotificationStatus === 'function') {
+        return JSON.parse(window.AndroidAudio.getNotificationStatus());
+      }
+    } catch {
+      // Ignore bridge read failures
+    }
+    return { permissionGranted: true, systemEnabled: true };
+  });
+
+  useEffect(() => {
+    const refreshNotifStatus = () => {
+      try {
+        if (typeof window !== 'undefined' && typeof window.AndroidAudio?.getNotificationStatus === 'function') {
+          setNotifStatus(JSON.parse(window.AndroidAudio.getNotificationStatus()));
+        }
+      } catch {
+        // Ignore bridge read failures
+      }
+    };
+    window.addEventListener('focus', refreshNotifStatus);
+    document.addEventListener('visibilitychange', refreshNotifStatus);
+    return () => {
+      window.removeEventListener('focus', refreshNotifStatus);
+      document.removeEventListener('visibilitychange', refreshNotifStatus);
+    };
+  }, []);
+
+  const handleToggleNotifications = () => {
+    const next = !settings.notificationsEnabled;
+    onUpdateSetting('notificationsEnabled', next);
+    if (next) {
+      if (typeof window !== 'undefined' && typeof window.AndroidAudio?.requestNotificationPermission === 'function') {
+        try {
+          window.AndroidAudio.requestNotificationPermission();
+        } catch {
+          // Ignore permission request failure
+        }
+        setTimeout(() => {
+          try {
+            if (typeof window.AndroidAudio?.getNotificationStatus === 'function') {
+              setNotifStatus(JSON.parse(window.AndroidAudio.getNotificationStatus()));
+            }
+          } catch {
+            // Ignore bridge read failure
+          }
+        }, 600);
+      }
+      showToast('Notifications enabled');
+    } else {
+      showToast('Notifications turned off');
+    }
+  };
+
+  const handleSendTestNotification = () => {
+    if (typeof window !== 'undefined' && typeof window.AndroidAudio?.sendTestNotification === 'function') {
+      try {
+        const res = JSON.parse(window.AndroidAudio.sendTestNotification());
+        if (res?.ok) {
+          showToast('Test notification sent');
+        } else if (res?.reason === 'permission_denied' || res?.reason === 'system_disabled') {
+          showToast('Allow notifications in Android Settings');
+          setNotifStatus((prev) => ({ ...prev, permissionGranted: res.reason !== 'permission_denied', systemEnabled: res.reason !== 'system_disabled' }));
+        } else {
+          showToast('Could not send notification');
+        }
+      } catch {
+        showToast('Could not send notification');
+      }
+    } else {
+      showToast('Local notifications work in the Android app');
+    }
+  };
   const [cacheUsageBytes, setCacheUsageBytes] = useState(() => {
     try {
       if (window.AndroidAudio && typeof window.AndroidAudio.getStreamCacheUsageBytes === 'function') {
@@ -857,6 +932,145 @@ export default function Settings({
                 >
                   <RotateCcw size={12} /> {advRecBusy ? 'Clearing...' : 'Reset Data'}
                 </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* ========================================================
+            3C. NOTIFICATIONS (ON-DEVICE LOCAL ALERTS)
+            ======================================================== */}
+        <div className="sonicview-settings-group">
+          <div className="sonicview-settings-group-header">
+            <Bell size={18} color="var(--accent-color)" />
+            <h3>Notifications</h3>
+          </div>
+
+          <div className="sonicview-settings-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <div>
+                <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Push Notifications</div>
+                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>
+                  On-device alerts for updates, offline downloads &amp; reminders. Does not affect media playback controls.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.notificationsEnabled)}
+                aria-label="Toggle Push Notifications"
+                onClick={handleToggleNotifications}
+                style={{
+                  position: 'relative',
+                  width: '44px',
+                  height: '24px',
+                  borderRadius: '999px',
+                  border: settings.notificationsEnabled
+                    ? '1px solid var(--accent-color)'
+                    : '1px solid rgba(255,255,255,0.2)',
+                  background: settings.notificationsEnabled
+                    ? 'var(--accent-color)'
+                    : 'rgba(255,255,255,0.12)',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                  padding: 0,
+                  transition: 'background 0.2s ease, border-color 0.2s ease'
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '2px',
+                    left: settings.notificationsEnabled ? '22px' : '2px',
+                    width: '18px',
+                    height: '18px',
+                    borderRadius: '50%',
+                    background: settings.notificationsEnabled ? 'var(--accent-contrast, #000)' : '#fff',
+                    transition: 'left 0.2s ease'
+                  }}
+                />
+              </button>
+            </div>
+
+            {settings.notificationsEnabled && (
+              <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {(!notifStatus?.permissionGranted || !notifStatus?.systemEnabled) && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '8px 10px', borderRadius: '10px', background: 'rgba(251, 191, 36, 0.1)', border: '1px solid rgba(251, 191, 36, 0.28)' }}>
+                    <span style={{ fontSize: '0.73rem', color: '#fcd34d' }}>
+                      Notifications are blocked in Android Settings.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          window.AndroidAudio?.openNotificationSettings?.();
+                        } catch {
+                          // Ignore settings redirect failure
+                        }
+                      }}
+                      className="sonicview-chip"
+                      style={{ fontSize: '0.7rem', padding: '3px 9px', flexShrink: 0 }}
+                    >
+                      Allow
+                    </button>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                  <div>
+                    <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#fff' }}>App Updates</div>
+                    <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.5)' }}>Checks for new versions every 12h in background</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSetting('notifUpdates', !(settings.notifUpdates !== false))}
+                    className={`sonicview-chip ${settings.notifUpdates !== false ? 'active' : ''}`}
+                    style={{ fontSize: '0.72rem', padding: '4px 12px', flexShrink: 0 }}
+                  >
+                    {settings.notifUpdates !== false ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                  <div>
+                    <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#fff' }}>Offline Downloads</div>
+                    <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.5)' }}>Alerts when a track finishes saving offline</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSetting('notifDownloads', !(settings.notifDownloads !== false))}
+                    className={`sonicview-chip ${settings.notifDownloads !== false ? 'active' : ''}`}
+                    style={{ fontSize: '0.72rem', padding: '4px 12px', flexShrink: 0 }}
+                  >
+                    {settings.notifDownloads !== false ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                  <div>
+                    <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#fff' }}>Daily Reminder</div>
+                    <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.5)' }}>Gentle daily prompt to resume listening</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSetting('notifDailyReminder', !settings.notifDailyReminder)}
+                    className={`sonicview-chip ${settings.notifDailyReminder ? 'active' : ''}`}
+                    style={{ fontSize: '0.72rem', padding: '4px 12px', flexShrink: 0 }}
+                  >
+                    {settings.notifDailyReminder ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '2px' }}>
+                  <button
+                    type="button"
+                    onClick={handleSendTestNotification}
+                    className="sonicview-chip"
+                    style={{ fontSize: '0.72rem', padding: '4px 11px', gap: '5px' }}
+                  >
+                    <Bell size={12} /> Send Test
+                  </button>
+                </div>
               </div>
             )}
           </div>

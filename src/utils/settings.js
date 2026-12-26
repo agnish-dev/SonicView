@@ -99,6 +99,10 @@ export const DEFAULT_SETTINGS = {
   autoScrollLyrics: true,
   romanizeLyrics: false,
   advancedRecommendationEngine: false,
+  notificationsEnabled: false,
+  notifUpdates: true,
+  notifDownloads: true,
+  notifDailyReminder: false,
 };
 
 export function getAppSettings() {
@@ -121,6 +125,21 @@ export function getAppSettings() {
   return { ...DEFAULT_SETTINGS };
 }
 
+export function syncNotificationPrefsToNative(settings) {
+  try {
+    if (typeof window !== 'undefined' && typeof window.AndroidAudio?.setNotificationPreferences === 'function') {
+      window.AndroidAudio.setNotificationPreferences(JSON.stringify({
+        notificationsEnabled: Boolean(settings?.notificationsEnabled),
+        notifUpdates: settings?.notifUpdates !== false,
+        notifDownloads: settings?.notifDownloads !== false,
+        notifDailyReminder: Boolean(settings?.notifDailyReminder),
+      }));
+    }
+  } catch {
+    // Ignore native bridge sync errors in non-Android environments
+  }
+}
+
 export function saveAppSettings(newSettings) {
   try {
     const enforced = {
@@ -129,6 +148,7 @@ export function saveAppSettings(newSettings) {
       pureAmoledPlayer: true,
     };
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(enforced));
+    syncNotificationPrefsToNative(enforced);
   } catch (e) {
     console.error('Error saving settings', e);
   }

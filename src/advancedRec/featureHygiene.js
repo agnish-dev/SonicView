@@ -9,15 +9,22 @@ import {
 } from './categoryTaxonomy.js';
 
 const HARD_JUNK_TERMS = [
-  'mashup', 'mixtape', 'megamix', 'non stop', 'nonstop', 'jukebox',
+  'mashup', 'mixtape', 'megamix', 'non stop', 'non-stop', 'nonstop', 'jukebox',
   'slowed', 'reverb', '8d audio', '8d song', 'sped up', 'speed up',
   'nightcore', 'karaoke', 'without music', 'only vocal', 'acapella',
   'whatsapp status', 'full screen status', 'ringtone', 'chipmunk',
-  'reaction', 'parody', 'jhankar', 'bass boosted', 'dj mix', 'full album',
-  'audio jukebox', 'back to back', 'best of ', 'top 10', 'top 20', 'top 50',
+  'reaction', 'parody', 'remake', 'jhankar', 'bass boosted',
+  'dj mix', 'club mix', 'dance mix', 'party mix', 'extended mix', 'dholki',
+  'acoustic cover', 'piano cover', 'cover band', 'string quartet', 'quartet',
+  'tribute', 'lullaby', '8-bit', 'music box', 'originally performed', 'made famous',
+  'all stars', 'satsang', 'full album', 'audio jukebox', 'back to back',
+  'best of ', 'top 10', 'top 20', 'top 50',
 ];
 
-const CONDITIONAL_VARIANT_RE = /\b(cover|remix|lofi|lo-fi|unplugged|live|instrumental|reprise|acoustic|version|edit)\b/i;
+const SHORT_WORD_JUNK_TERMS = ['dj', 'mix', 'remix', 'remixes', 'remixed', '8d', 'dholki', 'jhankar', 'mashup', 'mixtape', 'megamix'];
+const MASHUP_TITLE_RE = /\S+\s+x\s+\S+/i;
+
+const CONDITIONAL_VARIANT_RE = /\b(cover|remix|remixes|remixed|mix|dj|lofi|lo-fi|unplugged|live|instrumental|reprise|acoustic|version|edit)\b/i;
 
 const GENERIC_UPLOADER_RE = /^(t-series|sony music|zee music|saregama|yrf|tips official|speed records|vevo|various artists|unknown artist|topic)$/i;
 
@@ -224,6 +231,8 @@ export function isRejectedVariant(candTrack, seedTrack, seedFeatures) {
   if (!candTrack || !candTrack.id) return true;
 
   const titleLower = String(candTrack.title || '').toLowerCase();
+  const artistLower = String(candTrack.artist || '').toLowerCase();
+  const docLower = `${titleLower} ${artistLower}`;
   const seedLower = `${seedTrack?.title || ''} ${seedTrack?.artist || ''}`.toLowerCase();
 
   // Reject compilation / podcast / loop lengths unless seed itself is long
@@ -232,8 +241,21 @@ export function isRejectedVariant(candTrack, seedTrack, seedFeatures) {
   if (candDur > 0 && candDur < 55) return true;
   if (candDur > 780 && (seedDur === 0 || seedDur < 600)) return true;
 
+  // Reject "Song A x Song B" mashups unless seed itself is a mashup
+  if (MASHUP_TITLE_RE.test(titleLower) && !seedLower.includes(' x ') && !seedLower.includes('mashup')) {
+    return true;
+  }
+
   for (const term of HARD_JUNK_TERMS) {
-    if (titleLower.includes(term) && !seedLower.includes(term)) {
+    if (docLower.includes(term) && !seedLower.includes(term)) {
+      return true;
+    }
+  }
+
+  // Strict word-boundary filter on title + artist (blocks "DJ Rink", "Party Mix", "Remix", etc.)
+  for (const term of SHORT_WORD_JUNK_TERMS) {
+    const re = new RegExp(`\\b${term}\\b`, 'i');
+    if (re.test(docLower) && !re.test(seedLower)) {
       return true;
     }
   }
@@ -244,7 +266,7 @@ export function isRejectedVariant(candTrack, seedTrack, seedFeatures) {
     const token = cond[1].toLowerCase();
     // Allow "version" / "edit" when official movie/film soundtrack phrasing matches seed
     if ((token === 'version' || token === 'edit') && !seedLower.includes('lofi')) {
-      if (/\b(slowed|reverb|dj|status|sad version|8d)\b/i.test(titleLower) && !seedLower.includes(token)) {
+      if (/\b(slowed|reverb|dj|mix|remix|status|sad version|8d)\b/i.test(docLower) && !seedLower.includes(token)) {
         return true;
       }
       return false;
