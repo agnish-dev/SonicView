@@ -3851,7 +3851,7 @@ function App({ onCloseWeb } = {}) {
       : undefined;
 
   return (
-    <div className="sonicview-app">
+    <div className={`sonicview-app${showFullPlayer ? ' has-full-player' : currentPlayingTrack ? ' has-mini-player' : ''}`}>
       {/* SonicView Sleek Top Bar */}
       <header className="sonicview-top-bar">
         {activeTab === 'home' && !selectedTrack ? (
@@ -5005,17 +5005,17 @@ function App({ onCloseWeb } = {}) {
                           <span className="sonicview-list-title">{track.title}</span>
                         </div>
                         <div className="sonicview-list-artist">
-                          <span>{track.artist}</span>
+                          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{track.artist}</span>
                           {track.year && (
                             <>
-                              <span>•</span>
-                              <span style={{ color: 'rgba(255, 255, 255, 0.65)' }}>{track.year}</span>
+                              <span style={{ flexShrink: 0 }}>•</span>
+                              <span style={{ flexShrink: 0, color: 'rgba(255, 255, 255, 0.65)' }}>{track.year}</span>
                             </>
                           )}
                           {track.duration && (
                             <>
-                              <span>•</span>
-                              <span>{track.duration && track.duration !== '0:00' ? track.duration : '3:30'}</span>
+                              <span style={{ flexShrink: 0 }}>•</span>
+                              <span style={{ flexShrink: 0 }}>{track.duration && track.duration !== '0:00' ? track.duration : '3:30'}</span>
                             </>
                           )}
                         </div>
@@ -5023,10 +5023,10 @@ function App({ onCloseWeb } = {}) {
                       {currentPlayingTrack?.id === track.id && <SoundBars />}
                       <button 
                         onClick={(e) => handleToggleFavorite(track, e)}
-                        style={{ background: 'none', border: 'none', color: isTrackFav(track.id) ? '#ff4081' : 'rgba(255,255,255,0.3)', cursor: 'pointer', padding: '6px' }}
+                        style={{ background: 'none', border: 'none', color: isTrackFav(track.id) ? '#ff4081' : 'rgba(255,255,255,0.3)', cursor: 'pointer', padding: '4px', flexShrink: 0 }}
                         title={isTrackFav(track.id) ? "In Favorites" : "Add to Favorites"}
                       >
-                        <Heart size={16} fill={isTrackFav(track.id) ? '#ff4081' : 'none'} />
+                        <Heart size={14} fill={isTrackFav(track.id) ? '#ff4081' : 'none'} />
                       </button>
                       <button 
                         onClick={(e) => openPlaylistPicker(track, e)}
@@ -5034,7 +5034,7 @@ function App({ onCloseWeb } = {}) {
                         title="Add to Playlist"
                         aria-label="Add to Playlist"
                       >
-                        <Plus size={16} />
+                        <Plus size={14} />
                       </button>
                     </SwipeToQueueRow>
                   );
@@ -6258,25 +6258,8 @@ function App({ onCloseWeb } = {}) {
       )}
 
       {backExitToast && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: '84px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            background: 'rgba(18, 18, 24, 0.94)',
-            color: '#fff',
-            padding: '8px 16px',
-            borderRadius: '999px',
-            fontSize: '0.82rem',
-            fontWeight: 600,
-            border: '1px solid rgba(255, 255, 255, 0.14)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
-            zIndex: 9999,
-            pointerEvents: 'none'
-          }}
-        >
-          Press back again to exit
+        <div className="sonicview-toast sonicview-toast--subtle">
+          <span className="sonicview-toast-text">Press back again to exit</span>
         </div>
       )}
 
@@ -6516,63 +6499,17 @@ function App({ onCloseWeb } = {}) {
 
       {/* Add to Queue Toast */}
       {queueToast && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            background: 'rgba(18, 28, 22, 0.96)',
-            border: '1px solid #1db954',
-            color: '#fff',
-            padding: '10px 18px',
-            borderRadius: '999px',
-            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.6)',
-            zIndex: 9999,
-            fontSize: '0.84rem',
-            fontWeight: 600,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            backdropFilter: 'blur(12px)',
-            pointerEvents: 'none',
-            maxWidth: '90vw',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis'
-          }}
-        >
-          <ListPlus size={16} color="#1db954" />
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{queueToast}</span>
+        <div className="sonicview-toast sonicview-toast--queue">
+          <ListPlus size={15} color="#1db954" />
+          <span className="sonicview-toast-text">{queueToast}</span>
         </div>
       )}
 
       {/* Playlist Action Toast */}
       {playlistToast && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            background: 'rgba(20, 20, 30, 0.95)',
-            border: '1px solid var(--accent-color)',
-            color: '#fff',
-            padding: '10px 18px',
-            borderRadius: '999px',
-            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.6)',
-            zIndex: 9999,
-            fontSize: '0.84rem',
-            fontWeight: 600,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            backdropFilter: 'blur(12px)',
-            pointerEvents: 'none'
-          }}
-        >
+        <div className="sonicview-toast">
           <CheckCircle2 size={15} color="#10b981" />
-          {playlistToast}
+          <span className="sonicview-toast-text">{playlistToast}</span>
         </div>
       )}
 

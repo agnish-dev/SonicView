@@ -396,26 +396,8 @@ export default function Settings({
     <div className="sonicview-screen-container" style={{ paddingTop: '0.55rem', paddingBottom: '24px' }}>
       {/* Toast Alert */}
       {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          top: '20px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          background: 'rgba(20, 20, 30, 0.95)',
-          color: '#fff',
-          border: '1px solid var(--accent-color)',
-          boxShadow: '0 8px 32px var(--accent-glow)',
-          borderRadius: '999px',
-          padding: '10px 24px',
-          fontSize: '0.85rem',
-          fontWeight: 600,
-          zIndex: 9999,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px'
-        }}>
-          <Sparkles size={16} color="var(--accent-color)" />
-          {toastMessage}
+        <div className="sonicview-toast">
+          <span className="sonicview-toast-text">{toastMessage}</span>
         </div>
       )}
 

@@ -50,7 +50,6 @@ import {
   History, 
   Search, 
   X,
-  Sparkles,
   Shuffle,
   FolderOpen,
   Plus,
@@ -565,28 +564,8 @@ export default function Library({
     <div className="sonicview-screen-container" style={!selectedPlaylist ? { paddingTop: '0.35rem' } : undefined}>
       {/* Toast Notification */}
       {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          top: '20px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          background: 'rgba(20, 20, 30, 0.95)',
-          border: '1px solid var(--accent-color)',
-          color: '#fff',
-          padding: '10px 20px',
-          borderRadius: '30px',
-          boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
-          zIndex: 3000,
-          fontSize: '0.88rem',
-          fontWeight: 600,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          backdropFilter: 'blur(12px)',
-          animation: 'fadeIn 0.2s ease-out'
-        }}>
-          <Sparkles size={16} color="var(--accent-color)" />
-          {toastMessage}
+        <div className="sonicview-toast">
+          <span className="sonicview-toast-text">{toastMessage}</span>
         </div>
       )}
 
