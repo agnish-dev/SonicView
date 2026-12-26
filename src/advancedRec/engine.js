@@ -34,6 +34,12 @@ import {
   scorePlaybackOutcome,
   computeMaturity,
 } from './tasteModel.js';
+import {
+  getCategoryLabel,
+  getCategoryCompatibility,
+  areCategoriesIncompatible,
+  getEnergyGap,
+} from './categoryTaxonomy.js';
 
 // Per-session cooldown guard to keep per-IP network load strictly bounded
 const _seedFetchCooldown = new Map(); // seedId -> untilTs
@@ -62,19 +68,8 @@ function formatClusterLabel(clusterKey) {
     mandarin___cjk: 'CJK',
     unknown: '',
   };
-  const catMap = {
-    classical: 'Classical',
-    devotional_sufi: 'Sufi / Devotional',
-    jazz_blues: 'Jazz & Blues',
-    electronic_edm: 'Electronic',
-    lofi_ambient: 'Lo-Fi / Ambient',
-    metal_rock: 'Rock / Alt',
-    hiphop_rap: 'Hip-Hop',
-    afrobeats_latin: 'Afro / Latin',
-    folk_indie_acoustic: 'Indie / Acoustic',
-    unknown: '',
-  };
-  const parts = [sphereMap[sphere] || '', catMap[cat] || ''].filter(Boolean);
+  const catLabel = cat && cat !== 'unknown' ? getCategoryLabel(cat) : '';
+  const parts = [sphereMap[sphere] || '', catLabel].filter(Boolean);
   return parts.length > 0 ? parts.join(' • ') : 'Personal mix';
 }
 
@@ -290,7 +285,7 @@ export async function getAdvancedRecommendations({
     };
   }
 
-  const cacheKey = `${effectiveSeed.id}|${limit}`;
+  const cacheKey = `v2|${effectiveSeed.id}|${limit}`;
   if (!forceRefresh) {
     const mem = _resultMemoryCache.get(cacheKey);
     if (mem && Date.now() - mem.ts < RESULT_CACHE_TTL_MS) {
@@ -396,8 +391,9 @@ export async function getAdvancedRecommendations({
   }
 
   // Offline / sparse graph 2-hop enrichment using locally cached IndexedDB edges
+  // Strictly requires category compatibility so unrelated past listening never bleeds in.
   if (aggregated.size < 16) {
-    const localEdges = await getAllCachedEdges(15);
+    const localEdges = await getAllCachedEdges(20);
     for (const edge of localEdges) {
       if (!edge?.seedId || edge.seedId === effectiveSeed.id) continue;
       if (
@@ -407,6 +403,11 @@ export async function getAdvancedRecommendations({
         edge.language !== seedFeatures.language
       ) {
         continue;
+      }
+      if (seedFeatures.category !== 'unknown') {
+        const edgeCat = edge.category || 'unknown';
+        if (edgeCat === 'unknown' || areCategoriesIncompatible(seedFeatures.category, edgeCat)) continue;
+        if (getCategoryCompatibility(seedFeatures.category, edgeCat) < 0.65) continue;
       }
       if (ingestTracks(edge.tracks, `local:${edge.seedId}`, 0.42)) {
         sourceCount++;
@@ -430,8 +431,9 @@ export async function getAdvancedRecommendations({
     }
   }
 
-  // Stage 1: Strict hygiene, dedupe & negative filtering
+  // Stage 1: Strict hygiene, dedupe, category-compatibility & negative filtering
   const filtered = [];
+  const categoryDeferred = [];
   for (const rec of aggregated.values()) {
     const track = rec.track;
     if (!track || !track.id || track.id === effectiveSeed.id) continue;
@@ -446,13 +448,12 @@ export async function getAdvancedRecommendations({
     const features = extractTrackFeatures(track);
     if (features.primaryArtist && model.blockedArtistKeys.has(features.primaryArtist)) continue;
 
-    // Cross-language safety: reject conflicting confident spheres unless instrumental or multi-seed consensus
+    // Cross-language safety: reject conflicting confident spheres unless instrumental
     if (
       !seedFeatures.isInstrumental &&
       seedFeatures.languageSphere !== 'unknown' &&
       features.languageSphere !== 'unknown' &&
       features.languageSphere !== seedFeatures.languageSphere &&
-      rec.seedIds.size < 2 &&
       !model.favoriteIds.has(track.id)
     ) {
       continue;
@@ -471,54 +472,91 @@ export async function getAdvancedRecommendations({
       seenTitles.add(features.normTitle);
     }
 
-    filtered.push({ rec, features });
+    // Universal category-clash guard (e.g., never feed hip-hop/EDM/party into soft/sad/devotional/classical or vice versa)
+    const compat = getCategoryCompatibility(seedFeatures.category, features.category);
+    if (areCategoriesIncompatible(seedFeatures.category, features.category)) {
+      categoryDeferred.push({ rec, features, compat });
+      continue;
+    }
+
+    filtered.push({ rec, features, compat });
   }
 
-  // Stage 2: Multi-signal utility scoring
+  // Only relax category clash if ultra-obscure seed returned almost no compatible songs
+  if (filtered.length < 4 && categoryDeferred.length > 0) {
+    categoryDeferred.sort((a, b) => getEnergyGap(seedFeatures.energy, a.features.energy) - getEnergyGap(seedFeatures.energy, b.features.energy));
+    filtered.push(...categoryDeferred.slice(0, Math.min(4, categoryDeferred.length)));
+  }
+
+  // Stage 2: Seed-first multi-signal utility scoring
   let consensusHits = 0;
-  const scored = filtered.map(({ rec, features }) => {
+  const scored = filtered.map(({ rec, features, compat }) => {
     const track = rec.track;
     const seedHitCount = Array.from(rec.seedIds).filter((id) => !String(id).startsWith('local:') && id !== 'search' && id !== 'transition').length;
     if (seedHitCount >= 2) consensusHits++;
 
+    const isSeedKnown = seedFeatures.category !== 'unknown';
+    const isCandKnown = features.category !== 'unknown';
+    const isStrongCompat = !isSeedKnown || !isCandKnown || compat >= 0.65;
+    const isClash = isSeedKnown && isCandKnown && compat === 0;
+    const energyGap = (isSeedKnown && isCandKnown) ? getEnergyGap(seedFeatures.energy, features.energy) : 0;
+
     let score = 15 + rec.weightedGraphScore;
 
-    // A. Multi-seed consensus & dual-graph reinforcement
-    if (seedHitCount >= 2) {
-      score += 18 + (seedHitCount - 2) * 8;
+    // A. Seed category & energy fit (prevents cross-category drift from collaborative noise)
+    if (isSeedKnown && isCandKnown) {
+      if (compat === 1.0) score += 18;
+      else if (compat >= 0.72) score += 10;
+      else if (compat >= 0.50) score += 2;
+      else if (compat > 0) score -= 14;
+      else score -= 35;
+
+      if (energyGap >= 2) {
+        score -= (energyGap - 1) * 9;
+      }
     }
-    if (rec.inBoth) score += 12;
+
+    // B. Multi-seed consensus & dual-graph reinforcement
+    if (seedHitCount >= 2 && !isClash) {
+      score += 14 + (seedHitCount - 2) * 6;
+    }
+    if (rec.inBoth) score += 11;
     if (rec.bestRdRank < Infinity) score += Math.max(0, 14 - rec.bestRdRank * 0.45);
     if (rec.bestRelRank < Infinity) score += Math.max(0, 12 - rec.bestRelRank * 0.65);
 
-    // B. Personal transition history (seed -> candidate completed before)
-    if (rec.transitionCount > 0) {
-      score += Math.min(20, 10 + rec.transitionCount * 4);
+    // C. Personal transition history (only when compatible with seed category)
+    if (rec.transitionCount > 0 && isStrongCompat && !isClash) {
+      score += Math.min(14, 7 + rec.transitionCount * 3);
     }
 
-    // C. Taste cluster & artist affinity (recency-decayed)
+    // D. Taste cluster, artist affinity & hourly fit (GATED so global history never hijacks a new seed category!)
     const clusterEntry = model.clusters.find((c) => c.key === features.clusterKey);
-    const clusterScore = clusterEntry ? Math.min(12, clusterEntry.score * 1.4) : 0;
+    const clusterScore = (isStrongCompat && !isClash && clusterEntry)
+      ? Math.min(6, clusterEntry.score * 0.9)
+      : 0;
     score += clusterScore;
 
     const artistScoreRaw = features.primaryArtist ? (model.artistAffinity.get(features.primaryArtist) || 0) : 0;
-    const artistScore = Math.max(-14, Math.min(12, artistScoreRaw * 1.6));
+    let artistScore = 0;
+    if (artistScoreRaw < 0) {
+      artistScore = Math.max(-14, artistScoreRaw * 1.6);
+    } else if (isStrongCompat && !isClash) {
+      artistScore = Math.min(7, artistScoreRaw * 1.1);
+    }
     score += artistScore;
 
-    // D. Current-hour habit alignment
     const hourClusterW = model.currentHourClusters.get(features.clusterKey) || 0;
     const hourArtistW = features.primaryArtist ? (model.currentHourArtists.get(features.primaryArtist) || 0) : 0;
-    const hourScore = Math.min(10, hourClusterW * 1.2 + hourArtistW * 1.6);
+    const hourScore = (isStrongCompat && !isClash)
+      ? Math.min(4, hourClusterW * 0.7 + hourArtistW * 0.9)
+      : 0;
     score += hourScore;
 
-    // E. Language & category alignment (fair to unknown/Roman-script metadata)
+    // E. Language alignment (fair to unknown/Roman-script metadata)
     if (seedFeatures.language !== 'Universal' && features.language === seedFeatures.language) {
       score += 10;
     } else if (seedFeatures.languageSphere !== 'unknown' && features.languageSphere === seedFeatures.languageSphere) {
       score += 5;
-    }
-    if (seedFeatures.category !== 'unknown' && features.category === seedFeatures.category) {
-      score += 8;
     }
 
     // F. Real era proximity (only when BOTH tracks carry real release years)
@@ -607,12 +645,13 @@ export async function getAdvancedRecommendations({
 
   scored.sort((a, b) => b.score - a.score);
 
-  // Stage 3: Diversity-aware sequencing (no artist clumping, smooth era flow)
+  // Stage 3: Diversity-aware sequencing (no artist clumping, smooth energy & era flow)
   const pool = [...scored];
   const ordered = [];
   const artistCounts = new Map();
   let lastArtist = seedFeatures.primaryArtist;
   let lastYear = seedFeatures.year;
+  let lastEnergy = seedFeatures.energy;
 
   while (pool.length > 0 && ordered.length < limit) {
     let bestIdx = 0;
@@ -633,6 +672,10 @@ export async function getAdvancedRecommendations({
         if (yGap <= 6) adj += 2.5;
         else if (yGap >= 20) adj -= 2.5;
       }
+      if (cand.features.category !== 'unknown') {
+        const eGap = getEnergyGap(lastEnergy, cand.features.energy);
+        if (eGap >= 2) adj -= eGap * 3.5;
+      }
       if (adj > bestAdj) {
         bestAdj = adj;
         bestIdx = i;
@@ -649,6 +692,9 @@ export async function getAdvancedRecommendations({
     }
     if (picked.features.year >= 1950) {
       lastYear = picked.features.year;
+    }
+    if (picked.features.category !== 'unknown') {
+      lastEnergy = picked.features.energy;
     }
   }
 

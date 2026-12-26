@@ -22,6 +22,7 @@ export default function AdvancedRecPanel({
   onArtworkError,
 }) {
   const [tracks, setTracks] = useState([]);
+  const [tracksSeedId, setTracksSeedId] = useState('');
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
@@ -62,6 +63,7 @@ export default function AdvancedRecPanel({
       });
       if (myReq !== reqIdRef.current) return;
       setTracks(Array.isArray(res?.tracks) ? res.tracks : []);
+      setTracksSeedId(currentTrack.id);
       setMeta(res?.meta || null);
     } catch {
       if (myReq !== reqIdRef.current) return;
@@ -87,12 +89,14 @@ export default function AdvancedRecPanel({
       .then((res) => {
         if (!active || myReq !== reqIdRef.current) return;
         setTracks(Array.isArray(res?.tracks) ? res.tracks : []);
+        setTracksSeedId(seedId);
         setMeta(res?.meta || null);
         setLoading(false);
       })
       .catch(() => {
         if (!active || myReq !== reqIdRef.current) return;
         setTracks([]);
+        setTracksSeedId(seedId);
         setLoading(false);
       });
     return () => {
@@ -124,7 +128,11 @@ export default function AdvancedRecPanel({
     }
   };
 
-  const maturity = meta?.maturity;
+  const isWaitingForNewSeed = Boolean(seedId) && tracksSeedId !== seedId;
+  const visibleTracks = isWaitingForNewSeed ? [] : tracks;
+  const visibleMeta = isWaitingForNewSeed ? null : meta;
+  const isBusy = loading || isWaitingForNewSeed;
+  const maturity = visibleMeta?.maturity;
   const maturityPct = maturity?.progressPct ?? 0;
 
   return (
@@ -168,7 +176,7 @@ export default function AdvancedRecPanel({
           <button
             type="button"
             onClick={() => loadRecommendations(true)}
-            disabled={loading || !currentTrack?.id}
+            disabled={isBusy || !currentTrack?.id}
             className="sonicview-chip"
             style={{
               fontSize: '0.7rem',
@@ -178,7 +186,7 @@ export default function AdvancedRecPanel({
             }}
             title="Refresh advanced recommendations"
           >
-            <RefreshCw size={12} style={loading ? { animation: 'spin 0.9s linear infinite' } : undefined} />
+            <RefreshCw size={12} style={isBusy ? { animation: 'spin 0.9s linear infinite' } : undefined} />
             Refresh
           </button>
         </div>
@@ -195,9 +203,9 @@ export default function AdvancedRecPanel({
           }}
         >
           <span>
-            {meta
-              ? `${meta.activeClusterLabel || 'Personal mix'} • ${meta.sourceCount || 0} graph${meta.sourceCount === 1 ? '' : 's'}${meta.consensusHits > 0 ? ` • ${meta.consensusHits} shared` : ''}`
-              : 'On-device multi-seed engine'}
+            {visibleMeta
+              ? `${visibleMeta.activeClusterLabel || 'Personal mix'} • ${visibleMeta.sourceCount || 0} graph${visibleMeta.sourceCount === 1 ? '' : 's'}${visibleMeta.consensusHits > 0 ? ` • ${visibleMeta.consensusHits} shared` : ''}`
+              : (isWaitingForNewSeed ? 'Matching track category...' : 'On-device multi-seed engine')}
           </span>
           {maturity && (
             <span
@@ -237,7 +245,7 @@ export default function AdvancedRecPanel({
           />
         </div>
 
-        {meta?.sessionPivotActive && (
+        {visibleMeta?.sessionPivotActive && (
           <div
             style={{
               fontSize: '0.68rem',
@@ -297,7 +305,7 @@ export default function AdvancedRecPanel({
       </div>
 
       {/* Track List */}
-      {loading && tracks.length === 0 ? (
+      {isBusy && visibleTracks.length === 0 ? (
         <div
           style={{
             textAlign: 'center',
@@ -308,12 +316,12 @@ export default function AdvancedRecPanel({
         >
           Building multi-seed recommendations...
         </div>
-      ) : tracks.length > 0 ? (
+      ) : visibleTracks.length > 0 ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          {tracks.map((recTrack, idx) => (
+          {visibleTracks.map((recTrack, idx) => (
             <div
               key={`adv-${recTrack.id}-${idx}`}
-              onClick={() => onPlayTrack && onPlayTrack(recTrack, tracks, { lockQueue: false })}
+              onClick={() => onPlayTrack && onPlayTrack(recTrack, visibleTracks, { lockQueue: false })}
               className="sonic-queue-item"
               style={{ gap: '9px' }}
             >

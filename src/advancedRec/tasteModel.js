@@ -16,6 +16,10 @@ import {
   extractPrimaryArtistKey,
   getLanguageSphere,
 } from './featureHygiene.js';
+import {
+  getCategoryCompatibility,
+  areCategoriesIncompatible,
+} from './categoryTaxonomy.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FAST_HALF_LIFE_DAYS = 7;
@@ -267,37 +271,64 @@ export async function buildAdaptiveTasteModel(seedTrack = null, cachedSeedsCount
     }
   });
 
-  // 7. Pick up to 2 complementary anchor seeds (keeps network budget minimal!)
+  // 7. Pick up to 2 complementary anchor seeds strictly compatible with the active seed category.
+  // Never pull an anchor from a conflicting or unrelated category (e.g. hip-hop anchor for a soft ballad).
   const seedFeatures = seedTrack ? extractTrackFeatures(seedTrack) : null;
   const anchorCandidates = [];
   const usedAnchorIds = new Set(seedTrack?.id ? [seedTrack.id] : []);
 
-  // Anchor 1: Strongest recent/favorite track matching seed's sphere/cluster (or different cluster if pivoting!)
   const poolForAnchors = [...favorites, ...history.slice(0, 40)]
     .filter((t) => t?.id && !usedAnchorIds.has(t.id) && !blockedTrackIds.has(t.id) && !String(t.id).startsWith('local_'));
 
-  const rankedAnchors = poolForAnchors.map((t) => {
+  const rankedAnchors = [];
+  for (const t of poolForAnchors) {
     const f = extractTrackFeatures(t);
+
+    if (seedFeatures) {
+      if (seedFeatures.category !== 'unknown') {
+        // Require a known, tightly compatible category when the seed itself is classified
+        if (f.category === 'unknown') continue;
+        if (areCategoriesIncompatible(seedFeatures.category, f.category)) continue;
+        const compat = getCategoryCompatibility(seedFeatures.category, f.category);
+        if (compat < 0.65) continue;
+      }
+      if (
+        !seedFeatures.isInstrumental &&
+        seedFeatures.languageSphere !== 'unknown' &&
+        f.languageSphere !== 'unknown' &&
+        f.languageSphere !== seedFeatures.languageSphere
+      ) {
+        continue;
+      }
+    }
+
     let score = 0;
-    if (favoriteIds.has(t.id)) score += 3.0;
-    score += Math.min(3, Math.log2((trackPlayCounts.get(t.id) || 1) + 1));
-    score += (completionTracks.get(t.id) || 0) * 1.5;
+    if (favoriteIds.has(t.id)) score += 2.6;
+    score += Math.min(2.5, Math.log2((trackPlayCounts.get(t.id) || 1) + 1));
+    score += (completionTracks.get(t.id) || 0) * 1.4;
     score -= (earlySkipTracks.get(t.id) || 0) * 3.0;
 
     if (seedFeatures) {
       if (sessionPivotActive) {
         if (f.primaryArtist && pivotAvoidArtists.has(f.primaryArtist)) score -= 6;
-        else if (f.languageSphere === seedFeatures.languageSphere) score += 1.5;
-      } else {
-        if (f.clusterKey === seedFeatures.clusterKey && f.clusterKey !== 'unknown|unknown') score += 3.5;
-        else if (f.languageSphere === seedFeatures.languageSphere && f.languageSphere !== 'unknown') score += 2.0;
+      }
+      if (seedFeatures.category !== 'unknown' && f.category === seedFeatures.category) {
+        score += 4.0;
+      } else if (seedFeatures.category !== 'unknown') {
+        score += 2.0 * getCategoryCompatibility(seedFeatures.category, f.category);
+      }
+      if (seedFeatures.languageSphere !== 'unknown' && f.languageSphere === seedFeatures.languageSphere) {
+        score += 1.6;
+      }
+      if (f.primaryArtist && f.primaryArtist === seedFeatures.primaryArtist) {
+        score -= 1.0; // Prefer peer artists for broader consensus within the same category
       }
     }
-    if (seedFeatures && f.primaryArtist && f.primaryArtist === seedFeatures.primaryArtist) {
-      score -= 1.2; // Prefer a peer track by a *different* artist to get true consensus overlap!
+
+    if (score > 0) {
+      rankedAnchors.push({ track: t, features: f, score });
     }
-    return { track: t, features: f, score };
-  });
+  }
 
   rankedAnchors.sort((a, b) => b.score - a.score);
   for (const item of rankedAnchors) {

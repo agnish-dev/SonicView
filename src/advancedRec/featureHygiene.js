@@ -3,9 +3,10 @@
 
 import {
   inferLanguageFromTrack,
-  inferGenreCategory,
-  INSTRUMENTAL_CATEGORIES,
 } from '../utils/dnaAnalyzer.js';
+import {
+  classifyTrackCategory,
+} from './categoryTaxonomy.js';
 
 const HARD_JUNK_TERMS = [
   'mashup', 'mixtape', 'megamix', 'non stop', 'nonstop', 'jukebox',
@@ -169,6 +170,9 @@ export function extractTrackFeatures(track) {
       language: 'Universal',
       languageSphere: 'unknown',
       category: 'unknown',
+      categoryLabel: 'Mixed',
+      categoryConfidence: 0,
+      energy: 3,
       allowVariants: [],
       isInstrumental: false,
       year: 0,
@@ -181,10 +185,10 @@ export function extractTrackFeatures(track) {
 
   const language = inferLanguageFromTrack(track) || 'Universal';
   const languageSphere = getLanguageSphere(language);
-  const genreMatch = inferGenreCategory(track);
-  const category = genreMatch?.category || 'unknown';
-  const allowVariants = Array.isArray(genreMatch?.allowVariants) ? genreMatch.allowVariants : [];
-  const isInstrumental = INSTRUMENTAL_CATEGORIES.has(category);
+  const catInfo = classifyTrackCategory(track);
+  const category = catInfo.category;
+  const allowVariants = catInfo.allowVariants;
+  const isInstrumental = catInfo.isInstrumental;
   const year = parseReleaseYear(track);
   const eraBucket = getEraBucket(year);
   const primaryArtist = extractPrimaryArtistKey(track.artist);
@@ -200,6 +204,9 @@ export function extractTrackFeatures(track) {
     language,
     languageSphere,
     category,
+    categoryLabel: catInfo.label,
+    categoryConfidence: catInfo.confidence,
+    energy: catInfo.energy,
     allowVariants,
     isInstrumental,
     year,
