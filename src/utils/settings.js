@@ -17,12 +17,7 @@ const AMOLED_THEME = {
 export const ACCENT_COLORS = [
   { id: 'white', label: 'Pure White', hex: '#ffffff', glow: 'rgba(255, 255, 255, 0.40)', hue: 0, contrast: '#000000' },
   { id: 'red', label: 'Sonic Red', hex: '#da2e43', glow: 'rgba(218, 46, 67, 0.45)', hue: 353, contrast: '#ffffff' },
-  { id: 'purple', label: 'Neon Purple', hex: '#a855f7', glow: 'rgba(168, 85, 247, 0.45)', hue: 271, contrast: '#ffffff' },
-  { id: 'cyan', label: 'Electric Cyan', hex: '#00e5ff', glow: 'rgba(0, 229, 255, 0.45)', hue: 186, contrast: '#ffffff' },
-  { id: 'pink', label: 'Hot Pink', hex: '#ff4081', glow: 'rgba(255, 64, 129, 0.45)', hue: 339, contrast: '#ffffff' },
-  { id: 'green', label: 'Emerald Green', hex: '#10b981', glow: 'rgba(16, 185, 129, 0.45)', hue: 160, contrast: '#ffffff' },
-  { id: 'gold', label: 'Amber Gold', hex: '#f59e0b', glow: 'rgba(245, 158, 11, 0.45)', hue: 38, contrast: '#ffffff' },
-  { id: 'blue', label: 'Sky Blue', hex: '#38bdf8', glow: 'rgba(56, 189, 248, 0.45)', hue: 199, contrast: '#ffffff' },
+  { id: 'spotify', label: 'Spotify Green', hex: '#1DB954', glow: 'rgba(29, 185, 84, 0.45)', hue: 141, contrast: '#000000' },
 ];
 
 export const VIDEO_QUALITY_OPTIONS = [
@@ -89,7 +84,7 @@ export function normalizeAudioQuality(value) {
 
 export const DEFAULT_SETTINGS = {
   theme: 'amoled',
-  accentColor: '#a855f7',
+  accentColor: '#da2e43',
   pureAmoledPlayer: true,
   visualizerStyle: 'dna', // 'dna' | 'bars' | 'wave'
   audioQuality: 'high', // 'low' (Data Saver) | 'normal' (Good) | 'high' (High)
@@ -103,6 +98,7 @@ export const DEFAULT_SETTINGS = {
   searchSuggestions: true,
   autoScrollLyrics: true,
   romanizeLyrics: false,
+  advancedRecommendationEngine: false,
 };
 
 export function getAppSettings() {
@@ -255,7 +251,9 @@ export function buildBackupPayload() {
   let eqConfig = {};
   try {
     eqConfig = JSON.parse(localStorage.getItem('sonicview_eq_config') || '{}') || {};
-  } catch {}
+  } catch {
+    // Ignore malformed stored EQ config
+  }
 
   return {
     app: 'SonicView',
@@ -278,7 +276,9 @@ export function buildBackupPayload() {
 export async function buildBackupPayloadAsync() {
   try {
     await hydrateStorageFromIDB();
-  } catch {}
+  } catch {
+    // Continue with available localStorage state
+  }
 
   const [
     rawPlaylists,
@@ -306,7 +306,9 @@ export async function buildBackupPayloadAsync() {
   let eqConfig = {};
   try {
     eqConfig = JSON.parse(localStorage.getItem('sonicview_eq_config') || '{}') || {};
-  } catch {}
+  } catch {
+    // Ignore malformed stored EQ config
+  }
 
   return {
     app: 'SonicView',
@@ -371,7 +373,9 @@ function validateAndNormalizeBackupPayload(data) {
 function dispatchBackupRestoredEvents() {
   try {
     localStorage.removeItem('sonicview_cached_feed_v5');
-  } catch {}
+  } catch {
+    // Ignore storage removal errors
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('sonicview_playlists_updated'));
     window.dispatchEvent(new CustomEvent('sonicview_favorites_updated'));
@@ -413,7 +417,9 @@ export function restoreBackupPayload(data) {
   if (n.eqConfig) {
     try {
       localStorage.setItem('sonicview_eq_config', JSON.stringify(n.eqConfig));
-    } catch {}
+    } catch {
+      // Ignore storage quota errors
+    }
   }
   dispatchBackupRestoredEvents();
   return {
@@ -442,7 +448,9 @@ export async function restoreBackupPayloadAsync(data) {
   if (n.eqConfig) {
     try {
       localStorage.setItem('sonicview_eq_config', JSON.stringify(n.eqConfig));
-    } catch {}
+    } catch {
+      // Ignore storage quota errors
+    }
   }
   dispatchBackupRestoredEvents();
   return {

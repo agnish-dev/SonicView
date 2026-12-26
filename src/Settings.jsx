@@ -1,8 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { 
   Palette,
   Sliders, 
-  Volume2, 
   Globe, 
   Mic2, 
   HardDrive, 
@@ -14,12 +13,8 @@ import {
   Share2,
   Sparkles, 
   RotateCcw,
-  Zap,
-  Activity,
-  Layers,
   ShieldCheck,
   LogOut,
-  User,
   CheckCircle2
 } from 'lucide-react';
 import { 
@@ -48,6 +43,10 @@ import {
   backupToGoogleDrive,
   restoreFromGoogleDrive
 } from './utils/auth.js';
+import {
+  getAdaptiveStatsSummary,
+  resetAdaptiveEngineData,
+} from './advancedRec/engine.js';
 import GoogleAuthModal from './components/GoogleAuthModal.jsx';
 import {
   getInstalledAppInfo,
@@ -71,13 +70,27 @@ export default function Settings({
   const [driveSyncBusy, setDriveSyncBusy] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [lastBackupStatus, setLastBackupStatus] = useState(null);
-  const [cacheUsageBytes, setCacheUsageBytes] = useState(null);
+  const [advRecStats, setAdvRecStats] = useState(null);
+  const [advRecBusy, setAdvRecBusy] = useState(false);
+  const [cacheUsageBytes, setCacheUsageBytes] = useState(() => {
+    try {
+      if (window.AndroidAudio && typeof window.AndroidAudio.getStreamCacheUsageBytes === 'function') {
+        const bytes = Number(window.AndroidAudio.getStreamCacheUsageBytes());
+        return Number.isFinite(bytes) ? Math.max(0, bytes) : 0;
+      }
+    } catch {
+      // Ignore unavailable native bridge
+    }
+    return null;
+  });
   const [cacheLimitDraftMb, setCacheLimitDraftMb] = useState(() => {
     try {
       if (window.AndroidAudio && typeof window.AndroidAudio.getStreamCacheLimitMb === 'function') {
         return clampStreamCacheLimitMb(window.AndroidAudio.getStreamCacheLimitMb());
       }
-    } catch {}
+    } catch {
+      // Ignore unavailable native bridge
+    }
     return clampStreamCacheLimitMb(settings.streamCacheLimitMb ?? DEFAULT_STREAM_CACHE_MB);
   });
   const lastCommittedCacheMbRef = useRef(cacheLimitDraftMb);
@@ -90,6 +103,19 @@ export default function Settings({
       return false;
     }
   };
+
+  useEffect(() => {
+    let active = true;
+    if (!settings.advancedRecommendationEngine) {
+      return () => { active = false; };
+    }
+    getAdaptiveStatsSummary()
+      .then((s) => {
+        if (active) setAdvRecStats(s);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [settings.advancedRecommendationEngine]);
 
   // Piecewise-linear mapping (0..100 slider -> 100 MB .. 10 GB) so both small MB and large GB values are easy to pick.
   const cacheMbToSlider = (mb) => {
@@ -129,12 +155,10 @@ export default function Settings({
         setCacheLimitDraftMb(nativeLimit);
         lastCommittedCacheMbRef.current = nativeLimit;
       }
-    } catch {}
+    } catch {
+      // Ignore unavailable native bridge
+    }
   };
-
-  useEffect(() => {
-    refreshCacheStats();
-  }, []);
 
   const commitCacheLimit = (mb) => {
     const clamped = clampStreamCacheLimitMb(mb);
@@ -241,7 +265,7 @@ export default function Settings({
           ? `Streaming audio cache cleared! (${formatBytesCompact(freedBytes)} freed)`
           : 'Audio & network cache cleared!'
       );
-    } catch (e) {
+    } catch {
       showToast('Cache cleared!');
     }
   };
@@ -727,6 +751,65 @@ export default function Settings({
         </div>
 
         {/* ========================================================
+            3B. ADVANCED RECOMMENDATION ENGINE (ISOLATED MODULE)
+            ======================================================== */}
+        <div className="sonicview-settings-group">
+          <div className="sonicview-settings-group-header">
+            <Sparkles size={18} color="var(--accent-color)" />
+            <h3>Advanced Recommendation Engine</h3>
+          </div>
+
+          <div className="sonicview-settings-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <div>
+                <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Enable Advanced Recommendation Engine</div>
+                <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>
+                  Unlocks a separate on-device multi-seed tab beside Up Next on the playback screen. Keeps existing queue &amp; autoplay untouched.
+                </div>
+              </div>
+              <button
+                onClick={() => onUpdateSetting('advancedRecommendationEngine', !settings.advancedRecommendationEngine)}
+                className={`sonicview-chip ${settings.advancedRecommendationEngine ? 'active' : ''}`}
+                style={{ fontSize: '0.75rem', padding: '4px 12px', flexShrink: 0 }}
+              >
+                {settings.advancedRecommendationEngine ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {settings.advancedRecommendationEngine && (
+              <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                <div style={{ fontSize: '0.74rem', color: 'rgba(255,255,255,0.62)' }}>
+                  {advRecStats
+                    ? `${advRecStats.maturity?.label || 'Cold start'} (${advRecStats.maturity?.progressPct ?? 0}%) • ${advRecStats.cachedSeeds} cached graphs • ${advRecStats.events} signals${advRecStats.hiddenItems > 0 ? ` • ${advRecStats.hiddenItems} hidden` : ''}`
+                    : 'Initializing local adaptive graph...'}
+                </div>
+                <button
+                  type="button"
+                  disabled={advRecBusy}
+                  onClick={async () => {
+                    setAdvRecBusy(true);
+                    try {
+                      await resetAdaptiveEngineData();
+                      const fresh = await getAdaptiveStatsSummary();
+                      setAdvRecStats(fresh);
+                      showToast('Advanced engine learning data cleared.');
+                    } catch {
+                      showToast('Could not clear learning data.');
+                    } finally {
+                      setAdvRecBusy(false);
+                    }
+                  }}
+                  className="sonicview-chip"
+                  style={{ fontSize: '0.72rem', padding: '4px 10px', gap: '4px' }}
+                >
+                  <RotateCcw size={12} /> {advRecBusy ? 'Clearing...' : 'Reset Data'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* ========================================================
             4. LYRICS
             ======================================================== */}
         <div className="sonicview-settings-group">
@@ -1128,7 +1211,7 @@ export default function Settings({
             padding: '18px 16px 10px'
           }}
         >
-          SonicView is an open-source music experience developed by <strong style={{ color: 'rgba(255, 255, 255, 0.88)', fontWeight: 700 }}>Agnish</strong>, built with a passion for music, innovation, and community-driven development. Developers are warmly encouraged to contribute, collaborate, and help shape the future of SonicView.
+          SonicView is an open-source music experience developed and managed by <strong style={{ color: 'rgba(255, 255, 255, 0.88)', fontWeight: 700 }}>Agnish</strong>, built with a passion for music, innovation, and community-driven development. Developers are warmly encouraged to contribute, collaborate, and help shape the future of SonicView.
         </div>
 
         <div

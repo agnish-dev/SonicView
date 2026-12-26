@@ -79,6 +79,8 @@ import { MusicVideosShelf, MusicVideoModal } from './components/MusicVideosShelf
 import ImportPlaylistModal from './components/ImportPlaylistModal.jsx';
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 import { callNativeAsync } from './utils/nativeBridge.js';
+import AdvancedRecPanel from './advancedRec/AdvancedRecPanel.jsx';
+import { recordAdaptiveEvent } from './advancedRec/engine.js';
 
 const isNativeClient = () =>
   typeof window !== 'undefined' &&
@@ -1109,6 +1111,9 @@ function App({ onCloseWeb } = {}) {
     if (key === 'continuousAutoplay') {
       setIsAutoplayEnabled(Boolean(val));
     }
+    if (key === 'advancedRecommendationEngine' && !val && fullPlayerTab === 'advanced') {
+      setFullPlayerTab('lyrics');
+    }
     if (key === 'streamCacheLimitMb') {
       const clampedMb = Math.max(100, Math.min(10240, Math.round(Number(val) || 250)));
       try {
@@ -1780,7 +1785,8 @@ function App({ onCloseWeb } = {}) {
   const [ambientBlob, setAmbientBlob] = useState({ url: '', preblurred: false });
   const ambientBlobCacheRef = useRef(new Map());
   const preloadedArtMapRef = useRef(new Map());
-  const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'queue'
+  const [fullPlayerTab, setFullPlayerTab] = useState('lyrics'); // 'lyrics' | 'queue' | 'advanced'
+  const prevTrackForAdaptiveRef = useRef(null);
   const [currentLyrics, setCurrentLyrics] = useState(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
   const [activeMusicVideo, setActiveMusicVideo] = useState(null);
@@ -2430,6 +2436,16 @@ function App({ onCloseWeb } = {}) {
       wasSkipped
     });
     if (updated) setUserTaste(updated);
+    if (appSettings.advancedRecommendationEngine) {
+      recordAdaptiveEvent({
+        track,
+        dwellSeconds: dwell,
+        totalDuration: totalDur,
+        wasCompleted,
+        wasSkipped,
+        prevTrack: prevTrackForAdaptiveRef.current,
+      }).catch(() => {});
+    }
     trackDwellSecondsRef.current = 0;
   };
 
@@ -2550,6 +2566,7 @@ function App({ onCloseWeb } = {}) {
 
     if (currentPlayingTrack && currentPlayingTrack.id !== track.id) {
       triggerPlaybackFeedback(currentPlayingTrack, false, true);
+      prevTrackForAdaptiveRef.current = currentPlayingTrack;
     }
     const updatedTaste = recordListeningEvent(track);
     setUserTaste(updatedTaste);
@@ -5996,22 +6013,47 @@ function App({ onCloseWeb } = {}) {
               </div>
             </div>
 
-            {/* Right: Multi-Tab Experience (Lyrics | Up Next Queue) */}
+            {/* Right: Multi-Tab Experience (Lyrics | Up Next Queue | Optional Advanced) */}
             <div className="full-player-right">
-              <div className="full-player-tab-bar" style={{ display: 'flex', alignItems: 'center', gap: '12px', width: '100%', marginBottom: '1rem', paddingBottom: '0.85rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+              <div
+                className={`full-player-tab-bar${appSettings.advancedRecommendationEngine ? ' has-three-tabs' : ''}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: appSettings.advancedRecommendationEngine ? '6px' : '12px',
+                  width: '100%',
+                  marginBottom: '1rem',
+                  paddingBottom: '0.85rem',
+                  borderBottom: '1px solid rgba(255,255,255,0.08)'
+                }}
+              >
                 <button 
                   className={`sonicview-chip ${fullPlayerTab === 'lyrics' ? 'active' : ''}`}
                   onClick={() => setFullPlayerTab('lyrics')}
-                  style={{ flex: 1, justifyContent: 'center', gap: '8px', fontSize: '0.96rem', fontWeight: 700, padding: '10px 16px' }}
+                  style={{
+                    flex: 1,
+                    justifyContent: 'center',
+                    gap: appSettings.advancedRecommendationEngine ? '5px' : '8px',
+                    fontSize: appSettings.advancedRecommendationEngine ? '0.78rem' : '0.96rem',
+                    fontWeight: 700,
+                    padding: appSettings.advancedRecommendationEngine ? '9px 8px' : '10px 16px'
+                  }}
                 >
-                  <Mic2 size={17} /> Lyrics
+                  <Mic2 size={appSettings.advancedRecommendationEngine ? 14 : 17} /> Lyrics
                 </button>
                 <button 
                   className={`sonicview-chip ${fullPlayerTab === 'queue' ? 'active' : ''}`}
                   onClick={() => setFullPlayerTab('queue')}
-                  style={{ flex: 1, justifyContent: 'center', gap: '8px', fontSize: '0.96rem', fontWeight: 700, padding: '10px 16px' }}
+                  style={{
+                    flex: 1,
+                    justifyContent: 'center',
+                    gap: appSettings.advancedRecommendationEngine ? '5px' : '8px',
+                    fontSize: appSettings.advancedRecommendationEngine ? '0.78rem' : '0.96rem',
+                    fontWeight: 700,
+                    padding: appSettings.advancedRecommendationEngine ? '9px 8px' : '10px 16px'
+                  }}
                 >
-                  <ListMusic size={17} /> Up Next {(() => {
+                  <ListMusic size={appSettings.advancedRecommendationEngine ? 14 : 17} /> Up Next {(() => {
                     const qList = activeQueue.length > 0 ? activeQueue : [];
                     if (qList.length === 0) return '';
                     const curI = qList.findIndex(t => t.id === currentPlayingTrack?.id);
@@ -6019,6 +6061,23 @@ function App({ onCloseWeb } = {}) {
                     return `(${rem})`;
                   })()}
                 </button>
+                {appSettings.advancedRecommendationEngine && (
+                  <button
+                    className={`sonicview-chip ${fullPlayerTab === 'advanced' ? 'active' : ''}`}
+                    onClick={() => setFullPlayerTab('advanced')}
+                    style={{
+                      flex: 1,
+                      justifyContent: 'center',
+                      gap: '5px',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      padding: '9px 8px'
+                    }}
+                    title="Advanced Recommendation"
+                  >
+                    <Sparkles size={14} /> Advanced
+                  </button>
+                )}
               </div>
 
               {fullPlayerTab === 'lyrics' && (
@@ -6181,6 +6240,18 @@ function App({ onCloseWeb } = {}) {
                   </div>
                 );
               })()}
+
+              {fullPlayerTab === 'advanced' && appSettings.advancedRecommendationEngine && (
+                <AdvancedRecPanel
+                  currentTrack={currentPlayingTrack}
+                  activeQueue={activeQueue}
+                  onPlayTrack={handlePlayTrack}
+                  onAddToQueue={handleAddToQueue}
+                  getThumbArt={getThumbArt}
+                  onArtworkLoad={handleArtworkLoad}
+                  onArtworkError={handleArtworkError}
+                />
+              )}
             </div>
           </div>
         </div>
