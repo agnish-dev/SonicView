@@ -1211,26 +1211,50 @@ export async function fetchArtistSongsClient(artist) {
   }
 }
 
-function selectBestAudioUrl(formats, quality = 'high') {
-  if (!Array.isArray(formats) || formats.length === 0) return null;
+function prioritizeAudioFormats(formats, quality = 'high') {
+  if (!Array.isArray(formats) || formats.length === 0) return [];
   const audioFormats = formats.filter(
     f => f && f.url && typeof f.mimeType === 'string' && f.mimeType.startsWith('audio/')
   );
-  if (audioFormats.length === 0) return null;
+  if (audioFormats.length === 0) return [];
 
   const sorted = [...audioFormats].sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+  const out = [];
+  const pushUnique = (f) => {
+    if (f && !out.includes(f)) out.push(f);
+  };
 
   if (quality === 'low' || quality === 'standard') {
-    const mediumOrLow = sorted.filter(f => (Number(f.bitrate) || 0) <= 105000);
-    return (mediumOrLow[0] || sorted[sorted.length - 1]).url;
+    sorted.filter(f => (Number(f.bitrate) || 0) <= 105000).forEach(pushUnique);
+    pushUnique(sorted[sorted.length - 1]);
+    // Step up to standard AAC/MP4 if low-bitrate itags (139/249/599/600) are 403-gated
+    sorted.filter(f => f.mimeType.includes('audio/mp4')).forEach(pushUnique);
+  } else if (quality === 'normal' || quality === 'good') {
+    sorted.filter(f => (Number(f.bitrate) || 0) <= 170000 && f.mimeType.includes('audio/mp4')).forEach(pushUnique);
+    sorted.filter(f => (Number(f.bitrate) || 0) <= 170000).forEach(pushUnique);
+    sorted.filter(f => f.mimeType.includes('audio/mp4')).forEach(pushUnique);
   }
-  if (quality === 'normal' || quality === 'good') {
-    const mid = sorted.find(f => (Number(f.bitrate) || 0) <= 170000 && f.mimeType.includes('audio/mp4')) ||
-      sorted.find(f => (Number(f.bitrate) || 0) <= 170000);
-    return (mid || sorted[0]).url;
+  sorted.forEach(pushUnique);
+  return out;
+}
+
+async function probeClientStreamMidPlayable(url, userAgent) {
+  if (typeof window === 'undefined' || typeof window.AndroidAudio?.httpRequestAsync !== 'function') {
+    return true;
   }
-  // 'high' or 'lossless': prefer highest bitrate Opus/WebM or AAC/MP4
-  return sorted[0].url;
+  try {
+    const res = await nativeHttpFetch(url, {
+      method: 'GET',
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        'User-Agent': userAgent,
+        Range: 'bytes=524288-526335'
+      }
+    });
+    return res.status === 200 || res.status === 206 || res.status === 416;
+  } catch {
+    return false;
+  }
 }
 
 let _cachedVisitorData = { id: '', ts: 0 };
@@ -1286,7 +1310,27 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
 
   const clientAttempts = [
     {
+      name: 'VISIONOS',
+      endpoint: `https://www.youtube.com/youtubei/v1/player?prettyPrint=false&id=${encodeURIComponent(videoId)}`,
+      ua: cfg.visionOsUserAgent,
+      extraHeaders: { 'X-Goog-Api-Format-Version': '2' },
+      client: {
+        clientName: 'VISIONOS',
+        clientVersion: cfg.visionOsVersion,
+        deviceMake: 'Apple',
+        deviceModel: cfg.visionOsModel,
+        osName: 'visionOS',
+        osVersion: cfg.visionOsOsVersion,
+        platform: 'MOBILE',
+        ...(visitorData ? { visitorData } : {}),
+        hl: 'en',
+        gl: 'IN'
+      },
+      extraBody: { contentCheckOk: true, racyCheckOk: true }
+    },
+    {
       name: 'ANDROID',
+      endpoint: YT_INNERTUBE_PLAYER,
       ua: cfg.androidUserAgent,
       client: {
         clientName: 'ANDROID',
@@ -1299,6 +1343,7 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
     },
     {
       name: 'IOS',
+      endpoint: YT_INNERTUBE_PLAYER,
       ua: cfg.iosUserAgent,
       client: {
         clientName: 'IOS',
@@ -1314,6 +1359,7 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
     },
     {
       name: 'ANDROID_VR',
+      endpoint: YT_INNERTUBE_PLAYER,
       ua: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
       client: {
         clientName: 'ANDROID_VR',
@@ -1334,17 +1380,19 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3500);
     try {
-      const res = await nativeHttpFetch(YT_INNERTUBE_PLAYER, {
+      const res = await nativeHttpFetch(attempt.endpoint, {
         method: 'POST',
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           'User-Agent': attempt.ua,
-          ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {})
+          ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {}),
+          ...(attempt.extraHeaders || {})
         },
         body: JSON.stringify({
           context: { client: attempt.client },
-          videoId
+          videoId,
+          ...(attempt.extraBody || {})
         })
       });
       if (!res.ok) continue;
@@ -1356,9 +1404,11 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
         ...(Array.isArray(sd?.adaptiveFormats) ? sd.adaptiveFormats : []),
         ...(Array.isArray(sd?.formats) ? sd.formats : [])
       ];
-      const directUrl = selectBestAudioUrl(formats, quality);
-      if (directUrl) {
-        return directUrl;
+      const candidates = prioritizeAudioFormats(formats, quality).slice(0, 4);
+      for (const fmt of candidates) {
+        if (await probeClientStreamMidPlayable(fmt.url, attempt.ua)) {
+          return fmt.url;
+        }
       }
     } catch {
       // Try next InnerTube client

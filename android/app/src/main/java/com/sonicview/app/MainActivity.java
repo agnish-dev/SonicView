@@ -541,7 +541,9 @@ public class MainActivity extends BridgeActivity {
             if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
             String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
             return "music.youtube.com".equals(host)
+                || "www.youtube.com".equals(host)
                 || "youtubei.googleapis.com".equals(host)
+                || host.endsWith(".googlevideo.com")
                 || "suggestqueries.google.com".equals(host)
                 || "lrclib.net".equals(host)
                 || "lyricsplus.binimum.org".equals(host)

@@ -518,7 +518,9 @@ public class SonicViewPlaybackService extends Service {
                 String mappedUa = urlUserAgentMap.get(req.url().toString());
                 String ua = (mappedUa != null && !mappedUa.isEmpty())
                     ? mappedUa
-                    : activeStreamUserAgent;
+                    : (req.url().queryParameter("c") != null
+                        ? inferUserAgentForUrl(req.url().toString())
+                        : activeStreamUserAgent);
                 rb.header("User-Agent", ua);
                 return chain.proceed(rb.build());
             })
@@ -718,6 +720,9 @@ public class SonicViewPlaybackService extends Service {
 
             @Override
             public void onPlayerError(PlaybackException error) {
+                Log.w("SonicViewPlayback", "onPlayerError code=" + error.getErrorCodeName()
+                    + " cause=" + (error.getCause() != null ? error.getCause().getMessage() : "none")
+                    + " vid=" + currentVideoId + " src=" + lastEngineSource + " qual=" + currentQuality);
                 final String failedVid = currentVideoId != null ? currentVideoId : "";
                 final String failedQual = currentQuality != null ? currentQuality : "high";
                 final String failedTitle = currentTitle != null ? currentTitle : "SonicView";
@@ -1714,6 +1719,18 @@ public class SonicViewPlaybackService extends Service {
     }
 
     private String selectBestAudioFromJson(JSONObject streamingData, String quality, String videoId, boolean isWebClient) {
+        return selectAndProbeBestAudioFromJson(streamingData, quality, videoId, isWebClient, null, null, false);
+    }
+
+    private String selectAndProbeBestAudioFromJson(
+        JSONObject streamingData,
+        String quality,
+        String videoId,
+        boolean isWebClient,
+        String userAgent,
+        String mediaPoToken,
+        boolean deepProbe
+    ) {
         if (streamingData == null) return null;
         List<JSONObject> audioFormats = new ArrayList<>();
         String[] keys = {"adaptiveFormats", "formats"};
@@ -1739,9 +1756,16 @@ public class SonicViewPlaybackService extends Service {
         List<JSONObject> prioritized = new ArrayList<>();
         if ("low".equals(quality) || "standard".equals(quality)) {
             for (JSONObject f : audioFormats) {
-                if (f.optInt("bitrate", 0) <= 105000) prioritized.add(f);
+                if (f.optInt("bitrate", 0) <= 105000 && !prioritized.contains(f)) prioritized.add(f);
             }
-            prioritized.add(audioFormats.get(audioFormats.size() - 1));
+            JSONObject tail = audioFormats.get(audioFormats.size() - 1);
+            if (!prioritized.contains(tail)) prioritized.add(tail);
+            // Step up to standard 128k AAC/Opus if low-bitrate itags (139/249/599/600) are 403-gated
+            for (JSONObject f : audioFormats) {
+                if (f.optString("mimeType", "").contains("audio/mp4") && !prioritized.contains(f)) {
+                    prioritized.add(f);
+                }
+            }
         } else if ("normal".equals(quality) || "good".equals(quality)) {
             for (JSONObject f : audioFormats) {
                 if (f.optInt("bitrate", 0) <= 170000 && f.optString("mimeType", "").contains("audio/mp4")) {
@@ -1766,11 +1790,24 @@ public class SonicViewPlaybackService extends Service {
             }
         }
 
-        for (JSONObject f : prioritized) {
+        int maxTries = deepProbe ? Math.min(5, prioritized.size()) : prioritized.size();
+        for (int i = 0; i < maxTries; i++) {
+            JSONObject f = prioritized.get(i);
             String resolved = resolveFormatUrl(f, videoId, isWebClient);
-            if (resolved != null && !resolved.isEmpty()) {
+            if (resolved == null || resolved.isEmpty()) continue;
+            if (mediaPoToken != null && !mediaPoToken.isEmpty() && !resolved.contains("&pot=")) {
+                try {
+                    resolved = resolved + "&pot=" + URLEncoder.encode(mediaPoToken, "UTF-8");
+                } catch (Throwable ignored) {}
+            }
+            if (!deepProbe || userAgent == null || userAgent.isEmpty()) {
                 return resolved;
             }
+            if (probeStreamPlayable(resolved, userAgent, true)) {
+                return resolved;
+            }
+            Log.w("SonicViewPlayback", "Format probe failed vid=" + videoId + " itag=" + f.optInt("itag", -1)
+                + " mime=" + f.optString("mimeType", ""));
         }
         return null;
     }
@@ -2274,13 +2311,20 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(resp.body().string());
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
-                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
-                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, visUa, true)) {
+                    String direct = selectAndProbeBestAudioFromJson(
+                        json.optJSONObject("streamingData"), quality, videoId, false, visUa, null, true
+                    );
+                    if (direct != null && !direct.isEmpty()) {
                         return new ResolvedStream(direct, visUa, "ExoPlayer(YT-VIS)");
                     }
+                } else {
+                    Log.w("SonicViewPlayback", "VISIONOS status=" + (ps != null ? ps.optString("status") : "null")
+                        + " reason=" + (ps != null ? ps.optString("reason") : "") + " vid=" + videoId);
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.w("SonicViewPlayback", "VISIONOS err=" + t.getClass().getSimpleName() + " vid=" + videoId);
+        }
         return null;
     }
 
@@ -2291,6 +2335,16 @@ public class SonicViewPlaybackService extends Service {
             // 0. VISIONOS direct mobile playback (no cipher, no Rhino, ~500ms, passes >512KB probe cleanly)
             ResolvedStream vis = resolveVisionOsStreamNative(videoId, quality, vd);
             if (vis != null) return vis;
+            if (cancelCheck != null && cancelCheck.isCancelled()) return null;
+            // Retry once with fresh visitorData if cached token turned stale
+            cachedVisitorData = "";
+            cachedVisitorDataTs = 0L;
+            String freshVd = getVisitorDataNative();
+            if (freshVd != null && !freshVd.isEmpty() && !freshVd.equals(vd)) {
+                vd = freshVd;
+                vis = resolveVisionOsStreamNative(videoId, quality, vd);
+                if (vis != null) return vis;
+            }
 
             // 1. WEB_REMIX & MWEB with on-device BotGuard PoToken + out-of-process V8 solver
             if (cancelCheck != null && cancelCheck.isCancelled()) return null;
@@ -2326,14 +2380,11 @@ public class SonicViewPlaybackService extends Service {
                         JSONObject json = new JSONObject(respRemix);
                         JSONObject ps = json.optJSONObject("playabilityStatus");
                         if (ps != null && "OK".equals(ps.optString("status"))) {
-                            String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, true);
+                            String direct = selectAndProbeBestAudioFromJson(
+                                json.optJSONObject("streamingData"), quality, videoId, true, NEWPIPE_UA, tokens.mediaToken, true
+                            );
                             if (direct != null && !direct.isEmpty()) {
-                                if (tokens.mediaToken != null && !tokens.mediaToken.isEmpty() && !direct.contains("&pot=")) {
-                                    direct = direct + "&pot=" + URLEncoder.encode(tokens.mediaToken, "UTF-8");
-                                }
-                                if (probeStreamPlayable(direct, NEWPIPE_UA, true)) {
-                                    return new ResolvedStream(direct, NEWPIPE_UA, "ExoPlayer(YTM-WEB)");
-                                }
+                                return new ResolvedStream(direct, NEWPIPE_UA, "ExoPlayer(YTM-WEB)");
                             }
                         }
                     }
@@ -2368,14 +2419,11 @@ public class SonicViewPlaybackService extends Service {
                         JSONObject json = new JSONObject(resp4);
                         JSONObject ps = json.optJSONObject("playabilityStatus");
                         if (ps != null && "OK".equals(ps.optString("status"))) {
-                            String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, true);
+                            String direct = selectAndProbeBestAudioFromJson(
+                                json.optJSONObject("streamingData"), quality, videoId, true, MWEB_UA, tokens.mediaToken, true
+                            );
                             if (direct != null && !direct.isEmpty()) {
-                                if (tokens.mediaToken != null && !tokens.mediaToken.isEmpty() && !direct.contains("&pot=")) {
-                                    direct = direct + "&pot=" + URLEncoder.encode(tokens.mediaToken, "UTF-8");
-                                }
-                                if (probeStreamPlayable(direct, MWEB_UA, true)) {
-                                    return new ResolvedStream(direct, MWEB_UA, "ExoPlayer(YT-MWEB)");
-                                }
+                                return new ResolvedStream(direct, MWEB_UA, "ExoPlayer(YT-MWEB)");
                             }
                         }
                     }
@@ -2406,10 +2454,14 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(resp2);
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
-                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
-                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, androidClientUa, true)) {
+                    String direct = selectAndProbeBestAudioFromJson(
+                        json.optJSONObject("streamingData"), quality, videoId, false, androidClientUa, null, true
+                    );
+                    if (direct != null && !direct.isEmpty()) {
                         return new ResolvedStream(direct, androidClientUa, "ExoPlayer(YT-AND)");
                     }
+                } else {
+                    Log.w("SonicViewPlayback", "ANDROID status=" + (ps != null ? ps.optString("status") : "null") + " vid=" + videoId);
                 }
             }
 
@@ -2440,10 +2492,14 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(resp3);
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
-                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
-                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, iosClientUa, true)) {
+                    String direct = selectAndProbeBestAudioFromJson(
+                        json.optJSONObject("streamingData"), quality, videoId, false, iosClientUa, null, true
+                    );
+                    if (direct != null && !direct.isEmpty()) {
                         return new ResolvedStream(direct, iosClientUa, "ExoPlayer(YT-IOS)");
                     }
+                } else {
+                    Log.w("SonicViewPlayback", "IOS status=" + (ps != null ? ps.optString("status") : "null") + " vid=" + videoId);
                 }
             }
 
@@ -2475,10 +2531,14 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(respVr);
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
-                    String direct = selectBestAudioFromJson(json.optJSONObject("streamingData"), quality, videoId, false);
-                    if (direct != null && !direct.isEmpty() && probeStreamPlayable(direct, ANDROID_VR_UA, true)) {
+                    String direct = selectAndProbeBestAudioFromJson(
+                        json.optJSONObject("streamingData"), quality, videoId, false, ANDROID_VR_UA, null, true
+                    );
+                    if (direct != null && !direct.isEmpty()) {
                         return new ResolvedStream(direct, ANDROID_VR_UA, "ExoPlayer(YT-VR)");
                     }
+                } else {
+                    Log.w("SonicViewPlayback", "ANDROID_VR status=" + (ps != null ? ps.optString("status") : "null") + " vid=" + videoId);
                 }
             }
         } catch (Throwable ignored) {}
