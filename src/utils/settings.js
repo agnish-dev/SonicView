@@ -15,9 +15,9 @@ const AMOLED_THEME = {
 };
 
 export const ACCENT_COLORS = [
-  { id: 'white', label: 'Pure White', hex: '#ffffff', glow: 'rgba(255, 255, 255, 0.40)', hue: 0, contrast: '#000000' },
-  { id: 'red', label: 'Sonic Red', hex: '#da2e43', glow: 'rgba(218, 46, 67, 0.45)', hue: 353, contrast: '#ffffff' },
-  { id: 'spotify', label: 'Spotify Green', hex: '#1DB954', glow: 'rgba(29, 185, 84, 0.45)', hue: 141, contrast: '#000000' },
+  { id: 'white', label: 'Pure White', desc: 'Crisp monochrome glow for pure AMOLED contrast', hex: '#ffffff', glow: 'rgba(255, 255, 255, 0.40)', hue: 0, contrast: '#000000' },
+  { id: 'red', label: 'Sonic Red', desc: 'Bold crimson halo for dramatic late-night sessions', hex: '#da2e43', glow: 'rgba(218, 46, 67, 0.45)', hue: 353, contrast: '#ffffff' },
+  { id: 'spotify', label: 'Spotify Green', desc: 'Vibrant emerald pulse with clean studio energy', hex: '#1DB954', glow: 'rgba(29, 185, 84, 0.45)', hue: 141, contrast: '#000000' },
 ];
 
 export const VIDEO_QUALITY_OPTIONS = [

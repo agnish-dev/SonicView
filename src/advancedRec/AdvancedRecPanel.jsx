@@ -1,6 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import {
-  Sparkles,
   RefreshCw,
   Play,
   ListPlus,
@@ -155,8 +154,7 @@ export default function AdvancedRecPanel({
         style={{ padding: '10px 12px', gap: '8px', display: 'flex', flexDirection: 'column' }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
-            <Sparkles size={15} color="var(--accent-color)" style={{ flexShrink: 0 }} />
+          <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
             <span
               style={{
                 fontSize: '0.78rem',
@@ -223,26 +221,6 @@ export default function AdvancedRecPanel({
               {maturity.label} · {maturityPct}%
             </span>
           )}
-        </div>
-
-        {/* Thin learning progress bar */}
-        <div
-          style={{
-            width: '100%',
-            height: '3px',
-            borderRadius: '999px',
-            background: 'rgba(255,255,255,0.08)',
-            overflow: 'hidden',
-          }}
-        >
-          <div
-            style={{
-              width: `${Math.max(4, Math.min(100, maturityPct))}%`,
-              height: '100%',
-              background: 'var(--accent-color)',
-              transition: 'width 0.35s ease',
-            }}
-          />
         </div>
 
         {visibleMeta?.sessionPivotActive && (

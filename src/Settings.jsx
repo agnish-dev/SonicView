@@ -537,45 +537,116 @@ export default function Settings({
 
           <div className="sonicview-settings-card">
             {/* Accent Color Picker */}
-            <div style={{ marginBottom: '1.25rem' }}>
-              <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'rgba(255,255,255,0.7)', display: 'block', marginBottom: '8px' }}>
+            <div>
+              <span style={{ fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.06em', color: 'rgba(255,255,255,0.6)', display: 'block', marginBottom: '12px' }}>
                 ACCENT GLOW COLOR
               </span>
-              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center', padding: '6px 0' }}>
-                {ACCENT_COLORS.map(accent => {
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {ACCENT_COLORS.map((accent, idx) => {
                   const isSelected = (settings.accentColor || '').toLowerCase() === accent.hex.toLowerCase();
                   const isWhiteSwatch = accent.hex.toLowerCase() === '#ffffff';
+                  const isLast = idx === ACCENT_COLORS.length - 1;
+                  const activateColor = () => {
+                    onUpdateSetting('accentColor', accent.hex);
+                    showToast(`Accent glow changed to ${accent.label}`);
+                  };
                   return (
-                    <button
+                    <div
                       key={accent.id}
-                      onClick={() => {
-                        onUpdateSetting('accentColor', accent.hex);
-                        showToast(`Accent glow changed to ${accent.label}`);
-                      }}
                       style={{
-                        width: '40px',
-                        height: '40px',
-                        borderRadius: '50%',
-                        background: accent.hex,
-                        border: isSelected
-                          ? (isWhiteSwatch ? '3px solid #18181b' : '3px solid #ffffff')
-                          : '2px solid rgba(255,255,255,0.22)',
-                        boxShadow: isSelected
-                          ? (isWhiteSwatch
-                              ? '0 0 0 2px #ffffff, 0 0 22px rgba(255,255,255,0.75)'
-                              : `0 0 20px ${accent.hex}, 0 0 35px ${accent.hex}99`)
-                          : '0 2px 6px rgba(0,0,0,0.3)',
-                        cursor: 'pointer',
                         display: 'flex',
                         alignItems: 'center',
-                        justifyContent: 'center',
-                        transition: 'all 0.25s cubic-bezier(0.2, 0, 0, 1)',
-                        transform: isSelected ? 'scale(1.2)' : 'scale(1)'
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                        paddingBottom: isLast ? 0 : '12px',
+                        marginBottom: isLast ? 0 : '12px',
+                        borderBottom: isLast ? 'none' : '1px solid rgba(255,255,255,0.06)',
                       }}
-                      title={accent.label}
                     >
-                      {isSelected && <Check size={18} color={accent.contrast || (isWhiteSwatch ? '#000000' : '#ffffff')} strokeWidth={3} />}
-                    </button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: 0 }}>
+                        <span
+                          style={{
+                            width: '34px',
+                            height: '34px',
+                            borderRadius: '50%',
+                            background: accent.hex,
+                            border: isSelected
+                              ? (isWhiteSwatch ? '2px solid #27272a' : '2px solid #ffffff')
+                              : '1.5px solid rgba(255,255,255,0.22)',
+                            boxShadow: isSelected
+                              ? (isWhiteSwatch
+                                  ? '0 0 0 1.5px #ffffff, 0 0 16px rgba(255,255,255,0.6)'
+                                  : `0 0 16px ${accent.hex}aa`)
+                              : '0 2px 6px rgba(0,0,0,0.35)',
+                            flexShrink: 0,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            transition: 'all 0.2s ease',
+                          }}
+                        >
+                          {isSelected && (
+                            <Check
+                              size={15}
+                              color={accent.contrast || (isWhiteSwatch ? '#000000' : '#ffffff')}
+                              strokeWidth={3}
+                            />
+                          )}
+                        </span>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff', lineHeight: 1.25 }}>
+                            {accent.label}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '0.74rem',
+                              color: 'rgba(255,255,255,0.52)',
+                              lineHeight: 1.35,
+                              marginTop: '2px',
+                            }}
+                          >
+                            {accent.desc}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isSelected}
+                        aria-label={`Activate ${accent.label}`}
+                        onClick={activateColor}
+                        style={{
+                          position: 'relative',
+                          width: '44px',
+                          height: '24px',
+                          borderRadius: '999px',
+                          background: isSelected ? accent.hex : 'rgba(255,255,255,0.14)',
+                          border: isSelected
+                            ? (isWhiteSwatch ? '1px solid rgba(255,255,255,0.9)' : `1px solid ${accent.hex}`)
+                            : '1px solid rgba(255,255,255,0.16)',
+                          padding: 0,
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                          transition: 'all 0.22s ease',
+                          boxShadow: isSelected ? `0 0 12px ${accent.glow || 'rgba(255,255,255,0.35)'}` : 'none',
+                        }}
+                      >
+                        <span
+                          style={{
+                            position: 'absolute',
+                            top: '2px',
+                            left: isSelected ? '22px' : '2px',
+                            width: '18px',
+                            height: '18px',
+                            borderRadius: '50%',
+                            background: isSelected && isWhiteSwatch ? '#111114' : '#ffffff',
+                            boxShadow: '0 1px 4px rgba(0,0,0,0.4)',
+                            transition: 'left 0.22s cubic-bezier(0.2, 0, 0, 1)',
+                          }}
+                        />
+                      </button>
+                    </div>
                   );
                 })}
               </div>
