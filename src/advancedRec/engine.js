@@ -21,7 +21,12 @@ import {
   incrementTransitionEdge,
   getTransitionsFrom,
   getAdaptiveDbStats,
+  getCachedResult,
+  putCachedResult,
+  removeTrackFromCachedResults,
+  clearCachedResults,
   clearAllAdaptiveData,
+  RESULTS_TTL_MS,
 } from './graphStore.js';
 import {
   extractTrackFeatures,
@@ -45,7 +50,6 @@ import {
 const _seedFetchCooldown = new Map(); // seedId -> untilTs
 const FETCH_COOLDOWN_MS = 10 * 60 * 1000;
 const _resultMemoryCache = new Map(); // key -> { ts, payload }
-const RESULT_CACHE_TTL_MS = 4 * 60 * 1000;
 const MAX_RESULT_CACHE = 40;
 let _lastCompletedTrackId = '';
 let _lastCompletedTs = 0;
@@ -134,11 +138,6 @@ export async function recordAdaptiveEvent({
   if (prevTrack?.id && prevTrack.id !== track.id && (wasCompleted || outcome.ratio >= 0.5)) {
     await incrementTransitionEdge(prevTrack.id, track);
   }
-
-  // Invalidate short-lived in-memory rank cache when user strongly rejects a track
-  if (outcome.earlySkip) {
-    _resultMemoryCache.clear();
-  }
 }
 
 export async function recordSuggestLess(track, scope = 'track') {
@@ -151,14 +150,25 @@ export async function recordSuggestLess(track, scope = 'track') {
       scope: 'artist',
       label: track.artist || artistKey,
     });
+    _resultMemoryCache.clear();
+    await clearCachedResults();
   } else {
     await putFeedbackEntry(`track:${track.id}`, {
       suggestLess: true,
       scope: 'track',
       label: track.title || track.id,
     });
+    for (const [k, entry] of _resultMemoryCache.entries()) {
+      if (Array.isArray(entry?.payload?.tracks)) {
+        entry.payload = {
+          ...entry.payload,
+          tracks: entry.payload.tracks.filter((t) => t && t.id !== track.id),
+        };
+        _resultMemoryCache.set(k, entry);
+      }
+    }
+    await removeTrackFromCachedResults(track.id);
   }
-  _resultMemoryCache.clear();
   return true;
 }
 
@@ -172,6 +182,7 @@ export async function clearSuggestLess(track, scope = 'track') {
     await deleteFeedbackEntry(`track:${track.id}`);
   }
   _resultMemoryCache.clear();
+  await clearCachedResults();
   return true;
 }
 
@@ -288,8 +299,17 @@ export async function getAdvancedRecommendations({
   const cacheKey = `v2|${effectiveSeed.id}|${limit}`;
   if (!forceRefresh) {
     const mem = _resultMemoryCache.get(cacheKey);
-    if (mem && Date.now() - mem.ts < RESULT_CACHE_TTL_MS) {
+    if (mem && Date.now() - mem.ts < RESULTS_TTL_MS) {
       return mem.payload;
+    }
+    const persisted = await getCachedResult(cacheKey);
+    if (persisted?.payload?.tracks?.length > 0) {
+      if (_resultMemoryCache.size >= MAX_RESULT_CACHE) {
+        const oldest = _resultMemoryCache.keys().next().value;
+        if (oldest) _resultMemoryCache.delete(oldest);
+      }
+      _resultMemoryCache.set(cacheKey, { ts: persisted.updatedAt, payload: persisted.payload });
+      return persisted.payload;
     }
   }
 
@@ -611,11 +631,9 @@ export async function getAdvancedRecommendations({
       }
     }
 
-    // Tiny bounded jitter on refresh for fresh rotation without scrambling rank order
+    // Rotate only when the user explicitly taps Refresh; otherwise stay 100% deterministic across restarts
     if (forceRefresh) {
       score += (Math.random() - 0.5) * 6.5;
-    } else {
-      score += (Math.random() - 0.5) * 1.4;
     }
 
     const reason = pickReasonLabel({
@@ -643,7 +661,7 @@ export async function getAdvancedRecommendations({
     };
   });
 
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => (b.score - a.score) || String(a.track.id).localeCompare(String(b.track.id)));
 
   // Stage 3: Diversity-aware sequencing (no artist clumping, smooth energy & era flow)
   const pool = [...scored];
@@ -723,7 +741,9 @@ export async function getAdvancedRecommendations({
     const oldest = _resultMemoryCache.keys().next().value;
     if (oldest) _resultMemoryCache.delete(oldest);
   }
-  _resultMemoryCache.set(cacheKey, { ts: Date.now(), payload });
+  const nowTs = Date.now();
+  _resultMemoryCache.set(cacheKey, { ts: nowTs, payload });
+  putCachedResult(cacheKey, payload).catch(() => {});
 
   return payload;
 }

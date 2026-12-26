@@ -6075,7 +6075,7 @@ function App({ onCloseWeb } = {}) {
                     }}
                     title="Advanced Recommendation"
                   >
-                    <Sparkles size={14} /> Advanced
+                    Advanced
                   </button>
                 )}
               </div>

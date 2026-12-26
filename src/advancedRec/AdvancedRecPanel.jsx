@@ -189,23 +189,8 @@ export default function AdvancedRecPanel({
           </button>
         </div>
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '6px',
-            fontSize: '0.72rem',
-            color: 'rgba(255, 255, 255, 0.58)',
-          }}
-        >
-          <span>
-            {visibleMeta
-              ? `${visibleMeta.activeClusterLabel || 'Personal mix'} • ${visibleMeta.sourceCount || 0} graph${visibleMeta.sourceCount === 1 ? '' : 's'}${visibleMeta.consensusHits > 0 ? ` • ${visibleMeta.consensusHits} shared` : ''}`
-              : (isWaitingForNewSeed ? 'Matching track category...' : 'On-device multi-seed engine')}
-          </span>
-          {maturity && (
+        {maturity && (
+          <div style={{ display: 'flex', alignItems: 'center' }}>
             <span
               style={{
                 fontSize: '0.66rem',
@@ -220,8 +205,8 @@ export default function AdvancedRecPanel({
             >
               {maturity.label} · {maturityPct}%
             </span>
-          )}
-        </div>
+          </div>
+        )}
 
         {visibleMeta?.sessionPivotActive && (
           <div

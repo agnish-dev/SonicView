@@ -2,15 +2,18 @@
 // Kept strictly separate from SonicViewDB so existing storage schema is untouched.
 
 const ADV_DB_NAME = 'SonicViewAdaptiveGraphDB';
-const ADV_DB_VERSION = 1;
+const ADV_DB_VERSION = 2;
 
 const STORE_EDGES = 'edges';
 const STORE_EVENTS = 'events';
 const STORE_FEEDBACK = 'feedback';
 const STORE_TRANSITIONS = 'transitions';
+const STORE_RESULTS = 'results';
 
 export const EDGE_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours
+export const RESULTS_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours (stays locked across restarts)
 export const MAX_CACHED_SEEDS = 600;
+export const MAX_CACHED_RESULTS = 120;
 export const MAX_EVENTS = 1000;
 export const MAX_TRANSITIONS = 600;
 
@@ -44,6 +47,10 @@ function openAdaptiveDB() {
         }
         if (!db.objectStoreNames.contains(STORE_TRANSITIONS)) {
           db.createObjectStore(STORE_TRANSITIONS, { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains(STORE_RESULTS)) {
+          const results = db.createObjectStore(STORE_RESULTS, { keyPath: 'cacheKey' });
+          results.createIndex('updatedAt', 'updatedAt', { unique: false });
         }
       };
       req.onsuccess = () => {
@@ -265,6 +272,70 @@ export async function getAdaptiveDbStats() {
   };
 }
 
+export async function getCachedResult(cacheKey) {
+  if (!cacheKey) return null;
+  const db = await openAdaptiveDB();
+  const row = await txPromise(db, STORE_RESULTS, 'readonly', (s) => s.get(String(cacheKey)));
+  if (!row || !row.payload || !Array.isArray(row.payload.tracks)) return null;
+  if (Date.now() - (row.updatedAt || 0) > RESULTS_TTL_MS) {
+    return null;
+  }
+  return { payload: row.payload, updatedAt: row.updatedAt };
+}
+
+export async function putCachedResult(cacheKey, payload) {
+  if (!cacheKey || !payload || !Array.isArray(payload.tracks) || payload.tracks.length === 0) {
+    return false;
+  }
+  const db = await openAdaptiveDB();
+  if (!db) return false;
+  const record = {
+    cacheKey: String(cacheKey),
+    payload,
+    updatedAt: Date.now(),
+  };
+  await txPromise(db, STORE_RESULTS, 'readwrite', (s) => s.put(record));
+  trimStoreByTimestamp(db, STORE_RESULTS, 'cacheKey', 'updatedAt', MAX_CACHED_RESULTS).catch(() => {});
+  return true;
+}
+
+export async function removeTrackFromCachedResults(trackId) {
+  if (!trackId) return false;
+  const db = await openAdaptiveDB();
+  if (!db) return false;
+  const rows = await txPromise(db, STORE_RESULTS, 'readonly', (s) => s.getAll());
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  const targetId = String(trackId);
+  await new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_RESULTS, 'readwrite');
+      const store = tx.objectStore(STORE_RESULTS);
+      for (const row of rows) {
+        if (!row?.payload?.tracks) continue;
+        const filtered = row.payload.tracks.filter((t) => t && t.id !== targetId);
+        if (filtered.length !== row.payload.tracks.length) {
+          store.put({
+            ...row,
+            payload: { ...row.payload, tracks: filtered },
+          });
+        }
+      }
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+  return true;
+}
+
+export async function clearCachedResults() {
+  const db = await openAdaptiveDB();
+  if (!db) return false;
+  await txPromise(db, STORE_RESULTS, 'readwrite', (s) => s.clear());
+  return true;
+}
+
 export async function clearAllAdaptiveData() {
   const db = await openAdaptiveDB();
   if (!db) return false;
@@ -273,6 +344,7 @@ export async function clearAllAdaptiveData() {
     txPromise(db, STORE_EVENTS, 'readwrite', (s) => s.clear()),
     txPromise(db, STORE_FEEDBACK, 'readwrite', (s) => s.clear()),
     txPromise(db, STORE_TRANSITIONS, 'readwrite', (s) => s.clear()),
+    txPromise(db, STORE_RESULTS, 'readwrite', (s) => s.clear()),
   ]);
   return true;
 }
