@@ -595,8 +595,9 @@ function SwipeToQueueRow({
           style={{
             opacity: Math.min(1, dragX / 32),
             background: isReady
-              ? 'linear-gradient(90deg, #1ed760 0%, #16a34a 100%)'
-              : 'linear-gradient(90deg, rgba(29, 185, 84, 0.85) 0%, rgba(21, 128, 61, 0.85) 100%)'
+              ? 'var(--accent-color, #da2e43)'
+              : 'linear-gradient(90deg, var(--accent-color, #da2e43) 0%, var(--accent-glow, rgba(218, 46, 67, 0.7)) 100%)',
+            color: 'var(--accent-contrast, #ffffff)'
           }}
         >
           <span
@@ -1444,6 +1445,8 @@ function App({ onCloseWeb } = {}) {
   const [languageRecommendations, setLanguageRecommendations] = useState([]);
   
   const [currentPlayingTrack, setCurrentPlayingTrack] = useState(null);
+  const [sessionSeedTrack, setSessionSeedTrack] = useState(null);
+  const recSessionRef = useRef(0);
 
   useEffect(() => {
     const trackId = currentPlayingTrack?.id;
@@ -2413,6 +2416,7 @@ function App({ onCloseWeb } = {}) {
       try { window.AndroidAudio.stop(); } catch (err) {}
     }
     setCurrentPlayingTrack(null);
+    setSessionSeedTrack(null);
     setStreamUrl(null);
     setIsPlaying(false);
     setCurrentTime(0);
@@ -2573,32 +2577,45 @@ function App({ onCloseWeb } = {}) {
     setRecentHistory(getRecentHistory());
 
     const hasExplicitQueue = Boolean(queue && Array.isArray(queue) && queue.length > 0);
+    const preserveSession = Boolean(options?.preserveSession);
     const shouldLockQueue = typeof options?.lockQueue === 'boolean'
       ? options.lockQueue
-      : (hasExplicitQueue ? isLockedQueueRef.current : false);
+      : (preserveSession ? isLockedQueueRef.current : (hasExplicitQueue ? isLockedQueueRef.current : false));
     isLockedQueueRef.current = shouldLockQueue;
     setIsLockedQueue(shouldLockQueue);
     if (typeof options?.queueLabel === 'string') {
       setLockedQueueLabel(options.queueLabel);
-    } else if (!shouldLockQueue) {
+    } else if (!shouldLockQueue && !preserveSession) {
       setLockedQueueLabel('');
     }
 
-    const rawInitialQueue = hasExplicitQueue ? queue : [track];
+    if (!preserveSession) {
+      setSessionSeedTrack(track);
+    }
+    const myRecSeq = preserveSession ? recSessionRef.current : ++recSessionRef.current;
+
+    const existingQueue = activeQueueRef.current.length > 0 ? activeQueueRef.current : [];
+    const rawInitialQueue = hasExplicitQueue
+      ? queue
+      : (preserveSession && existingQueue.length > 0 ? existingQueue : [track]);
     const activeInQueueIdx = rawInitialQueue.findIndex(t => t && t.id === track.id);
     const initialQueue = activeInQueueIdx !== -1 && rawInitialQueue[activeInQueueIdx]?._manualQueue
       ? rawInitialQueue.map((t, i) => (i === activeInQueueIdx ? { ...t, _manualQueue: false } : t))
       : rawInitialQueue;
-    activeQueueRef.current = initialQueue;
-    setActiveQueue(initialQueue);
-    if (!hasExplicitQueue || shouldLockQueue) {
+    if (!preserveSession || hasExplicitQueue || existingQueue.length === 0) {
+      activeQueueRef.current = initialQueue;
+      setActiveQueue(initialQueue);
+    }
+    if (!preserveSession && (!hasExplicitQueue || shouldLockQueue)) {
       setIsDiscoveryMode(false);
     }
-    if (shouldLockQueue || !hasExplicitQueue || initialQueue.length <= 1) {
+    if (!preserveSession && (shouldLockQueue || !hasExplicitQueue || initialQueue.length <= 1)) {
       recommendationsRef.current = [];
       setRecommendations([]);
     }
-    syncQueueToNativeAndroid(initialQueue, track.id);
+    if (hasExplicitQueue || !preserveSession || activeInQueueIdx !== -1) {
+      syncQueueToNativeAndroid(initialQueue, track.id);
+    }
 
     const queueNextInNativeAndPrefetch = (list) => {
       if (!list || list.length === 0) return;
@@ -2621,7 +2638,7 @@ function App({ onCloseWeb } = {}) {
       }
     };
 
-    if (shouldLockQueue) {
+    if (shouldLockQueue || preserveSession) {
       queueNextInNativeAndPrefetch(initialQueue);
     } else {
       // Fetch & Rank recommendations using the full SonicView Engine
@@ -2630,7 +2647,7 @@ function App({ onCloseWeb } = {}) {
         activeQueue: initialQueue,
         limit: 30
       }).then(sonicviewRecs => {
-        if (playSessionRef.current !== myPlaySeq || isLockedQueueRef.current) return;
+        if (recSessionRef.current !== myRecSeq || isLockedQueueRef.current) return;
         if (sonicviewRecs && sonicviewRecs.length > 0) {
           recommendationsRef.current = sonicviewRecs;
           setRecommendations(sonicviewRecs);
@@ -3574,7 +3591,7 @@ function App({ onCloseWeb } = {}) {
       : null;
     if (nextQueuedTrack) {
       const consumedQueue = list.map((t, i) => (i === idx + 1 ? { ...t, _manualQueue: false } : t));
-      handlePlayTrack(nextQueuedTrack, consumedQueue, { lockQueue: isLockedQueueRef.current });
+      handlePlayTrack(nextQueuedTrack, consumedQueue, { lockQueue: isLockedQueueRef.current, preserveSession: true });
       return;
     }
 
@@ -3583,7 +3600,7 @@ function App({ onCloseWeb } = {}) {
       if (nextDisc) {
         const updated = [...activeQueue, nextDisc];
         setActiveQueue(updated);
-        handlePlayTrack(nextDisc, updated, { lockQueue: false });
+        handlePlayTrack(nextDisc, updated, { lockQueue: false, preserveSession: true });
         return;
       }
     }
@@ -3593,14 +3610,14 @@ function App({ onCloseWeb } = {}) {
       do {
         randIdx = Math.floor(Math.random() * list.length);
       } while (randIdx === idx && list.length > 1);
-      handlePlayTrack(list[randIdx], list, { lockQueue: isLockedQueueRef.current });
+      handlePlayTrack(list[randIdx], list, { lockQueue: isLockedQueueRef.current, preserveSession: true });
       return;
     }
 
     if (idx !== -1 && idx < list.length - 1) {
-      handlePlayTrack(list[idx + 1], list, { lockQueue: isLockedQueueRef.current });
+      handlePlayTrack(list[idx + 1], list, { lockQueue: isLockedQueueRef.current, preserveSession: true });
     } else if (repeatMode === 'all' && list.length > 0) {
-      handlePlayTrack(list[0], list, { lockQueue: isLockedQueueRef.current });
+      handlePlayTrack(list[0], list, { lockQueue: isLockedQueueRef.current, preserveSession: true });
     } else if (isAutoplayEnabled && !isLockedQueueRef.current) {
       // Endless Radio: Fetch SonicView recommendations for current track
       getSonicViewRecommendations({
@@ -3653,7 +3670,7 @@ function App({ onCloseWeb } = {}) {
 
     let idx = list.findIndex(t => t.id === currentPlayingTrack.id);
     if (idx > 0) {
-      handlePlayTrack(list[idx - 1], list, { lockQueue: isLockedQueueRef.current });
+      handlePlayTrack(list[idx - 1], list, { lockQueue: isLockedQueueRef.current, preserveSession: true });
     } else {
       handleSeek(0);
     }
@@ -5611,155 +5628,7 @@ function App({ onCloseWeb } = {}) {
           )}
 
           {/* Equalizer & Audio Effects Modal */}
-          {showEQModal && (
-            <div className="sonicview-modal-backdrop" onClick={() => setShowEQModal(false)} style={{ zIndex: 110 }}>
-              <div className="sonicview-modal sonicview-eq-modal" onClick={(e) => e.stopPropagation()}>
-                {/* Header */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <Sliders size={20} color="var(--accent-color)" />
-                    <div>
-                      <h3 style={{ margin: 0, fontSize: '1.15rem', color: '#fff', fontWeight: 700 }}>Equalizer & DSP</h3>
-                      <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>10-Band Studio Audio Processing</span>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <button 
-                      onClick={handleEQToggle}
-                      className="sonicview-chip"
-                      style={{ 
-                        fontSize: '0.75rem', 
-                        padding: '4px 10px',
-                        background: eqConfig.enabled ? 'rgba(0, 229, 255, 0.15)' : 'rgba(255,255,255,0.05)',
-                        color: eqConfig.enabled ? '#00e5ff' : 'rgba(255,255,255,0.4)',
-                        borderColor: eqConfig.enabled ? '#00e5ff' : 'rgba(255,255,255,0.15)'
-                      }}
-                    >
-                      {eqConfig.enabled ? 'DSP ON' : 'DSP OFF'}
-                    </button>
-                    <button onClick={() => setShowEQModal(false)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}>
-                      <X size={20} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Presets Row */}
-                <div style={{ marginBottom: '1.25rem' }}>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'rgba(255,255,255,0.5)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                    Acoustic Presets
-                  </span>
-                  <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', padding: '8px 0', scrollbarWidth: 'none' }}>
-                    {Object.keys(EQ_PRESETS).map(presetName => (
-                      <button 
-                        key={presetName}
-                        onClick={() => handlePresetSelect(presetName)}
-                        className={`sonicview-chip ${eqConfig.preset === presetName ? 'active' : ''}`}
-                        style={{ fontSize: '0.75rem', padding: '4px 12px', whiteSpace: 'nowrap' }}
-                      >
-                        {presetName}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 10-Band Sliders Grid */}
-                <div className="sonicview-eq-grid">
-                  {EQ_FREQUENCIES.map((freq, idx) => {
-                    const gain = eqConfig.gains?.[idx] || 0;
-                    const freqLabel = freq >= 1000 ? `${freq / 1000}k` : `${freq}`;
-                    return (
-                      <div key={freq} className="eq-band-col">
-                        <span className="eq-band-db">{gain > 0 ? `+${gain}` : gain}</span>
-                        <input 
-                          type="range"
-                          min="-12"
-                          max="12"
-                          step="1"
-                          value={gain}
-                          onChange={(e) => handleBandGainChange(idx, e.target.value)}
-                          className="eq-vertical-slider"
-                          disabled={!eqConfig.enabled}
-                          title={`${freq}Hz: ${gain}dB`}
-                        />
-                        <span className="eq-band-freq">{freqLabel}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Sound Effects: Bass Boost & 3D Virtualizer */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '1.25rem' }}>
-                  <div className="sonicview-fx-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#fff' }}>🔊 Bass Boost</span>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--accent-color)' }}>{eqConfig.bassBoost || 0}%</span>
-                    </div>
-                    <input 
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="5"
-                      value={eqConfig.bassBoost || 0}
-                      onChange={(e) => handleBassBoostChange(e.target.value)}
-                      disabled={!eqConfig.enabled}
-                      style={{ accentColor: 'var(--accent-color)', width: '100%', cursor: 'pointer' }}
-                    />
-                  </div>
-
-                  <div className="sonicview-fx-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#fff' }}>🌐 3D Spatializer</span>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#00e5ff' }}>{eqConfig.virtualizer || 0}%</span>
-                    </div>
-                    <input 
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="5"
-                      value={eqConfig.virtualizer || 0}
-                      onChange={(e) => handleVirtualizerChange(e.target.value)}
-                      disabled={!eqConfig.enabled}
-                      style={{ accentColor: '#00e5ff', width: '100%', cursor: 'pointer' }}
-                    />
-                  </div>
-                </div>
-
-                {/* Playback Settings: Quality & Crossfade */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                  <div className="sonicview-fx-card">
-                    <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>STREAMING QUALITY</span>
-                    <select 
-                      value={normalizeAudioQuality(eqConfig.quality || appSettings.audioQuality)}
-                      onChange={(e) => handleQualityChange(e.target.value)}
-                      className="sonicview-quality-select"
-                      style={{ width: '100%', padding: '6px 10px' }}
-                    >
-                      <option value="low">Data Saver (96k)</option>
-                      <option value="normal">Good (160k AAC)</option>
-                      <option value="high">High (Up to 320k)</option>
-                    </select>
-                  </div>
-
-                  <div className="sonicview-fx-card">
-                    <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>CROSSFADE GAPLESS</span>
-                    <select 
-                      value={eqConfig.crossfade ?? 4}
-                      onChange={(e) => handleCrossfadeChange(e.target.value)}
-                      className="sonicview-quality-select"
-                      style={{ width: '100%', padding: '6px 10px' }}
-                    >
-                      <option value="0">Off (Instant Cut)</option>
-                      <option value="2">2 Seconds</option>
-                      <option value="4">4 Seconds (Smooth)</option>
-                      <option value="6">6 Seconds</option>
-                      <option value="8">8 Seconds</option>
-                      <option value="12">12 Seconds (DJ Mix)</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+          {/* (Rendered at app root below so Open EQ works from Settings even when Full Player is closed) */}
 
           <div className="full-player-content" style={{ zIndex: 10, position: 'relative' }}>
             {/* Left: Album Art, Metadata, Controls & Volume */}
@@ -6186,7 +6055,7 @@ function App({ onCloseWeb } = {}) {
                         {upcomingTracks.map((qTrack, qIdx) => (
                           <div 
                             key={`queue-${qTrack.id}-${qIdx}`}
-                            onClick={() => handlePlayTrack(qTrack, rawQueue, { lockQueue: isLockedQueue })}
+                            onClick={() => handlePlayTrack(qTrack, rawQueue, { lockQueue: isLockedQueue, preserveSession: true })}
                             className="sonic-queue-item"
                           >
                             <span className="sonic-queue-index">{qIdx + 1}</span>
@@ -6244,6 +6113,7 @@ function App({ onCloseWeb } = {}) {
               {fullPlayerTab === 'advanced' && appSettings.advancedRecommendationEngine && (
                 <AdvancedRecPanel
                   currentTrack={currentPlayingTrack}
+                  seedTrack={sessionSeedTrack || currentPlayingTrack}
                   activeQueue={activeQueue}
                   onPlayTrack={handlePlayTrack}
                   onAddToQueue={handleAddToQueue}
@@ -6252,6 +6122,157 @@ function App({ onCloseWeb } = {}) {
                   onArtworkError={handleArtworkError}
                 />
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Equalizer & Audio Effects Modal (global root so Open EQ works from Settings & Full Player) */}
+      {showEQModal && (
+        <div className="sonicview-modal-backdrop" onClick={() => setShowEQModal(false)} style={{ zIndex: 2500 }}>
+          <div className="sonicview-modal sonicview-eq-modal" onClick={(e) => e.stopPropagation()}>
+            {/* Header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <Sliders size={20} color="var(--accent-color)" />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.15rem', color: '#fff', fontWeight: 700 }}>Equalizer & DSP</h3>
+                  <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>10-Band Studio Audio Processing</span>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <button 
+                  onClick={handleEQToggle}
+                  className="sonicview-chip"
+                  style={{ 
+                    fontSize: '0.75rem', 
+                    padding: '4px 10px',
+                    background: eqConfig.enabled ? 'rgba(0, 229, 255, 0.15)' : 'rgba(255,255,255,0.05)',
+                    color: eqConfig.enabled ? '#00e5ff' : 'rgba(255,255,255,0.4)',
+                    borderColor: eqConfig.enabled ? '#00e5ff' : 'rgba(255,255,255,0.15)'
+                  }}
+                >
+                  {eqConfig.enabled ? 'DSP ON' : 'DSP OFF'}
+                </button>
+                <button onClick={() => setShowEQModal(false)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}>
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+
+            {/* Presets Row */}
+            <div style={{ marginBottom: '1.25rem' }}>
+              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'rgba(255,255,255,0.5)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                Acoustic Presets
+              </span>
+              <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', padding: '8px 0', scrollbarWidth: 'none' }}>
+                {Object.keys(EQ_PRESETS).map(presetName => (
+                  <button 
+                    key={presetName}
+                    onClick={() => handlePresetSelect(presetName)}
+                    className={`sonicview-chip ${eqConfig.preset === presetName ? 'active' : ''}`}
+                    style={{ fontSize: '0.75rem', padding: '4px 12px', whiteSpace: 'nowrap' }}
+                  >
+                    {presetName}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 10-Band Sliders Grid */}
+            <div className="sonicview-eq-grid">
+              {EQ_FREQUENCIES.map((freq, idx) => {
+                const gain = eqConfig.gains?.[idx] || 0;
+                const freqLabel = freq >= 1000 ? `${freq / 1000}k` : `${freq}`;
+                return (
+                  <div key={freq} className="eq-band-col">
+                    <span className="eq-band-db">{gain > 0 ? `+${gain}` : gain}</span>
+                    <input 
+                      type="range"
+                      min="-12"
+                      max="12"
+                      step="1"
+                      value={gain}
+                      onChange={(e) => handleBandGainChange(idx, e.target.value)}
+                      className="eq-vertical-slider"
+                      disabled={!eqConfig.enabled}
+                      title={`${freq}Hz: ${gain}dB`}
+                    />
+                    <span className="eq-band-freq">{freqLabel}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Sound Effects: Bass Boost & 3D Virtualizer */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '1.25rem' }}>
+              <div className="sonicview-fx-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#fff' }}>🔊 Bass Boost</span>
+                  <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--accent-color)' }}>{eqConfig.bassBoost || 0}%</span>
+                </div>
+                <input 
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={eqConfig.bassBoost || 0}
+                  onChange={(e) => handleBassBoostChange(e.target.value)}
+                  disabled={!eqConfig.enabled}
+                  style={{ accentColor: 'var(--accent-color)', width: '100%', cursor: 'pointer' }}
+                />
+              </div>
+
+              <div className="sonicview-fx-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#fff' }}>🌐 3D Spatializer</span>
+                  <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#00e5ff' }}>{eqConfig.virtualizer || 0}%</span>
+                </div>
+                <input 
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={eqConfig.virtualizer || 0}
+                  onChange={(e) => handleVirtualizerChange(e.target.value)}
+                  disabled={!eqConfig.enabled}
+                  style={{ accentColor: '#00e5ff', width: '100%', cursor: 'pointer' }}
+                />
+              </div>
+            </div>
+
+            {/* Playback Settings: Quality & Crossfade */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div className="sonicview-fx-card">
+                <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>STREAMING QUALITY</span>
+                <select 
+                  value={normalizeAudioQuality(eqConfig.quality || appSettings.audioQuality)}
+                  onChange={(e) => handleQualityChange(e.target.value)}
+                  className="sonicview-quality-select"
+                  style={{ width: '100%', padding: '6px 10px' }}
+                >
+                  <option value="low">Data Saver (96k)</option>
+                  <option value="normal">Good (160k AAC)</option>
+                  <option value="high">High (Up to 320k)</option>
+                </select>
+              </div>
+
+              <div className="sonicview-fx-card">
+                <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>CROSSFADE GAPLESS</span>
+                <select 
+                  value={eqConfig.crossfade ?? 4}
+                  onChange={(e) => handleCrossfadeChange(e.target.value)}
+                  className="sonicview-quality-select"
+                  style={{ width: '100%', padding: '6px 10px' }}
+                >
+                  <option value="0">Off (Instant Cut)</option>
+                  <option value="2">2 Seconds</option>
+                  <option value="4">4 Seconds (Smooth)</option>
+                  <option value="6">6 Seconds</option>
+                  <option value="8">8 Seconds</option>
+                  <option value="12">12 Seconds (DJ Mix)</option>
+                </select>
+              </div>
             </div>
           </div>
         </div>
@@ -6499,8 +6520,8 @@ function App({ onCloseWeb } = {}) {
 
       {/* Add to Queue Toast */}
       {queueToast && (
-        <div className="sonicview-toast sonicview-toast--queue">
-          <ListPlus size={15} color="#1db954" />
+        <div className="sonicview-toast">
+          <ListPlus size={15} color="var(--accent-color)" />
           <span className="sonicview-toast-text">{queueToast}</span>
         </div>
       )}

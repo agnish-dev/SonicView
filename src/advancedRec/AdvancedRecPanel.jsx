@@ -13,6 +13,7 @@ import {
 
 export default function AdvancedRecPanel({
   currentTrack,
+  seedTrack,
   activeQueue,
   onPlayTrack,
   onAddToQueue,
@@ -20,6 +21,7 @@ export default function AdvancedRecPanel({
   onArtworkLoad,
   onArtworkError,
 }) {
+  const effectiveSeed = seedTrack || currentTrack;
   const [tracks, setTracks] = useState([]);
   const [tracksSeedId, setTracksSeedId] = useState('');
   const [meta, setMeta] = useState(null);
@@ -46,7 +48,7 @@ export default function AdvancedRecPanel({
   }, []);
 
   const loadRecommendations = useCallback(async (forceRefresh = false) => {
-    if (!currentTrack?.id) {
+    if (!effectiveSeed?.id) {
       setTracks([]);
       setMeta(null);
       return;
@@ -55,14 +57,14 @@ export default function AdvancedRecPanel({
     setLoading(true);
     try {
       const res = await getAdvancedRecommendations({
-        seedTrack: currentTrack,
+        seedTrack: effectiveSeed,
         activeQueue,
         limit: 20,
         forceRefresh,
       });
       if (myReq !== reqIdRef.current) return;
       setTracks(Array.isArray(res?.tracks) ? res.tracks : []);
-      setTracksSeedId(currentTrack.id);
+      setTracksSeedId(effectiveSeed.id);
       setMeta(res?.meta || null);
     } catch {
       if (myReq !== reqIdRef.current) return;
@@ -72,15 +74,15 @@ export default function AdvancedRecPanel({
         setLoading(false);
       }
     }
-  }, [currentTrack, activeQueue]);
+  }, [effectiveSeed, activeQueue]);
 
-  const seedId = currentTrack?.id || '';
+  const seedId = effectiveSeed?.id || '';
   useEffect(() => {
     if (!seedId) return undefined;
     let active = true;
     const myReq = ++reqIdRef.current;
     getAdvancedRecommendations({
-      seedTrack: currentTrack,
+      seedTrack: effectiveSeed,
       activeQueue,
       limit: 20,
       forceRefresh: false,
@@ -101,7 +103,7 @@ export default function AdvancedRecPanel({
     return () => {
       active = false;
     };
-    // Recompute when active track changes; avoid refetch churn on minor queue edits
+    // Recompute only when the session seed changes; keep list constant on in-list clicks
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seedId]);
 
@@ -174,7 +176,7 @@ export default function AdvancedRecPanel({
           <button
             type="button"
             onClick={() => loadRecommendations(true)}
-            disabled={isBusy || !currentTrack?.id}
+            disabled={isBusy || !effectiveSeed?.id}
             className="sonicview-chip"
             style={{
               fontSize: '0.7rem',
@@ -284,8 +286,8 @@ export default function AdvancedRecPanel({
           {visibleTracks.map((recTrack, idx) => (
             <div
               key={`adv-${recTrack.id}-${idx}`}
-              onClick={() => onPlayTrack && onPlayTrack(recTrack, visibleTracks, { lockQueue: false })}
-              className="sonic-queue-item"
+              onClick={() => onPlayTrack && onPlayTrack(recTrack, null, { preserveSession: true })}
+              className={`sonic-queue-item${currentTrack?.id === recTrack.id ? ' active' : ''}`}
               style={{ gap: '9px' }}
             >
               <span className="sonic-queue-index">{idx + 1}</span>
