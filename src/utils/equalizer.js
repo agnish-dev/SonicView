@@ -95,6 +95,11 @@ let sourceNode = null;
 let eqFilters = [];
 let bassBoostNode = null;
 let compressorNode = null;
+let preampGainNode = null;
+let spatialDryGain = null;
+let spatialWetGain = null;
+let spatialCrossGainL = null;
+let spatialCrossGainR = null;
 let stereoWidenerNode = null;
 let connectedElement = null;
 
@@ -140,10 +145,11 @@ export function initWebAudioEQ(audioElement) {
       return filter;
     });
 
-    // Bass Boost Filter (Low-shelf at 80 Hz)
+    // Bass Boost Filter (Low-shelf at 85 Hz)
     bassBoostNode = audioCtx.createBiquadFilter();
     bassBoostNode.type = 'lowshelf';
-    bassBoostNode.frequency.value = 80;
+    bassBoostNode.frequency.value = 85;
+    bassBoostNode.Q.value = 0.72;
     bassBoostNode.gain.value = 0;
 
     // Loudness Normalization Compressor (-14 LUFS gentle leveling)
@@ -154,11 +160,49 @@ export function initWebAudioEQ(audioElement) {
     compressorNode.attack.value = 0.005;
     compressorNode.release.value = 0.25;
 
+    // Dynamic headroom preamp so high Bass Boost / 3D Spatializer never clips
+    preampGainNode = audioCtx.createGain();
+    preampGainNode.gain.value = 1.0;
+
+    // 3D Spatializer Graph (Dry center path + bass-anchored damped Haas cross-feed + stereo spread)
+    spatialDryGain = audioCtx.createGain();
+    spatialDryGain.gain.value = 1.0;
+
+    spatialWetGain = audioCtx.createGain();
+    spatialWetGain.gain.value = 0.0;
+
+    const spatialHighPass = audioCtx.createBiquadFilter();
+    spatialHighPass.type = 'highpass';
+    spatialHighPass.frequency.value = 180;
+    spatialHighPass.Q.value = 0.7;
+
+    const spatialLowPass = audioCtx.createBiquadFilter();
+    spatialLowPass.type = 'lowpass';
+    spatialLowPass.frequency.value = 5200;
+    spatialLowPass.Q.value = 0.7;
+
+    const splitter = audioCtx.createChannelSplitter(2);
+    const merger = audioCtx.createChannelMerger(2);
+
+    const delayL = audioCtx.createDelay(0.05);
+    delayL.delayTime.value = 0.011;
+    const delayR = audioCtx.createDelay(0.05);
+    delayR.delayTime.value = 0.0155;
+
+    // Opposite-polarity widening cross-feed keeps vocals centered while expanding stereo field
+    spatialCrossGainL = audioCtx.createGain();
+    spatialCrossGainL.gain.value = 0.0;
+    spatialCrossGainR = audioCtx.createGain();
+    spatialCrossGainR.gain.value = 0.0;
+
+    const invertL = audioCtx.createGain();
+    invertL.gain.value = -1.0;
+
     // Output Gain Node
     stereoWidenerNode = audioCtx.createGain();
     stereoWidenerNode.gain.value = 1.0;
 
-    // Connect source -> eqFilters[0..9] -> bassBoost -> compressor -> outputGain -> destination
+    // Connect source -> eqFilters[0..9] -> bassBoost -> compressor -> preamp -> (dry + 3D wet) -> output -> destination
     sourceNode = audioCtx.createMediaElementSource(audioElement);
 
     let prevNode = sourceNode;
@@ -169,7 +213,33 @@ export function initWebAudioEQ(audioElement) {
 
     prevNode.connect(bassBoostNode);
     bassBoostNode.connect(compressorNode);
-    compressorNode.connect(stereoWidenerNode);
+    compressorNode.connect(preampGainNode);
+
+    // Dry path
+    preampGainNode.connect(spatialDryGain);
+    spatialDryGain.connect(stereoWidenerNode);
+
+    // 3D Spatializer wet path
+    preampGainNode.connect(spatialHighPass);
+    spatialHighPass.connect(spatialLowPass);
+    spatialLowPass.connect(splitter);
+
+    // L->L delayed reflection + -R->L widening cross-feed
+    splitter.connect(delayL, 0);
+    delayL.connect(merger, 0, 0);
+    splitter.connect(spatialCrossGainL, 1);
+    spatialCrossGainL.connect(invertL);
+    invertL.connect(merger, 0, 0);
+
+    // R->R delayed reflection + L->R widening cross-feed (inverted polarity)
+    splitter.connect(delayR, 1);
+    delayR.connect(merger, 0, 1);
+    splitter.connect(spatialCrossGainR, 0);
+    spatialCrossGainR.connect(merger, 0, 1);
+
+    merger.connect(spatialWetGain);
+    spatialWetGain.connect(stereoWidenerNode);
+
     stereoWidenerNode.connect(audioCtx.destination);
 
     // Apply saved config
@@ -185,22 +255,37 @@ export function applyEQToNodes(config) {
 
   // Apply to Web Audio nodes if available
   if (eqFilters.length === 10) {
+    const now = audioCtx?.currentTime || 0;
     const isEnabled = config.enabled !== false;
+    const bassAmt = isEnabled ? Math.max(0, Math.min(1, (Number(config.bassBoost) || 0) / 100)) : 0;
+    const virtAmt = isEnabled ? Math.max(0, Math.min(1, (Number(config.virtualizer) || 0) / 100)) : 0;
+
     eqFilters.forEach((filter, idx) => {
       const targetGain = isEnabled ? (config.gains[idx] || 0) : 0;
-      filter.gain.setTargetAtTime(targetGain, audioCtx?.currentTime || 0, 0.05);
+      filter.gain.setTargetAtTime(targetGain, now, 0.05);
     });
 
     if (bassBoostNode) {
       // Map 0-100% to 0-12dB boost
-      const boostDb = isEnabled ? ((config.bassBoost || 0) / 100) * 12 : 0;
-      bassBoostNode.gain.setTargetAtTime(boostDb, audioCtx?.currentTime || 0, 0.05);
+      bassBoostNode.gain.setTargetAtTime(bassAmt * 12, now, 0.05);
+    }
+
+    if (preampGainNode) {
+      const headroom = (1 / (1 + 0.35 * bassAmt)) * (1 / (1 + 0.16 * virtAmt));
+      preampGainNode.gain.setTargetAtTime(headroom, now, 0.05);
+    }
+
+    if (spatialDryGain && spatialWetGain && spatialCrossGainL && spatialCrossGainR) {
+      spatialDryGain.gain.setTargetAtTime(1.0 - 0.12 * virtAmt, now, 0.05);
+      spatialWetGain.gain.setTargetAtTime(0.45 * virtAmt, now, 0.05);
+      spatialCrossGainL.gain.setTargetAtTime(0.55 * virtAmt, now, 0.05);
+      spatialCrossGainR.gain.setTargetAtTime(0.55 * virtAmt, now, 0.05);
     }
 
     if (compressorNode) {
       const normEnabled = config.normalization !== false;
-      compressorNode.ratio.setTargetAtTime(normEnabled ? 3 : 1, audioCtx?.currentTime || 0, 0.05);
-      compressorNode.threshold.setTargetAtTime(normEnabled ? -16 : 0, audioCtx?.currentTime || 0, 0.05);
+      compressorNode.ratio.setTargetAtTime(normEnabled ? 3 : 1, now, 0.05);
+      compressorNode.threshold.setTargetAtTime(normEnabled ? -16 : 0, now, 0.05);
     }
   }
 

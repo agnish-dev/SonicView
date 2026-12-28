@@ -822,6 +822,14 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void setEqualizerConfig(String configJson) {
+            try {
+                if (configJson != null && !configJson.isEmpty()) {
+                    getSharedPreferences("sonicview_native_client_cfg", MODE_PRIVATE)
+                        .edit()
+                        .putString("last_eq_config_json", configJson)
+                        .apply();
+                }
+            } catch (Exception ignored) {}
             runOnUiThread(() -> {
                 try {
                     SonicViewPlaybackService service = SonicViewPlaybackService.getInstance();

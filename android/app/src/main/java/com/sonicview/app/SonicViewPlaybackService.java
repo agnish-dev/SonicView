@@ -38,6 +38,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
@@ -52,6 +53,9 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaStyleNotificationHelper;
@@ -118,6 +122,8 @@ public class SonicViewPlaybackService extends Service {
     private static final String CHANNEL_ID = "sonicview_playback_channel_v3";
     private static final int NOTIFICATION_ID = 1001;
     private static final String CLIENT_PREFS_NAME = "sonicview_native_client_cfg";
+    private static final String EQ_PREFS_KEY = "last_eq_config_json";
+    private static final String DSP_LOG_TAG = "SonicViewDSP";
     private static final String CLIENT_PREFS_KEY = "config_json";
     private static final String STREAM_CACHE_LIMIT_KEY = "stream_cache_limit_mb";
     private static final String STREAM_CACHE_DIR_NAME = "sonicview_audio_cache";
@@ -288,10 +294,10 @@ public class SonicViewPlaybackService extends Service {
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
 
+    private final SonicViewDspAudioProcessor dspAudioProcessor = new SonicViewDspAudioProcessor();
     private android.media.audiofx.Equalizer nativeEqualizer;
-    private android.media.audiofx.BassBoost nativeBassBoost;
-    private android.media.audiofx.Virtualizer nativeVirtualizer;
     private android.media.audiofx.LoudnessEnhancer nativeLoudnessEnhancer;
+    private int effectsAudioSessionId = C.AUDIO_SESSION_ID_UNSET;
     private volatile String lastEqConfigJson = null;
     private volatile boolean eqEnabled = true;
     private volatile boolean normalizationEnabled = true;
@@ -369,55 +375,109 @@ public class SonicViewPlaybackService extends Service {
         mainHandler.post(stateSyncRunnable);
     }
 
+    private void releaseAudioEffects() {
+        if (nativeEqualizer != null) {
+            try { nativeEqualizer.release(); } catch (Exception ignored) {}
+            nativeEqualizer = null;
+        }
+        if (nativeLoudnessEnhancer != null) {
+            try { nativeLoudnessEnhancer.release(); } catch (Exception ignored) {}
+            nativeLoudnessEnhancer = null;
+        }
+        effectsAudioSessionId = C.AUDIO_SESSION_ID_UNSET;
+    }
+
     public void setupAudioEffects(int audioSessionId) {
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return;
-        try {
-            if (nativeEqualizer == null) {
+
+        // If ExoPlayer switched audio sessions, release stale effects before re-attaching
+        if (effectsAudioSessionId != C.AUDIO_SESSION_ID_UNSET && effectsAudioSessionId != audioSessionId) {
+            releaseAudioEffects();
+        }
+        effectsAudioSessionId = audioSessionId;
+
+        // Isolate each native AudioEffect so an unsupported OEM effect never breaks the others
+        if (nativeEqualizer == null) {
+            try {
                 nativeEqualizer = new android.media.audiofx.Equalizer(0, audioSessionId);
                 nativeEqualizer.setEnabled(eqEnabled);
+            } catch (Throwable t) {
+                Log.w(DSP_LOG_TAG, "Equalizer init failed for session " + audioSessionId + ": " + t.getMessage());
+                nativeEqualizer = null;
             }
-            if (nativeBassBoost == null) {
-                nativeBassBoost = new android.media.audiofx.BassBoost(0, audioSessionId);
-                nativeBassBoost.setEnabled(eqEnabled);
-            }
-            if (nativeVirtualizer == null) {
-                nativeVirtualizer = new android.media.audiofx.Virtualizer(0, audioSessionId);
-                nativeVirtualizer.setEnabled(eqEnabled);
-            }
-            if (nativeLoudnessEnhancer == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+        }
+        if (nativeLoudnessEnhancer == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            try {
                 nativeLoudnessEnhancer = new android.media.audiofx.LoudnessEnhancer(audioSessionId);
                 nativeLoudnessEnhancer.setEnabled(normalizationEnabled);
-                if (normalizationEnabled) {
-                    nativeLoudnessEnhancer.setTargetGain(250);
-                }
+                nativeLoudnessEnhancer.setTargetGain(normalizationEnabled ? 250 : 0);
+            } catch (Throwable t) {
+                Log.w(DSP_LOG_TAG, "LoudnessEnhancer init failed for session " + audioSessionId + ": " + t.getMessage());
+                nativeLoudnessEnhancer = null;
             }
-            String pendingEq = lastEqConfigJson;
-            if (pendingEq != null && !pendingEq.isEmpty()) {
-                applyEqualizerConfig(pendingEq);
-            }
-        } catch (Throwable ignored) {}
+        }
+
+        String pendingEq = lastEqConfigJson;
+        if (pendingEq != null && !pendingEq.isEmpty()) {
+            applyEqualizerConfig(pendingEq, false);
+        }
     }
 
     public void applyEqualizerConfig(String configJson) {
+        applyEqualizerConfig(configJson, true);
+    }
+
+    private void applyEqualizerConfig(String configJson, boolean persist) {
         if (configJson == null || configJson.isEmpty()) return;
         lastEqConfigJson = configJson;
-        try {
-            JSONObject obj = new JSONObject(configJson);
-            boolean enabled = obj.optBoolean("enabled", true);
-            eqEnabled = enabled;
-            normalizationEnabled = obj.optBoolean("normalization", true);
-            if (obj.has("crossfade")) {
-                crossfadeSec = Math.max(0.0, Math.min(12.0, obj.optDouble("crossfade", 0.0)));
-            }
+        if (persist) {
+            try {
+                SharedPreferences prefs = getSharedPreferences(CLIENT_PREFS_NAME, Context.MODE_PRIVATE);
+                prefs.edit().putString(EQ_PREFS_KEY, configJson).apply();
+            } catch (Throwable ignored) {}
+        }
 
-            if (nativeEqualizer != null) {
+        JSONObject obj;
+        try {
+            obj = new JSONObject(configJson);
+        } catch (Throwable t) {
+            Log.w(DSP_LOG_TAG, "Invalid EQ config JSON: " + t.getMessage());
+            return;
+        }
+
+        boolean enabled = obj.optBoolean("enabled", true);
+        eqEnabled = enabled;
+        normalizationEnabled = obj.optBoolean("normalization", true);
+        if (obj.has("crossfade")) {
+            crossfadeSec = Math.max(0.0, Math.min(12.0, obj.optDouble("crossfade", 0.0)));
+        }
+
+        int boost = Math.max(0, Math.min(100, obj.optInt("bassBoost", 0)));
+        int virt = Math.max(0, Math.min(100, obj.optInt("virtualizer", 0)));
+        dspAudioProcessor.updateConfig(enabled, boost, virt);
+
+        // Attach/re-attach native session effects lazily if player already has a session ID
+        if (persist && player != null) {
+            try {
+                int sid = player.getAudioSessionId();
+                if (sid != C.AUDIO_SESSION_ID_UNSET && sid != 0
+                        && (effectsAudioSessionId != sid || (nativeEqualizer == null && nativeLoudnessEnhancer == null))) {
+                    setupAudioEffects(sid);
+                    return;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        if (nativeEqualizer != null) {
+            try {
                 nativeEqualizer.setEnabled(enabled);
                 JSONArray gains = obj.optJSONArray("gains");
                 if (gains != null && gains.length() > 0) {
                     final double[] uiFreqs = {32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0};
                     short numBands = nativeEqualizer.getNumberOfBands();
-                    short minLevel = nativeEqualizer.getBandLevelRange()[0];
-                    short maxLevel = nativeEqualizer.getBandLevelRange()[1];
+                    short[] range = nativeEqualizer.getBandLevelRange();
+                    short minLevel = range[0];
+                    short maxLevel = range[1];
                     int gainCount = Math.min(gains.length(), uiFreqs.length);
                     for (short b = 0; b < numBands; b++) {
                         double bandHz = Math.max(20.0, nativeEqualizer.getCenterFreq(b) / 1000.0);
@@ -441,22 +501,18 @@ public class SonicViewPlaybackService extends Service {
                         nativeEqualizer.setBandLevel(b, mB);
                     }
                 }
+            } catch (Throwable t) {
+                Log.w(DSP_LOG_TAG, "Equalizer apply failed: " + t.getMessage());
             }
-            if (nativeBassBoost != null) {
-                nativeBassBoost.setEnabled(enabled);
-                int boost = obj.optInt("bassBoost", 0);
-                nativeBassBoost.setStrength((short) Math.max(0, Math.min(1000, boost * 10)));
-            }
-            if (nativeVirtualizer != null) {
-                nativeVirtualizer.setEnabled(enabled);
-                int virt = obj.optInt("virtualizer", 0);
-                nativeVirtualizer.setStrength((short) Math.max(0, Math.min(1000, virt * 10)));
-            }
-            if (nativeLoudnessEnhancer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+        }
+        if (nativeLoudnessEnhancer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            try {
                 nativeLoudnessEnhancer.setEnabled(normalizationEnabled);
                 nativeLoudnessEnhancer.setTargetGain(normalizationEnabled ? 250 : 0);
+            } catch (Throwable t) {
+                Log.w(DSP_LOG_TAG, "LoudnessEnhancer apply failed: " + t.getMessage());
             }
-        } catch (Throwable ignored) {}
+        }
     }
 
     @Override
@@ -562,8 +618,20 @@ public class SonicViewPlaybackService extends Service {
             .setUsage(C.USAGE_MEDIA)
             .build();
 
-        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this) {
+            @Nullable
+            @Override
+            protected AudioSink buildAudioSink(
+                    Context context,
+                    boolean enableFloatOutput,
+                    boolean enableAudioTrackPlaybackParams) {
+                return new DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(new AudioProcessor[] { dspAudioProcessor })
+                    .build();
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
 
         player = new ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(mediaDataSourceFactory))
@@ -572,6 +640,23 @@ public class SonicViewPlaybackService extends Service {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build();
+
+        // Keep native EQ & LoudnessEnhancer attached whenever ExoPlayer changes audio session ID
+        player.addAnalyticsListener(new AnalyticsListener() {
+            @Override
+            public void onAudioSessionIdChanged(EventTime eventTime, int audioSessionId) {
+                setupAudioEffects(audioSessionId);
+            }
+        });
+
+        // Restore saved EQ / Bass Boost / 3D Spatializer settings immediately
+        try {
+            SharedPreferences eqPrefs = getSharedPreferences(CLIENT_PREFS_NAME, Context.MODE_PRIVATE);
+            String savedEq = eqPrefs.getString(EQ_PREFS_KEY, null);
+            if (savedEq != null && !savedEq.isEmpty()) {
+                applyEqualizerConfig(savedEq, false);
+            }
+        } catch (Throwable ignored) {}
 
         player.addListener(new Player.Listener() {
             @Override
@@ -4091,22 +4176,7 @@ public class SonicViewPlaybackService extends Service {
         prefetchExecutor.shutdownNow();
         downloadWorkerExecutor.shutdownNow();
         releaseLocks();
-        if (nativeEqualizer != null) {
-            try { nativeEqualizer.release(); } catch (Exception ignored) {}
-            nativeEqualizer = null;
-        }
-        if (nativeBassBoost != null) {
-            try { nativeBassBoost.release(); } catch (Exception ignored) {}
-            nativeBassBoost = null;
-        }
-        if (nativeVirtualizer != null) {
-            try { nativeVirtualizer.release(); } catch (Exception ignored) {}
-            nativeVirtualizer = null;
-        }
-        if (nativeLoudnessEnhancer != null) {
-            try { nativeLoudnessEnhancer.release(); } catch (Exception ignored) {}
-            nativeLoudnessEnhancer = null;
-        }
+        releaseAudioEffects();
         if (mediaSession != null) {
             try { mediaSession.release(); } catch (Exception ignored) {}
             mediaSession = null;

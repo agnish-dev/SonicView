@@ -820,9 +820,8 @@ export default function Library({
             )}
 
             <button 
-              className="sonicview-shelf-action-btn"
+              className="sonicview-shelf-action-btn sonicview-import-yt-btn"
               onClick={() => window.dispatchEvent(new CustomEvent('sonicview_open_import_playlist'))}
-              style={{ background: 'rgba(255, 255, 255, 0.10)', borderColor: 'rgba(255, 255, 255, 0.65)', color: '#ffffff' }}
             >
               <Plus size={14} /> Import YouTube
             </button>
@@ -958,9 +957,9 @@ export default function Library({
                   <Plus size={18} /> Create Playlist
                 </button>
                 <button 
-                  className="sonicview-shelf-action-btn" 
+                  className="sonicview-shelf-action-btn sonicview-import-yt-btn" 
                   onClick={() => window.dispatchEvent(new CustomEvent('sonicview_open_import_playlist'))}
-                  style={{ background: 'rgba(255, 255, 255, 0.10)', borderColor: 'rgba(255, 255, 255, 0.65)', color: '#ffffff', padding: '10px 18px' }}
+                  style={{ padding: '10px 18px' }}
                 >
                   <Plus size={16} /> Import YouTube Playlist
                 </button>
@@ -979,25 +978,7 @@ export default function Library({
                 <div 
                   key={pl.id}
                   onClick={() => setSelectedPlaylist(pl)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '14px',
-                    padding: '12px',
-                    borderRadius: '16px',
-                    background: 'rgba(255, 255, 255, 0.03)',
-                    border: '1px solid rgba(255, 255, 255, 0.06)',
-                    cursor: 'pointer',
-                    transition: 'all 0.2s ease'
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.07)';
-                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.14)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.03)';
-                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.06)';
-                  }}
+                  className="sonicview-playlist-card"
                 >
                   <img 
                     src={pl.art || '/music_placeholder.svg'} 
@@ -1011,13 +992,13 @@ export default function Library({
                     onError={(e) => { e.currentTarget.src = '/music_placeholder.svg'; }}
                   />
                   <div style={{ flex: 1, overflow: 'hidden' }}>
-                    <div style={{ fontWeight: 700, color: '#fff', fontSize: '0.95rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <div className="sonicview-playlist-title">
                       {pl.title}
                     </div>
                     {(() => {
                       const st = getPlaylistOfflineStats(pl);
                       return (
-                        <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.5)', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                        <div className="sonicview-playlist-sub">
                           <span>{pl.tracks?.length || pl.trackCount || 0} songs • {pl.author || 'YouTube'}</span>
                           {st.isActive && (
                             <span style={{ color: 'var(--accent-color)', fontWeight: 700 }}>
@@ -1025,7 +1006,7 @@ export default function Library({
                             </span>
                           )}
                           {!st.isActive && st.isComplete && (
-                            <span style={{ color: '#4ade80', fontWeight: 700 }}>
+                            <span className="sonicview-playlist-downloaded-tag">
                               • Downloaded
                             </span>
                           )}
@@ -1065,25 +1046,7 @@ export default function Library({
                         type="button"
                         onClick={(e) => handleDownloadPlaylist(e, pl)}
                         title={st.isActive ? 'Cancel download' : st.isComplete ? 'Downloaded offline' : 'Download Playlist'}
-                        style={{
-                          width: '34px',
-                          height: '34px',
-                          borderRadius: '50%',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                          cursor: 'pointer',
-                          border: st.isComplete
-                            ? '1px solid rgba(74, 222, 128, 0.45)'
-                            : st.isActive
-                              ? '1px solid var(--accent-color)'
-                              : '1px solid rgba(255, 255, 255, 0.14)',
-                          background: st.isComplete
-                            ? 'rgba(74, 222, 128, 0.14)'
-                            : 'rgba(255, 255, 255, 0.06)',
-                          color: st.isComplete ? '#4ade80' : '#ffffff'
-                        }}
+                        className={`sonicview-playlist-dl-btn${st.isComplete ? ' is-complete' : st.isActive ? ' is-active' : ''}`}
                       >
                         {st.isActive ? (
                           <Loader2 size={15} className="sonicview-spin" />

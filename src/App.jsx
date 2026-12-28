@@ -1289,6 +1289,10 @@ function App({ onCloseWeb } = {}) {
   const [showEQModal, setShowEQModal] = useState(false);
   const [eqConfig, setEqConfig] = useState(() => getStoredEQConfig());
 
+  useEffect(() => {
+    applyEQToNodes(getStoredEQConfig());
+  }, []);
+
   const handleEQToggle = () => {
     const updated = { ...eqConfig, enabled: !eqConfig.enabled };
     setEqConfig(updated);
@@ -1343,19 +1347,6 @@ function App({ onCloseWeb } = {}) {
     setEqConfig(updated);
     saveEQConfig(updated);
     applyEQToNodes(updated);
-  };
-
-  const handleQualityChange = (q) => {
-    const normalizedQual = normalizeAudioQuality(q);
-    const updatedEq = { ...eqConfig, quality: normalizedQual };
-    setEqConfig(updatedEq);
-    saveEQConfig(updatedEq);
-    setAudioQuality(normalizedQual);
-    setAppSettings(prev => {
-      const next = { ...prev, audioQuality: normalizedQual };
-      saveAppSettings(next);
-      return next;
-    });
   };
 
   const toggleShuffle = () => {
@@ -6218,8 +6209,8 @@ function App({ onCloseWeb } = {}) {
               })}
             </div>
 
-            {/* Sound Effects: Bass Boost & 3D Virtualizer */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '1.25rem' }}>
+            {/* Sound Effects: Bass Boost & 3D Spatializer */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div className="sonicview-fx-card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#fff' }}>🔊 Bass Boost</span>
@@ -6252,40 +6243,6 @@ function App({ onCloseWeb } = {}) {
                   disabled={!eqConfig.enabled}
                   style={{ accentColor: '#00e5ff', width: '100%', cursor: 'pointer' }}
                 />
-              </div>
-            </div>
-
-            {/* Playback Settings: Quality & Crossfade */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-              <div className="sonicview-fx-card">
-                <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>STREAMING QUALITY</span>
-                <select 
-                  value={normalizeAudioQuality(eqConfig.quality || appSettings.audioQuality)}
-                  onChange={(e) => handleQualityChange(e.target.value)}
-                  className="sonicview-quality-select"
-                  style={{ width: '100%', padding: '6px 10px' }}
-                >
-                  <option value="low">Data Saver (96k)</option>
-                  <option value="normal">Good (160k AAC)</option>
-                  <option value="high">High (Up to 320k)</option>
-                </select>
-              </div>
-
-              <div className="sonicview-fx-card">
-                <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>CROSSFADE GAPLESS</span>
-                <select 
-                  value={eqConfig.crossfade ?? 4}
-                  onChange={(e) => handleCrossfadeChange(e.target.value)}
-                  className="sonicview-quality-select"
-                  style={{ width: '100%', padding: '6px 10px' }}
-                >
-                  <option value="0">Off (Instant Cut)</option>
-                  <option value="2">2 Seconds</option>
-                  <option value="4">4 Seconds (Smooth)</option>
-                  <option value="6">6 Seconds</option>
-                  <option value="8">8 Seconds</option>
-                  <option value="12">12 Seconds (DJ Mix)</option>
-                </select>
               </div>
             </div>
           </div>

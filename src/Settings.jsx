@@ -1571,19 +1571,19 @@ export default function Settings({
         </div>
 
         <div
+          className="sonicview-about-footer"
           style={{
             textAlign: 'center',
             fontSize: '0.78rem',
             fontWeight: 500,
             lineHeight: 1.55,
             letterSpacing: '0.01em',
-            color: 'rgba(255, 255, 255, 0.5)',
             maxWidth: '520px',
             margin: '0 auto',
             padding: '18px 16px 10px'
           }}
         >
-          SonicView is an open-source music experience developed and managed by <strong style={{ color: 'rgba(255, 255, 255, 0.88)', fontWeight: 700 }}>Agnish</strong>, built with a passion for music, innovation, and community-driven development. Developers are warmly encouraged to contribute, collaborate, and help shape the future of SonicView.
+          SonicView is an open-source music experience developed and managed by <strong>Agnish</strong>, built with a passion for music, innovation, and community-driven development. Developers are warmly encouraged to contribute, collaborate, and help shape the future of SonicView.
         </div>
 
         <div
@@ -1597,12 +1597,12 @@ export default function Settings({
           }}
         >
           <span
+            className="sonicview-follow-label"
             style={{
               fontSize: '0.7rem',
               fontWeight: 700,
               letterSpacing: '0.1em',
-              textTransform: 'uppercase',
-              color: 'rgba(255, 255, 255, 0.48)'
+              textTransform: 'uppercase'
             }}
           >
             Follow me
@@ -1655,24 +1655,12 @@ export default function Settings({
                 rel="noopener noreferrer"
                 aria-label={`Follow on ${item.name}`}
                 title={item.name}
+                className="sonicview-follow-link"
                 onClick={(e) => {
                   if (typeof window !== 'undefined' && typeof window.AndroidAudio?.openExternalUrl === 'function') {
                     e.preventDefault();
                     window.AndroidAudio.openExternalUrl(item.url);
                   }
-                }}
-                style={{
-                  width: '40px',
-                  height: '40px',
-                  borderRadius: '50%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  background: 'rgba(255, 255, 255, 0.06)',
-                  border: '1px solid rgba(255, 255, 255, 0.12)',
-                  color: 'rgba(255, 255, 255, 0.85)',
-                  textDecoration: 'none',
-                  transition: 'transform 0.18s ease, border-color 0.18s ease, background 0.18s ease'
                 }}
               >
                 {item.icon}

@@ -4602,10 +4602,151 @@ body.light-mode {
   color: #0f172a;
 }
 
+[data-theme="light"] .sonic-fluid-canvas {
+  background-color: #eef1f5;
+}
+
+[data-theme="light"] .canvas-overlay {
+  background: linear-gradient(
+    to bottom,
+    rgba(244, 245, 247, 0.62),
+    rgba(244, 245, 247, 0.90) 65%,
+    rgba(244, 245, 247, 0.97)
+  );
+}
+
 [data-theme="light"] .full-player-close {
   color: #0f172a;
   background: rgba(15, 23, 42, 0.07);
   border-color: rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="light"] .full-player-hq-badge {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.07);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .full-player-topbar .sonicview-chip {
+  color: #0f172a !important;
+  border-color: rgba(15, 23, 42, 0.18) !important;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+[data-theme="light"] .full-player-art-wrapper {
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.24);
+}
+
+[data-theme="light"] .full-player-track-stage button[style*="rgba(255,255,255,0.06)"] {
+  background: rgba(15, 23, 42, 0.07) !important;
+}
+
+[data-theme="light"] .full-player-track-stage button[style*="rgba(255,255,255,0.4)"] {
+  color: rgba(15, 23, 42, 0.55) !important;
+}
+
+[data-theme="light"] .pill-time {
+  color: rgba(15, 23, 42, 0.65);
+}
+
+[data-theme="light"] .sonicview-slider-track {
+  background: rgba(15, 23, 42, 0.16);
+}
+
+[data-theme="light"] .full-player-buttons .control-btn {
+  color: #0f172a;
+}
+
+[data-theme="light"] .full-player-buttons .control-btn:hover {
+  color: var(--accent-color);
+}
+
+[data-theme="light"] .full-player-buttons .control-btn[style*="rgba(255,255,255,0.4)"] {
+  color: rgba(15, 23, 42, 0.52) !important;
+}
+
+[data-theme="light"] .full-play-btn {
+  background: #0f172a;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.24);
+}
+
+[data-theme="light"] .full-play-btn svg {
+  fill: #ffffff !important;
+  color: #ffffff !important;
+}
+
+[data-theme="light"] .full-player-controls-container button[style*="color: rgba(255,255,255"] {
+  color: rgba(15, 23, 42, 0.72) !important;
+}
+
+[data-theme="light"] .full-player-controls-container .sonicview-chip {
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.80);
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+[data-theme="light"] .full-player-controls-container .sonicview-chip[style*="rgb(134, 239, 172)"] {
+  color: #15803d !important;
+  border-color: rgba(22, 163, 74, 0.35) !important;
+  background: rgba(22, 163, 74, 0.10) !important;
+}
+
+[data-theme="light"] .full-player-right {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 10px 32px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .full-player-right [style*="color: rgb(110, 231, 183)"] {
+  color: #047857 !important;
+}
+
+[data-theme="light"] .full-player-right [style*="border: 1px solid rgba(255, 255, 255, 0.12)"],
+[data-theme="light"] .full-player-right [style*="border: 1px solid rgba(255, 255, 255, 0.1)"] {
+  border-color: rgba(15, 23, 42, 0.14) !important;
+  background: rgba(15, 23, 42, 0.05) !important;
+}
+
+[data-theme="light"] .full-player-tab-bar {
+  border-bottom-color: rgba(15, 23, 42, 0.10) !important;
+}
+
+[data-theme="light"] .lyrics-loading-text {
+  color: rgba(15, 23, 42, 0.62) !important;
+}
+
+[data-theme="light"] .lyric-line {
+  color: rgba(15, 23, 42, 0.32);
+}
+
+[data-theme="light"] .lyric-line.passed {
+  color: rgba(15, 23, 42, 0.54);
+}
+
+[data-theme="light"] .lyric-line.active {
+  color: #0f172a;
+  text-shadow: none;
+}
+
+[data-theme="light"] .lyric-word.word-upcoming {
+  color: rgba(15, 23, 42, 0.32);
+}
+
+[data-theme="light"] .lyric-word.word-sung {
+  color: #0f172a;
+}
+
+[data-theme="light"] .lyric-word.word-current {
+  background: linear-gradient(
+    90deg,
+    #0f172a 0%,
+    #0f172a var(--word-progress, 0%),
+    rgba(15, 23, 42, 0.34) var(--word-progress, 0%),
+    rgba(15, 23, 42, 0.34) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 [data-theme="light"] .sonicview-modal-backdrop {
@@ -4644,14 +4785,180 @@ body.light-mode {
 }
 
 /* Flip hardcoded inline white/translucent text on light cards & modals (keeps photo overlays & active buttons readable) */
-[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card) :is(div, span, h1, h2, h3, p, label, button):not(.active):not(.sonicview-chip):not(.sonicview-primary-btn):not(.sonicview-list-play-overlay *):not(.sonic-queue-play-overlay *):not([role="switch"] *)[style*="color: rgb(255, 255, 255)"],
-[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card) :is(div, span, h1, h2, h3, p, label, button):not(.active):not(.sonicview-chip):not(.sonicview-primary-btn):not(.sonicview-list-play-overlay *):not(.sonic-queue-play-overlay *):not([role="switch"] *)[style*="color: #fff"] {
+[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card, .full-player-right) :is(div, span, h1, h2, h3, p, label, button):not(.active):not(.sonicview-chip):not(.sonicview-primary-btn):not(.sonicview-list-play-overlay *):not(.sonic-queue-play-overlay *):not([role="switch"] *)[style*="color: rgb(255, 255, 255)"],
+[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card, .full-player-right) :is(div, span, h1, h2, h3, p, label, button):not(.active):not(.sonicview-chip):not(.sonicview-primary-btn):not(.sonicview-list-play-overlay *):not(.sonic-queue-play-overlay *):not([role="switch"] *)[style*="color: #fff"] {
   color: #0f172a !important;
 }
 
-[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card) :is(div, span, p, label, button):not(.active):not(.sonicview-chip)[style*="color: rgba(255, 255, 255"],
-[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card) :is(div, span, p, label, button):not(.active):not(.sonicview-chip)[style*="color: rgba(255,255,255"] {
+[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card, .full-player-right) :is(div, span, p, label, button):not(.active):not(.sonicview-chip)[style*="color: rgba(255, 255, 255"],
+[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card, .full-player-right) :is(div, span, p, label, button):not(.active):not(.sonicview-chip)[style*="color: rgba(255,255,255"] {
   color: rgba(15, 23, 42, 0.62) !important;
+}
+
+/* Settings About SonicView footer & Follow Me links */
+.sonicview-about-footer {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.sonicview-about-footer strong {
+  color: rgba(255, 255, 255, 0.88);
+  font-weight: 700;
+}
+
+.sonicview-follow-label {
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.sonicview-follow-link {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.85);
+  text-decoration: none;
+  transition: transform 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+[data-theme="light"] .sonicview-about-footer {
+  color: rgba(15, 23, 42, 0.65);
+}
+
+[data-theme="light"] .sonicview-about-footer strong {
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-follow-label {
+  color: rgba(15, 23, 42, 0.58);
+}
+
+[data-theme="light"] .sonicview-follow-link {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+/* Library Import YouTube button & Playlist cards */
+.sonicview-import-yt-btn {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.65);
+  color: #ffffff;
+}
+
+.sonicview-playlist-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sonicview-playlist-card:hover {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.sonicview-playlist-title {
+  font-weight: 700;
+  color: #fff;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sonicview-playlist-sub {
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.5);
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.sonicview-playlist-downloaded-tag {
+  color: #4ade80;
+  font-weight: 700;
+}
+
+.sonicview-playlist-dl-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.sonicview-playlist-dl-btn.is-complete {
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.14);
+  color: #4ade80;
+}
+
+.sonicview-playlist-dl-btn.is-active {
+  border-color: var(--accent-color);
+}
+
+[data-theme="light"] .sonicview-import-yt-btn {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.24);
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-import-yt-btn:hover {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.36);
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-playlist-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.09);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme="light"] .sonicview-playlist-card:hover {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+[data-theme="light"] .sonicview-playlist-title {
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-playlist-sub {
+  color: rgba(15, 23, 42, 0.62);
+}
+
+[data-theme="light"] .sonicview-playlist-downloaded-tag {
+  color: #16a34a;
+}
+
+[data-theme="light"] .sonicview-playlist-dl-btn {
+  border-color: rgba(15, 23, 42, 0.16);
+  background: rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-playlist-dl-btn.is-complete {
+  border-color: rgba(22, 163, 74, 0.4);
+  background: rgba(22, 163, 74, 0.12);
+  color: #16a34a;
 }
 
 [data-theme="light"] .sonicview-settings-card [style*="border-bottom: 1px solid rgba(255, 255, 255"],
