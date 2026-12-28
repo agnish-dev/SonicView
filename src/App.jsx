@@ -5530,7 +5530,7 @@ function App({ onCloseWeb } = {}) {
           ref={fullPlayerRef}
           className="full-player-modal"
           onPointerDown={handleFullPlayerPointerDown}
-          style={{ backgroundColor: appSettings.pureAmoledPlayer ? '#000000' : '#070709' }}
+          style={{ backgroundColor: appSettings.theme === 'light' ? 'var(--bg-color)' : (appSettings.pureAmoledPlayer ? '#000000' : '#070709') }}
         >
           {/* SonicView Fluid Liquid Glow Background */}
           <div className="canvas-video-container">

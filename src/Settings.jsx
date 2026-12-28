@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { 
   Bell,
+  Moon,
+  Sun,
   Palette,
   Sliders, 
   Globe, 
@@ -593,9 +595,102 @@ export default function Settings({
           </div>
 
           <div className="sonicview-settings-card">
+            {/* Dark Mode / Light Mode Toggle */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                paddingBottom: '14px',
+                marginBottom: '14px',
+                borderBottom: '1px solid var(--border-color)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: 0 }}>
+                <span
+                  style={{
+                    width: '34px',
+                    height: '34px',
+                    borderRadius: '50%',
+                    background: settings.theme === 'light' ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.10)',
+                    border: '1px solid var(--border-color)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  {settings.theme === 'light' ? (
+                    <Sun size={16} color="var(--accent-color)" />
+                  ) : (
+                    <Moon size={16} color="var(--accent-color)" />
+                  )}
+                </span>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-main)', lineHeight: 1.25 }}>
+                    Dark Mode
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '0.74rem',
+                      color: 'var(--text-muted)',
+                      lineHeight: 1.35,
+                      marginTop: '2px',
+                    }}
+                  >
+                    {settings.theme === 'light'
+                      ? 'Light mode is active — toggle on for AMOLED dark mode'
+                      : 'AMOLED dark mode is active — toggle off for light mode'}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.theme !== 'light'}
+                aria-label="Toggle Dark Mode"
+                onClick={() => {
+                  const nextTheme = settings.theme === 'light' ? 'amoled' : 'light';
+                  onUpdateSetting('theme', nextTheme);
+                  showToast(nextTheme === 'light' ? 'Switched to Light Mode' : 'Switched to Dark Mode');
+                }}
+                style={{
+                  position: 'relative',
+                  width: '44px',
+                  height: '24px',
+                  borderRadius: '999px',
+                  background: settings.theme !== 'light' ? 'var(--accent-color)' : 'rgba(15, 23, 42, 0.18)',
+                  border: settings.theme !== 'light'
+                    ? '1px solid var(--accent-color)'
+                    : '1px solid rgba(15, 23, 42, 0.22)',
+                  padding: 0,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                  transition: 'all 0.22s ease',
+                  boxShadow: settings.theme !== 'light' ? '0 0 12px var(--accent-glow)' : 'none',
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '2px',
+                    left: settings.theme !== 'light' ? '22px' : '2px',
+                    width: '18px',
+                    height: '18px',
+                    borderRadius: '50%',
+                    background: settings.theme !== 'light' ? 'var(--accent-contrast, #000000)' : '#ffffff',
+                    boxShadow: '0 1px 4px rgba(0,0,0,0.35)',
+                    transition: 'left 0.22s cubic-bezier(0.2, 0, 0, 1)',
+                  }}
+                />
+              </button>
+            </div>
+
             {/* Accent Color Picker */}
             <div>
-              <span style={{ fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.06em', color: 'rgba(255,255,255,0.6)', display: 'block', marginBottom: '12px' }}>
+              <span style={{ fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-muted)', display: 'block', marginBottom: '12px' }}>
                 ACCENT GLOW COLOR
               </span>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -629,10 +724,12 @@ export default function Settings({
                             background: accent.hex,
                             border: isSelected
                               ? (isWhiteSwatch ? '2px solid #27272a' : '2px solid #ffffff')
-                              : '1.5px solid rgba(255,255,255,0.22)',
+                              : (settings.theme === 'light' ? '1.5px solid rgba(15,23,42,0.22)' : '1.5px solid rgba(255,255,255,0.22)'),
                             boxShadow: isSelected
                               ? (isWhiteSwatch
-                                  ? '0 0 0 1.5px #ffffff, 0 0 16px rgba(255,255,255,0.6)'
+                                  ? (settings.theme === 'light'
+                                      ? '0 0 0 1.5px rgba(15,23,42,0.18), 0 0 12px rgba(15,23,42,0.18)'
+                                      : '0 0 0 1.5px #ffffff, 0 0 16px rgba(255,255,255,0.6)')
                                   : `0 0 16px ${accent.hex}aa`)
                               : '0 2px 6px rgba(0,0,0,0.35)',
                             flexShrink: 0,
@@ -678,15 +775,23 @@ export default function Settings({
                           width: '44px',
                           height: '24px',
                           borderRadius: '999px',
-                          background: isSelected ? accent.hex : 'rgba(255,255,255,0.14)',
+                          background: isSelected
+                            ? (isWhiteSwatch && settings.theme === 'light' ? '#111827' : accent.hex)
+                            : 'rgba(255,255,255,0.14)',
                           border: isSelected
-                            ? (isWhiteSwatch ? '1px solid rgba(255,255,255,0.9)' : `1px solid ${accent.hex}`)
+                            ? (isWhiteSwatch
+                                ? (settings.theme === 'light' ? '1px solid #111827' : '1px solid rgba(255,255,255,0.9)')
+                                : `1px solid ${accent.hex}`)
                             : '1px solid rgba(255,255,255,0.16)',
                           padding: 0,
                           cursor: 'pointer',
                           flexShrink: 0,
                           transition: 'all 0.22s ease',
-                          boxShadow: isSelected ? `0 0 12px ${accent.glow || 'rgba(255,255,255,0.35)'}` : 'none',
+                          boxShadow: isSelected
+                            ? (isWhiteSwatch && settings.theme === 'light'
+                                ? '0 0 12px rgba(15,23,42,0.25)'
+                                : `0 0 12px ${accent.glow || 'rgba(255,255,255,0.35)'}`)
+                            : 'none',
                         }}
                       >
                         <span
@@ -697,7 +802,7 @@ export default function Settings({
                             width: '18px',
                             height: '18px',
                             borderRadius: '50%',
-                            background: isSelected && isWhiteSwatch ? '#111114' : '#ffffff',
+                            background: isSelected && isWhiteSwatch && settings.theme !== 'light' ? '#111114' : '#ffffff',
                             boxShadow: '0 1px 4px rgba(0,0,0,0.4)',
                             transition: 'left 0.22s cubic-bezier(0.2, 0, 0, 1)',
                           }}

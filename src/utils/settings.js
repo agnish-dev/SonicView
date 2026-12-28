@@ -12,6 +12,19 @@ const AMOLED_THEME = {
   surface: '#080808',
   cardBg: 'rgba(12, 12, 12, 0.92)',
   border: 'rgba(255, 255, 255, 0.12)',
+  textMain: '#ffffff',
+  textMuted: 'rgba(255, 255, 255, 0.6)',
+};
+
+const LIGHT_THEME = {
+  id: 'light',
+  label: 'Clean Light',
+  bg: '#f4f5f7',
+  surface: '#ffffff',
+  cardBg: 'rgba(255, 255, 255, 0.96)',
+  border: 'rgba(15, 23, 42, 0.12)',
+  textMain: '#0f172a',
+  textMuted: 'rgba(15, 23, 42, 0.62)',
 };
 
 export const ACCENT_COLORS = [
@@ -109,14 +122,16 @@ export function getAppSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
+      const parsed = JSON.parse(raw);
+      const safeTheme = parsed?.theme === 'light' ? 'light' : 'amoled';
       return {
         ...DEFAULT_SETTINGS,
-        ...JSON.parse(raw),
-        theme: 'amoled',
-        pureAmoledPlayer: true,
-        audioQuality: normalizeAudioQuality(JSON.parse(raw)?.audioQuality),
-        videoQuality: normalizeVideoQuality(JSON.parse(raw)?.videoQuality),
-        streamCacheLimitMb: clampStreamCacheLimitMb(JSON.parse(raw)?.streamCacheLimitMb ?? DEFAULT_STREAM_CACHE_MB),
+        ...parsed,
+        theme: safeTheme,
+        pureAmoledPlayer: safeTheme !== 'light',
+        audioQuality: normalizeAudioQuality(parsed?.audioQuality),
+        videoQuality: normalizeVideoQuality(parsed?.videoQuality),
+        streamCacheLimitMb: clampStreamCacheLimitMb(parsed?.streamCacheLimitMb ?? DEFAULT_STREAM_CACHE_MB),
       };
     }
   } catch (e) {
@@ -142,10 +157,11 @@ export function syncNotificationPrefsToNative(settings) {
 
 export function saveAppSettings(newSettings) {
   try {
+    const safeTheme = newSettings?.theme === 'light' ? 'light' : 'amoled';
     const enforced = {
       ...newSettings,
-      theme: 'amoled',
-      pureAmoledPlayer: true,
+      theme: safeTheme,
+      pureAmoledPlayer: safeTheme !== 'light',
     };
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(enforced));
     syncNotificationPrefsToNative(enforced);
@@ -169,39 +185,53 @@ export function hexToRgba(hex, alpha = 1) {
 export function applyThemeToDOM(settings) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  const isLight = settings?.theme === 'light';
+  const activeTheme = isLight ? LIGHT_THEME : AMOLED_THEME;
 
   // 1. Dynamic Accent Glow Calculation & Hue Synchronization
-  const accent = settings.accentColor || '#a855f7';
+  const accent = settings?.accentColor || '#a855f7';
   const accentObj = ACCENT_COLORS.find(a => a.hex.toLowerCase() === accent.toLowerCase());
   const hue = accentObj?.hue ?? 270;
   const isWhiteAccent = accent.toLowerCase() === '#ffffff' || accent.toLowerCase() === '#fff';
-  const contrast = accentObj?.contrast ?? (isWhiteAccent ? '#000000' : '#ffffff');
+  const effectiveAccent = isLight && isWhiteAccent ? '#111827' : accent;
+  const contrast = isLight && isWhiteAccent
+    ? '#ffffff'
+    : (accentObj?.contrast ?? (isWhiteAccent ? '#000000' : '#ffffff'));
 
-  const glow = hexToRgba(accent, isWhiteAccent ? 0.36 : 0.45);
-  const glowSubtle = hexToRgba(accent, isWhiteAccent ? 0.14 : 0.18);
-  const glowDim = hexToRgba(accent, isWhiteAccent ? 0.06 : 0.08);
+  const glow = hexToRgba(effectiveAccent, isLight ? 0.24 : (isWhiteAccent ? 0.36 : 0.45));
+  const glowSubtle = hexToRgba(effectiveAccent, isLight ? 0.10 : (isWhiteAccent ? 0.14 : 0.18));
+  const glowDim = hexToRgba(effectiveAccent, isLight ? 0.05 : (isWhiteAccent ? 0.06 : 0.08));
 
-  root.style.setProperty('--accent-color', accent);
+  root.setAttribute('data-theme', isLight ? 'light' : 'dark');
+  root.style.colorScheme = isLight ? 'light' : 'dark';
+  document.body.classList.toggle('light-mode', isLight);
+
+  root.style.setProperty('--accent-color', effectiveAccent);
   root.style.setProperty('--accent-contrast', contrast);
   root.style.setProperty('--accent-glow', glow);
   root.style.setProperty('--accent-glow-subtle', glowSubtle);
   root.style.setProperty('--accent-glow-dim', glowDim);
   root.style.setProperty('--primary-hue', hue);
 
-  // 2. Fixed AMOLED Pure Black Theme & Surface Lighting
-  root.style.setProperty('--bg-color', AMOLED_THEME.bg);
-  root.style.setProperty('--surface-color', AMOLED_THEME.surface);
-  root.style.setProperty('--surface-glass', AMOLED_THEME.cardBg);
-  root.style.setProperty('--border-color', AMOLED_THEME.border);
+  // 2. Dark (AMOLED) / Light Theme & Surface Lighting
+  root.style.setProperty('--bg-color', activeTheme.bg);
+  root.style.setProperty('--surface-color', activeTheme.surface);
+  root.style.setProperty('--surface-glass', activeTheme.cardBg);
+  root.style.setProperty('--border-color', activeTheme.border);
+  root.style.setProperty('--text-main', activeTheme.textMain);
+  root.style.setProperty('--text-muted', activeTheme.textMuted);
 
-  const bgGradient = `radial-gradient(circle at 50% 0%, ${hexToRgba(accent, isWhiteAccent ? 0.10 : 0.16)} 0%, transparent 55%), #000000`;
+  const bgGradient = isLight
+    ? `radial-gradient(circle at 50% 0%, ${hexToRgba(effectiveAccent, isWhiteAccent ? 0.06 : 0.10)} 0%, transparent 55%), ${LIGHT_THEME.bg}`
+    : `radial-gradient(circle at 50% 0%, ${hexToRgba(effectiveAccent, isWhiteAccent ? 0.10 : 0.16)} 0%, transparent 55%), #000000`;
 
   root.style.setProperty('--bg-gradient', bgGradient);
 
   // Apply directly to body and documentElement (use scroll attachment for 120Hz mobile compositing)
-  document.body.style.backgroundColor = AMOLED_THEME.bg;
+  document.body.style.backgroundColor = activeTheme.bg;
   document.body.style.backgroundImage = bgGradient;
   document.body.style.backgroundAttachment = 'scroll';
+  document.body.style.color = activeTheme.textMain;
 }
 
 import {

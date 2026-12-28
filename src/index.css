@@ -4424,6 +4424,262 @@ body {
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 
+/* ========================================================
+   LIGHT MODE THEME (Toggled via Settings → Appearance)
+   Zero impact when data-theme="dark" (default AMOLED).
+   ======================================================== */
+[data-theme="light"] body,
+body.light-mode {
+  background-color: var(--bg-color, #f4f5f7);
+  color: var(--text-main, #0f172a);
+}
+
+[data-theme="light"] .sonicview-app {
+  background-color: var(--bg-color, #f4f5f7);
+  color: var(--text-main, #0f172a);
+}
+
+/* Top bar, headings & brand */
+[data-theme="light"] .sonicview-top-bar,
+[data-theme="light"] .sonicview-brand-name,
+[data-theme="light"] .sonicview-greeting-title,
+[data-theme="light"] .sonicview-section-title,
+[data-theme="light"] .sonicview-shelf-title,
+[data-theme="light"] .sonicview-settings-group-header h3,
+[data-theme="light"] .sonicview-card-title,
+[data-theme="light"] .sonicview-list-title,
+[data-theme="light"] .sonicview-artist-name,
+[data-theme="light"] .sonicview-mix-title,
+[data-theme="light"] .sonicview-quick-pick-title,
+[data-theme="light"] .sonicview-video-title,
+[data-theme="light"] .sonicview-mini-title,
+[data-theme="light"] .sonic-queue-title,
+[data-theme="light"] .sonic-queue-now-playing-title,
+[data-theme="light"] .full-player-title,
+[data-theme="light"] .full-player-title-large {
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-greeting-sub,
+[data-theme="light"] .sonicview-shelf-eyebrow,
+[data-theme="light"] .sonicview-card-artist,
+[data-theme="light"] .sonicview-list-artist,
+[data-theme="light"] .sonicview-artist-sub,
+[data-theme="light"] .sonicview-mix-sub,
+[data-theme="light"] .sonicview-quick-pick-artist,
+[data-theme="light"] .sonicview-video-artist,
+[data-theme="light"] .sonicview-mini-artist,
+[data-theme="light"] .sonic-queue-artist,
+[data-theme="light"] .sonic-queue-duration,
+[data-theme="light"] .sonic-queue-index,
+[data-theme="light"] .sonic-queue-now-playing-artist,
+[data-theme="light"] .full-player-artist,
+[data-theme="light"] .full-player-artist-large,
+[data-theme="light"] .sonicview-stat-lbl {
+  color: rgba(15, 23, 42, 0.62);
+}
+
+/* Cards, list items, settings cards & account surfaces */
+[data-theme="light"] .sonicview-settings-card,
+[data-theme="light"] .sonicview-account-card,
+[data-theme="light"] .sonicview-stat-box,
+[data-theme="light"] .sonicview-fx-card,
+[data-theme="light"] .sonic-queue-now-playing-card,
+[data-theme="light"] .sonicview-empty-icon-box {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+}
+
+[data-theme="light"] .sonicview-list-item,
+[data-theme="light"] .sonicview-quick-pick-item,
+[data-theme="light"] .sonic-queue-item {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme="light"] .sonicview-list-item:hover,
+[data-theme="light"] .sonicview-quick-pick-item:hover,
+[data-theme="light"] .sonic-queue-item:hover {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .sonicview-list-item.active,
+[data-theme="light"] .sonicview-quick-pick-item.active,
+[data-theme="light"] .sonic-queue-item.active {
+  background: var(--accent-glow-subtle, rgba(218, 46, 67, 0.10));
+  border-color: var(--accent-color, #da2e43);
+}
+
+[data-theme="light"] .sonicview-stat-num {
+  color: #0f172a;
+}
+
+/* Search bar & inputs */
+[data-theme="light"] .sonicview-search-bar-wrap {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+[data-theme="light"] .sonicview-search-bar-wrap:focus-within {
+  background: #ffffff;
+  border-color: var(--accent-color, #da2e43);
+  box-shadow: 0 0 0 3px var(--accent-glow-subtle);
+}
+
+[data-theme="light"] .sonicview-search-input {
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-search-input::placeholder {
+  color: rgba(15, 23, 42, 0.45);
+}
+
+/* Chips, buttons & selects */
+[data-theme="light"] .sonicview-chip,
+[data-theme="light"] .sonicview-shelf-action-btn,
+[data-theme="light"] .sonicview-quality-select,
+[data-theme="light"] .sonicview-add-playlist-btn,
+[data-theme="light"] .sonicview-avatar-btn {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-chip:hover,
+[data-theme="light"] .sonicview-shelf-action-btn:hover {
+  background: rgba(15, 23, 42, 0.11);
+  border-color: rgba(15, 23, 42, 0.20);
+  color: #0f172a;
+}
+
+[data-theme="light"] .sonicview-chip.active {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--accent-contrast);
+}
+
+[data-theme="light"] .sonicview-quality-select option {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+/* Bottom nav & mini player */
+[data-theme="light"] .sonicview-bottom-nav {
+  background: rgba(255, 255, 255, 0.96);
+  border-top-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 -4px 20px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .sonicview-nav-item {
+  color: rgba(15, 23, 42, 0.52);
+}
+
+[data-theme="light"] .sonicview-nav-item.active {
+  color: var(--accent-color);
+}
+
+[data-theme="light"] .sonicview-mini-player {
+  background: rgba(255, 255, 255, 0.97);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .sonicview-mini-icon-btn {
+  color: rgba(15, 23, 42, 0.72);
+}
+
+[data-theme="light"] .sonicview-mini-progress-track {
+  background: rgba(15, 23, 42, 0.10);
+}
+
+/* Full player & modals */
+[data-theme="light"] .full-player-modal {
+  background: #f4f5f7;
+  color: #0f172a;
+}
+
+[data-theme="light"] .full-player-close {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.07);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="light"] .sonicview-modal-backdrop {
+  background: rgba(15, 23, 42, 0.42);
+}
+
+[data-theme="light"] .sonicview-modal,
+[data-theme="light"] .sonicview-video-modal {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.18);
+}
+
+[data-theme="light"] .sonicview-eq-grid {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.10);
+}
+
+[data-theme="light"] .eq-band-db,
+[data-theme="light"] .eq-band-freq {
+  color: #0f172a;
+}
+
+/* Toasts */
+[data-theme="light"] .sonicview-toast {
+  background: rgba(255, 255, 255, 0.98);
+  color: #0f172a;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.16), 0 0 14px var(--accent-glow);
+}
+
+[data-theme="light"] .sonicview-toast--subtle {
+  background: rgba(255, 255, 255, 0.98);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+
+/* Flip hardcoded inline white/translucent text on light cards & modals (keeps photo overlays & active buttons readable) */
+[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card) :is(div, span, h1, h2, h3, p, label, button):not(.active):not(.sonicview-chip):not(.sonicview-primary-btn):not(.sonicview-list-play-overlay *):not(.sonic-queue-play-overlay *):not([role="switch"] *)[style*="color: rgb(255, 255, 255)"],
+[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card) :is(div, span, h1, h2, h3, p, label, button):not(.active):not(.sonicview-chip):not(.sonicview-primary-btn):not(.sonicview-list-play-overlay *):not(.sonic-queue-play-overlay *):not([role="switch"] *)[style*="color: #fff"] {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card) :is(div, span, p, label, button):not(.active):not(.sonicview-chip)[style*="color: rgba(255, 255, 255"],
+[data-theme="light"] :is(.sonicview-settings-card, .sonicview-list-item, .sonicview-modal, .sonicview-empty-state, .sonic-queue-now-playing-card, .sonic-queue-item, .sonicview-fx-card) :is(div, span, p, label, button):not(.active):not(.sonicview-chip)[style*="color: rgba(255,255,255"] {
+  color: rgba(15, 23, 42, 0.62) !important;
+}
+
+[data-theme="light"] .sonicview-settings-card [style*="border-bottom: 1px solid rgba(255, 255, 255"],
+[data-theme="light"] .sonicview-settings-card [style*="border-top: 1px solid rgba(255, 255, 255"],
+[data-theme="light"] .sonicview-settings-card [style*="border-bottom: 1px solid rgba(255,255,255"],
+[data-theme="light"] .sonicview-settings-card [style*="border-top: 1px solid rgba(255,255,255"] {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+[data-theme="light"] .sonicview-settings-card button[role="switch"][aria-checked="false"] {
+  background: rgba(15, 23, 42, 0.16) !important;
+  border-color: rgba(15, 23, 42, 0.22) !important;
+}
+
+[data-theme="light"] .sonicview-screen-container > form .sonicview-search-bar-wrap svg,
+[data-theme="light"] .sonicview-screen-container > form .sonicview-search-bar-wrap button {
+  color: rgba(15, 23, 42, 0.55) !important;
+}
+
+/* Preserve readable white text/icons inside dark video/artwork overlays & accent-filled buttons */
+[data-theme="light"] .sonicview-list-play-overlay,
+[data-theme="light"] .sonic-queue-play-overlay,
+[data-theme="light"] .sonicview-card-overlay,
+[data-theme="light"] .sonicview-video-duration,
+[data-theme="light"] .sonicview-video-badge {
+  color: #ffffff;
+}
+
 
 
 
