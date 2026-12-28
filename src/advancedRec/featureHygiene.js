@@ -7,6 +7,9 @@ import {
 import {
   classifyTrackCategory,
 } from './categoryTaxonomy.js';
+import {
+  isPodcastOrNonMusic,
+} from '../utils/nonMusicFilter.js';
 
 const HARD_JUNK_TERMS = [
   'mashup', 'mixtape', 'megamix', 'non stop', 'non-stop', 'nonstop', 'jukebox',
@@ -234,6 +237,11 @@ export function isRejectedVariant(candTrack, seedTrack, seedFeatures) {
   const artistLower = String(candTrack.artist || '').toLowerCase();
   const docLower = `${titleLower} ${artistLower}`;
   const seedLower = `${seedTrack?.title || ''} ${seedTrack?.artist || ''}`.toLowerCase();
+
+  // Reject podcasts, episodes, web series, talk shows, interviews & audiobooks
+  if (isPodcastOrNonMusic(candTrack, '', { checkDuration: false })) {
+    return true;
+  }
 
   // Reject compilation / podcast / loop lengths unless seed itself is long
   const candDur = parseDurationSeconds(candTrack.duration);

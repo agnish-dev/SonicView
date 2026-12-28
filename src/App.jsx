@@ -51,6 +51,7 @@ import {
   EQ_FREQUENCIES, 
   EQ_PRESETS 
 } from './utils/equalizer.js';
+import { isPodcastOrNonMusic } from './utils/nonMusicFilter.js';
 import { 
   saveTrackToDB, 
   getTrackFromDB, 
@@ -1280,7 +1281,6 @@ function App({ onCloseWeb } = {}) {
     if (!track || !track.id) return;
     toggleFavorite(track);
     setFavorites(getFavorites());
-    invalidateFeedCache();
   };
 
   // ========================================================
@@ -1549,12 +1549,9 @@ function App({ onCloseWeb } = {}) {
 
     const handleConnectivityUpdate = (onlineHint) => {
       const online = typeof onlineHint === 'boolean' ? onlineHint : checkDeviceOnline();
-      const prevOnline = wasOnlineRef.current;
       wasOnlineRef.current = online;
       if (!online) {
         redirectToDownloadedSection();
-      } else if (!prevOnline) {
-        loadPersonalizedFeed(null, true);
       }
     };
 
@@ -1567,8 +1564,6 @@ function App({ onCloseWeb } = {}) {
         wasOnlineRef.current = online;
         if (!online) {
           redirectToDownloadedSection();
-        } else if (Date.now() - lastFeedRefreshAtRef.current > 3 * 60 * 1000) {
-          loadPersonalizedFeed(null, true);
         }
       }
     };
@@ -2668,11 +2663,6 @@ function App({ onCloseWeb } = {}) {
           });
         }
       }).catch(() => {});
-    }
-
-    // If this is the user's first play or a new top artist, refresh their personalized feed!
-    if (!userTaste?.hasHistory || (updatedTaste?.topArtists?.[0]?.name !== userTaste?.topArtists?.[0]?.name)) {
-      loadPersonalizedFeed(updatedTaste);
     }
 
     // Immediately stop/pause any previously playing audio so old song never bleeds while loading the new one
@@ -4248,7 +4238,10 @@ function App({ onCloseWeb } = {}) {
             </div>
 
             <div className="sonicview-carousel">
-              {(recentHistory.length > 0 ? recentHistory : (regionalSongs.length > 4 ? regionalSongs.slice(4, 14) : initialFeed.timeOfDayPicks)).map((track) => (
+              {((() => {
+                const musicHistory = recentHistory.filter((t) => t && t.id && !isPodcastOrNonMusic(t, '', { checkDuration: true }));
+                return musicHistory.length > 0 ? musicHistory : (regionalSongs.length > 4 ? regionalSongs.slice(4, 14) : initialFeed.timeOfDayPicks);
+              })()).map((track) => (
                 <div 
                   key={`listen-again-${track.id}`}
                   className="sonicview-card"
@@ -5206,7 +5199,7 @@ function App({ onCloseWeb } = {}) {
             onGoHome={() => navigateTab('home')} 
             onPlayAll={handlePlayAll}
             apiBase={API_BASE}
-            onTasteUpdated={() => loadPersonalizedFeed()}
+            onTasteUpdated={() => {}}
             onPlaylistOpenChange={setIsLibraryPlaylistOpen}
             currentPlayingTrack={currentPlayingTrack}
             isPlaying={isPlaying}
@@ -6537,7 +6530,7 @@ function App({ onCloseWeb } = {}) {
         isOpen={showGlobalImportModal}
         onClose={() => setShowGlobalImportModal(false)}
         apiBase={API_BASE}
-        onTasteUpdated={() => loadPersonalizedFeed()}
+        onTasteUpdated={() => {}}
         onNotify={showPlaylistFeedback}
       />
     </div>

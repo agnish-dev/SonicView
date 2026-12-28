@@ -6,9 +6,10 @@
 import { getUserTasteProfile, getRecentHistory, getFavorites } from './db.js';
 import { synthesizeMusicDNA } from './dnaAnalyzer.js';
 import { searchYouTubeMusic, fetchRadioRecommendationsClient, fetchRegionalTopSongsClient } from './ytClient.js';
+import { isPodcastOrNonMusic } from './nonMusicFilter.js';
 
 const LISTENER_SEED_KEY = 'sonicview_listener_unique_id';
-const FEED_CACHE_KEY = 'sonicview_cached_feed_v5';
+const FEED_CACHE_KEY = 'sonicview_cached_feed_v6';
 let refreshNonce = Math.floor(Math.random() * 2147483646) + 1;
 
 // Purge legacy cache versions if present
@@ -18,6 +19,7 @@ try {
     localStorage.removeItem('sonicview_cached_feed_v2');
     localStorage.removeItem('sonicview_cached_feed_v3');
     localStorage.removeItem('sonicview_cached_feed_v4');
+    localStorage.removeItem('sonicview_cached_feed_v5');
   }
 } catch (e) {}
 
@@ -353,9 +355,10 @@ export function getInstantPersonalizedFeed(userRegion = 'English') {
   const seenIds = new Set();
   const feedback = profile.trackFeedback || {};
 
-  // Dislike & High-Skip Filter: Excludes songs the user repeatedly skipped
+  // Dislike, High-Skip & Strict Music-Only Filter (never surface podcasts/episodes on Home)
   const isEligible = (t) => {
     if (!t || !t.id) return false;
+    if (isPodcastOrNonMusic(t, '', { checkDuration: true })) return false;
     const fb = feedback[t.id];
     if (fb && (fb.disliked || (fb.skips >= 2 && fb.completions === 0))) {
       return false;
@@ -506,15 +509,12 @@ export async function generateUniqueFeed(userRegion = 'English', forceRefresh = 
   return feed;
 }
 
-export function warmFeedCache(feed, userRegion = 'English') {
+export function warmFeedCache(feed) {
   if (!feed) return;
   const copy = { ...feed, timestamp: Date.now(), period: feed.timeContext?.period };
   try {
     localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(copy));
   } catch (e) {}
-  setTimeout(() => {
-    enrichFeedInBackground(copy, userRegion, null, false).catch(() => {});
-  }, 120);
 }
 
 // Background enrichment: updates cache & notifies live Home UI without blocking
@@ -548,7 +548,7 @@ async function enrichFeedInBackground(currentFeed, userRegion, onEnriched = null
         const seen = new Set(currentFeed.quickPicks.map(p => p.id));
         const newPicks = [...currentFeed.quickPicks];
         const junkRe = /\b(mashup|slowed|reverb|mixtape|megamix|non\s*stop|nightcore|karaoke|without music|8d audio|sped up|remake)\b/i;
-        const cleanRecs = liveRecs.filter(t => t && t.id && !junkRe.test(t.title || ''));
+        const cleanRecs = liveRecs.filter(t => t && t.id && !junkRe.test(t.title || '') && !isPodcastOrNonMusic(t, '', { checkDuration: true }));
         // Prefer tracks appearing in curated Related or dual-graph matches first
         const prioritized = [...cleanRecs].sort((a, b) => (b._inBothGraphs ? 2 : b._fromRelated ? 1 : 0) - (a._inBothGraphs ? 2 : a._fromRelated ? 1 : 0));
         let added = 0;

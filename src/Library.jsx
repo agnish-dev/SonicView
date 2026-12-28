@@ -590,7 +590,7 @@ export default function Library({
 
       {/* Header View: If viewing a single playlist OR Downloaded "Music" subfolder */}
       {selectedPlaylist ? (
-        <div style={{ marginBottom: '1.5rem' }}>
+        <div className="sonicview-lib-detail-header" style={{ marginBottom: '1.5rem' }}>
           <button 
             onClick={() => setSelectedPlaylist(null)}
             className="sonicview-chip"
@@ -742,7 +742,7 @@ export default function Library({
           })()}
         </div>
       ) : activeFilter === 'downloaded' && isDownloadedMusicOpen ? (
-        <div style={{ marginBottom: '1.25rem' }}>
+        <div className="sonicview-lib-detail-header" style={{ marginBottom: '1.25rem' }}>
           <button
             onClick={() => setIsDownloadedMusicOpen(false)}
             className="sonicview-chip"
@@ -1093,7 +1093,7 @@ export default function Library({
         const maxDaySec = Math.max(60, ...statsSummary.last7Days.map(d => d.seconds || 0));
 
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', paddingBottom: '2rem' }}>
+          <div className="sonicview-stats-view" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', paddingBottom: '2rem' }}>
             {/* Summary KPI Cards */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))', gap: '12px' }}>
               <div style={{ padding: '16px', borderRadius: '16px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
@@ -1269,7 +1269,7 @@ export default function Library({
             )}
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          <div className="sonicview-downloaded-view" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             {/* "Music" Subfolder for all single/downloaded tracks */}
             <div>
               <div style={{ fontSize: '0.74rem', fontWeight: 800, letterSpacing: '0.08em', color: 'rgba(255,255,255,0.5)', marginBottom: '10px', textTransform: 'uppercase' }}>

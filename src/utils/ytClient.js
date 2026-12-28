@@ -1,6 +1,7 @@
 // src/utils/ytClient.js
 // Standalone direct client for YouTube Music InnerTube API (Zero Server Needed)
 import { nativeHttpFetch } from './nativeBridge.js';
+import { isPodcastOrNonMusic, isPodcastBrowseId, filterMusicOnly } from './nonMusicFilter.js';
 
 const INNERTUBE_API_BASE = 'https://music.youtube.com/youtubei/v1';
 const YT_INNERTUBE_PLAYER = 'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false';
@@ -150,7 +151,10 @@ function normSongKey(title, artist, keepVariantParen = false) {
   return t ? `${t}::${a}` : '';
 }
 
-function isForbiddenResult(titleLower, artistLower, qClean) {
+function isForbiddenResult(titleLower, artistLower, qClean, extraMeta = '', duration = 0) {
+  if (isPodcastOrNonMusic(titleLower, artistLower, { extraMeta, duration, checkDuration: duration > 0 })) {
+    return true;
+  }
   const doc = `${titleLower} ${artistLower}`;
   if (MASHUP_TITLE_REGEX.test(titleLower) && !qClean.includes(' x ') && !qClean.includes('mashup')) {
     return true;
@@ -516,7 +520,9 @@ function parseInnerTubeSearchItems(data, qClean, rawIdxStart = 0, options = {}) 
       const titleLower = title.toLowerCase();
       const artistLower = artist.toLowerCase();
 
-      if (isForbiddenResult(titleLower, artistLower, qClean)) continue;
+      const itemBrowseId = item.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || '';
+      if (isPodcastBrowseId(itemBrowseId)) continue;
+      if (isForbiddenResult(titleLower, artistLower, qClean, combinedMeta, duration)) continue;
 
       songs.push({
         id: vid,
@@ -1014,6 +1020,9 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
           const duration = (durRaw && durRaw !== '0:00') ? durRaw : '3:30';
 
           if (!byId.has(r.videoId)) {
+            if (isPodcastOrNonMusic(titleText, meta.artist, { extraMeta: meta.rawSubtitle, duration })) {
+              continue;
+            }
             const entry = {
               id: r.videoId,
               title: titleText,
@@ -1050,6 +1059,7 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
               const relData = await relRes.json();
               const relatedSongs = parseRelatedBrowseTracks(relData, videoId);
               for (const rs of relatedSongs) {
+                if (isPodcastOrNonMusic(rs, '', { checkDuration: true })) continue;
                 const existing = byId.get(rs.id);
                 if (existing) {
                   existing._relRank = rs._relRank;
@@ -1104,7 +1114,7 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
         });
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data) && data.length > 0) return data;
+          if (Array.isArray(data) && data.length > 0) return filterMusicOnly(data, { checkDuration: true });
         }
       } catch {}
     }
@@ -1763,6 +1773,11 @@ function parseYTMusicPlaylistResponse(data, playlistId) {
     const subLast = subtitleRuns[subtitleRuns.length - 1]?.text?.trim();
     const durCandidate = (fixedDur && /^\d+:\d+$/.test(fixedDur)) ? fixedDur : ((subLast && /^\d+:\d+$/.test(subLast)) ? subLast : '3:30');
     const duration = durCandidate === '0:00' ? '3:30' : durCandidate;
+    const plSubtitleText = subtitleRuns.map(x => x.text).join('');
+    const plItemBrowseId = item.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || '';
+
+    if (isPodcastBrowseId(plItemBrowseId)) continue;
+    if (isPodcastOrNonMusic(title, artist, { extraMeta: plSubtitleText, duration })) continue;
 
     tracks.push({
       id: vid,
@@ -1872,6 +1887,7 @@ export async function fetchPlaylistClient(playlistIdOrUrl, apiBase = '') {
             const durText = v.lengthText?.simpleText || '3:30';
             const thumbs = v.thumbnail?.thumbnails || [];
             const art = thumbs.length ? thumbs[thumbs.length - 1].url : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+            if (isPodcastOrNonMusic(title, artist, { duration: durText })) continue;
             tracks.push({
               id: vid,
               title,
@@ -1912,7 +1928,12 @@ export async function fetchPlaylistClient(playlistIdOrUrl, apiBase = '') {
       }
     });
     if (res.ok) {
-      return await res.json();
+      const payload = await res.json();
+      if (payload && Array.isArray(payload.tracks)) {
+        payload.tracks = filterMusicOnly(payload.tracks, { checkDuration: true });
+        payload.item_count = payload.tracks.length;
+      }
+      return payload;
     }
     const errorData = await res.json().catch(() => ({}));
     throw new Error(errorData.detail || `Failed to fetch playlist (HTTP ${res.status})`);
@@ -2096,6 +2117,7 @@ export async function fetchTrendingMusicVideosClient(language = 'Mix', forceRefr
 
         const metaRuns = flex[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
         const rawSub = metaRuns.map((r) => r?.text || '').join('');
+        if (isPodcastOrNonMusic(title, '', { extraMeta: rawSub, checkDuration: false })) continue;
         if (/\bwatching\b/i.test(rawSub)) continue;
 
         const durRun = [...metaRuns].reverse().find((r) => /^\d{1,2}:\d{2}(:\d{2})?$/.test((r?.text || '').trim()));
