@@ -553,6 +553,12 @@ export const addRecentHistory = (track) => {
   return recordListeningEvent(track);
 };
 
+const safeStorageArt = (url) => {
+  if (!url || typeof url !== 'string') return '';
+  if (url.length > 1024 || url.startsWith('data:') || url.startsWith('blob:')) return '';
+  return url;
+};
+
 export const recordListeningEvent = (track) => {
   if (!track || !track.id) return getUserTasteProfile();
   try {
@@ -565,11 +571,12 @@ export const recordListeningEvent = (track) => {
       recents.splice(existingIndex, 1);
     }
 
+    const safeArt = safeStorageArt(track.art);
     const updatedTrack = {
       id: track.id,
       title: track.title,
       artist: track.artist,
-      art: track.art,
+      art: safeArt || (existingIndex !== -1 ? safeStorageArt(recents[existingIndex]?.art) : ''),
       duration: track.duration || '3:30',
       genre: track.genre || 'Music',
       playCount,
@@ -585,7 +592,7 @@ export const recordListeningEvent = (track) => {
     if (!artistStats[cleanArtist]) {
       artistStats[cleanArtist] = { 
         count: 0, 
-        art: track.art, 
+        art: safeArt, 
         lastPlayed: Date.now(),
         completions: 0,
         skips: 0,
@@ -595,7 +602,7 @@ export const recordListeningEvent = (track) => {
     artistStats[cleanArtist].count += 1;
     artistStats[cleanArtist].affinity = (artistStats[cleanArtist].affinity || 0) + 1.0;
     artistStats[cleanArtist].lastPlayed = Date.now();
-    if (track.art) artistStats[cleanArtist].art = track.art;
+    if (safeArt) artistStats[cleanArtist].art = safeArt;
     const boundedArtistEntries = Object.entries(artistStats)
       .sort((a, b) => (b[1]?.affinity || 0) - (a[1]?.affinity || 0))
       .slice(0, 250);

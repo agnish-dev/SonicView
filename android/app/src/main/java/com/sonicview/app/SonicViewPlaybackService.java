@@ -630,7 +630,7 @@ public class SonicViewPlaybackService extends Service {
                 if (meta != null) {
                     currentTitle = meta.title;
                     currentArtist = meta.artist;
-                    currentArtUri = meta.art;
+                    currentArtUri = sanitizeNativeArtUri(meta.art);
                     currentQuality = meta.quality;
                 } else if (mediaItem.mediaMetadata != null) {
                     CharSequence t = mediaItem.mediaMetadata.title;
@@ -638,10 +638,10 @@ public class SonicViewPlaybackService extends Service {
                     currentTitle = t != null ? t.toString() : "SonicView";
                     currentArtist = a != null ? a.toString() : "";
                     currentArtUri = mediaItem.mediaMetadata.artworkUri != null
-                        ? mediaItem.mediaMetadata.artworkUri.toString() : "";
+                        ? sanitizeNativeArtUri(mediaItem.mediaMetadata.artworkUri.toString()) : "";
                 }
 
-                String itemUriStr = mediaItem.localConfiguration != null
+                String itemUriStr = (mediaItem.localConfiguration != null && mediaItem.localConfiguration.uri != null)
                     ? mediaItem.localConfiguration.uri.toString() : "";
                 if (!itemUriStr.isEmpty()) {
                     String mappedUa = urlUserAgentMap.get(itemUriStr);
@@ -1331,7 +1331,7 @@ public class SonicViewPlaybackService extends Service {
                     obj.optString("quality", currentQuality),
                     obj.optString("title", "SonicView"),
                     obj.optString("artist", ""),
-                    obj.optString("art", "")
+                    sanitizeNativeArtUri(obj.optString("art", ""))
                 );
                 parsed.add(qt);
                 if (attachedTrackMetaMap.size() > 128) attachedTrackMetaMap.clear();
@@ -1505,7 +1505,7 @@ public class SonicViewPlaybackService extends Service {
             obj.put("id", currentVideoId != null ? currentVideoId : "");
             obj.put("title", currentTitle != null ? currentTitle : "");
             obj.put("artist", currentArtist != null ? currentArtist : "");
-            obj.put("art", currentArtUri != null ? currentArtUri : "");
+            obj.put("art", sanitizeNativeArtUri(currentArtUri));
             obj.put("isPlaying", cachedIsPlaying);
             obj.put("isBuffering", cachedIsBuffering);
             obj.put("activeEngine", !userPausedOrStopped);
@@ -2635,7 +2635,7 @@ public class SonicViewPlaybackService extends Service {
             this.currentQuality = (quality != null && !quality.isEmpty()) ? quality : "high";
             this.currentTitle = title != null ? title : "SonicView";
             this.currentArtist = artist != null ? artist : "";
-            this.currentArtUri = artUri != null ? artUri : "";
+            this.currentArtUri = sanitizeNativeArtUri(artUri);
             this.userPausedOrStopped = false;
             this.cachedIsBuffering = true;
             this.cachedIsPlaying = false;
@@ -2759,7 +2759,7 @@ public class SonicViewPlaybackService extends Service {
         this.nextQuality = cleanQual;
         this.nextTitle = title != null ? title : "";
         this.nextArtist = artist != null ? artist : "";
-        this.nextArtUri = artUri != null ? artUri : "";
+        this.nextArtUri = sanitizeNativeArtUri(artUri);
         if (!cleanVid.isEmpty()) {
             attachedTrackMetaMap.put(cleanVid, new QueueTrack(cleanVid, cleanQual, this.nextTitle, this.nextArtist, this.nextArtUri));
         }
@@ -2837,6 +2837,9 @@ public class SonicViewPlaybackService extends Service {
                 if (slotIndex == 0) {
                     attachNextMediaItemGaplessly(track, offlineUri, CHROME_MOBILE_UA, expectedPlaySeq, myEpoch);
                 }
+                return;
+            }
+            if (!isNetworkAvailable()) {
                 return;
             }
 
@@ -3617,14 +3620,28 @@ public class SonicViewPlaybackService extends Service {
         }
     }
 
+    private static String sanitizeNativeArtUri(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 1024) return "";
+        String lower = s.toLowerCase(java.util.Locale.US);
+        if (lower.startsWith("data:") || lower.startsWith("blob:")) return "";
+        if (lower.startsWith("https://") || lower.startsWith("http://")
+            || lower.startsWith("file://") || lower.startsWith("content://")) {
+            return s;
+        }
+        return "";
+    }
+
     private MediaItem buildMediaItem(String videoId, String url, String title, String artist, String artUri) {
         MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
             .setTitle(title != null ? title : "SonicView")
             .setArtist(artist != null ? artist : "");
 
-        if (artUri != null && !artUri.isEmpty()) {
+        String safeArt = sanitizeNativeArtUri(artUri);
+        if (!safeArt.isEmpty()) {
             try {
-                metaBuilder.setArtworkUri(Uri.parse(artUri));
+                metaBuilder.setArtworkUri(Uri.parse(safeArt));
             } catch (Exception ignored) {}
         }
 
@@ -3654,7 +3671,7 @@ public class SonicViewPlaybackService extends Service {
             this.attachedNextVideoId = "";
             this.currentTitle = title != null ? title : "SonicView";
             this.currentArtist = artist != null ? artist : "";
-            this.currentArtUri = artUri != null ? artUri : "";
+            this.currentArtUri = sanitizeNativeArtUri(artUri);
 
             MediaItem mediaItem = buildMediaItem(this.currentVideoId, url, this.currentTitle, this.currentArtist, this.currentArtUri);
 

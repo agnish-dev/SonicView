@@ -2454,6 +2454,16 @@ function App({ onCloseWeb } = {}) {
   };
 
   // Centralized track player with immediate mobile user-gesture activation & auto-preload
+  // Never send multi-hundred-KB base64 data:/blob: artwork strings across JNI or Binder IPC (prevents OOM / TransactionTooLargeException)
+  const sanitizeNativeArt = (url) => {
+    if (!url || typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (!trimmed || trimmed.length > 1024) return '';
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('data:') || lower.startsWith('blob:')) return '';
+    return trimmed;
+  };
+
   const syncQueueToNativeAndroid = (list, activeTrackId) => {
     if (!window.AndroidAudio || typeof window.AndroidAudio.setQueue !== 'function') return;
     if (!Array.isArray(list) || list.length === 0) return;
@@ -2477,7 +2487,7 @@ function App({ onCloseWeb } = {}) {
         id: t.id,
         title: t.title || 'SonicView',
         artist: t.artist || '',
-        art: t.art || '',
+        art: sanitizeNativeArt(t.art),
         quality: audioQuality
       }));
       const startIdx = activeTrackId ? cleanList.findIndex(t => t.id === activeTrackId) : -1;
@@ -2496,7 +2506,7 @@ function App({ onCloseWeb } = {}) {
       syncQueueToNativeAndroid(solo, null);
       if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function') {
         try {
-          window.AndroidAudio.setNextTrack(queuedItem.id, audioQuality, queuedItem.title || '', queuedItem.artist || '', queuedItem.art || '');
+          window.AndroidAudio.setNextTrack(queuedItem.id, audioQuality, queuedItem.title || '', queuedItem.artist || '', sanitizeNativeArt(queuedItem.art));
         } catch {}
       }
     } else {
@@ -2530,7 +2540,7 @@ function App({ onCloseWeb } = {}) {
         }
         if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function') {
           try {
-            window.AndroidAudio.setNextTrack(queuedItem.id, audioQuality, queuedItem.title || '', queuedItem.artist || '', queuedItem.art || '');
+            window.AndroidAudio.setNextTrack(queuedItem.id, audioQuality, queuedItem.title || '', queuedItem.artist || '', sanitizeNativeArt(queuedItem.art));
           } catch {}
         }
       }
@@ -2630,7 +2640,7 @@ function App({ onCloseWeb } = {}) {
         }
         if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function' && nextT?.id) {
           try {
-            window.AndroidAudio.setNextTrack(nextT.id, audioQuality, nextT.title || '', nextT.artist || '', nextT.art || '');
+            window.AndroidAudio.setNextTrack(nextT.id, audioQuality, nextT.title || '', nextT.artist || '', sanitizeNativeArt(nextT.art));
           } catch {}
         }
       } else if (window.AndroidAudio && typeof window.AndroidAudio.setNextTrack === 'function') {
@@ -2840,7 +2850,7 @@ function App({ onCloseWeb } = {}) {
             directUrl,
             track.title,
             track.artist,
-            track.art || ''
+            sanitizeNativeArt(track.art)
           );
         }
         return;
@@ -2877,7 +2887,7 @@ function App({ onCloseWeb } = {}) {
                   targetUrl,
                   track.title,
                   track.artist,
-                  track.art || ''
+                  sanitizeNativeArt(track.art)
                 );
               }
               return;
@@ -2936,22 +2946,26 @@ function App({ onCloseWeb } = {}) {
           setIsLoadingStream(false);
           const isNativePlayableUri = Boolean(resolvedOfflineUrl && !String(resolvedOfflineUrl).startsWith('blob:'));
           if (hasNativeOfflineFile) {
-            window.AndroidAudio.playVideo(
-              currentPlayingTrack.id,
-              audioQuality,
-              currentPlayingTrack.title,
-              currentPlayingTrack.artist,
-              currentPlayingTrack.art || ''
-            );
+            try {
+              window.AndroidAudio.playVideo(
+                currentPlayingTrack.id,
+                audioQuality,
+                currentPlayingTrack.title,
+                currentPlayingTrack.artist,
+                sanitizeNativeArt(currentPlayingTrack.art)
+              );
+            } catch {}
             setIsPlaying(true);
             return;
           } else if (window.AndroidAudio && typeof window.AndroidAudio.play === 'function' && isNativePlayableUri) {
-            window.AndroidAudio.play(
-              resolvedOfflineUrl,
-              currentPlayingTrack.title,
-              currentPlayingTrack.artist,
-              currentPlayingTrack.art || ''
-            );
+            try {
+              window.AndroidAudio.play(
+                resolvedOfflineUrl,
+                currentPlayingTrack.title,
+                currentPlayingTrack.artist,
+                sanitizeNativeArt(currentPlayingTrack.art)
+              );
+            } catch {}
             setIsPlaying(true);
             return;
           } else if (audioRef.current && resolvedOfflineUrl) {
@@ -2990,7 +3004,7 @@ function App({ onCloseWeb } = {}) {
           audioQuality,
           currentPlayingTrack.title,
           currentPlayingTrack.artist,
-          currentPlayingTrack.art || ''
+          sanitizeNativeArt(currentPlayingTrack.art)
         );
         return;
       }
@@ -3326,7 +3340,7 @@ function App({ onCloseWeb } = {}) {
           const idx = (list || []).findIndex(t => t.id === found.id);
           if (idx !== -1 && idx + 1 < list.length && window.AndroidAudio?.setNextTrack) {
             const nxt = list[idx + 1];
-            try { window.AndroidAudio.setNextTrack(nxt.id, audioQuality, nxt.title || '', nxt.artist || '', nxt.art || ''); } catch {}
+            try { window.AndroidAudio.setNextTrack(nxt.id, audioQuality, nxt.title || '', nxt.artist || '', sanitizeNativeArt(nxt.art)); } catch {}
           }
           // Proactively top up upcoming queue while rolling precache stays ahead of the listener (only when not locked to a playlist/collection)
           if (
