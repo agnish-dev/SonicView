@@ -4520,6 +4520,24 @@ body.light-mode {
   border-color: var(--accent-color, #da2e43);
 }
 
+[data-theme="light"] .sonicview-quick-pick-btn {
+  color: rgba(15, 23, 42, 0.68);
+}
+
+[data-theme="light"] .sonicview-quick-pick-btn:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .sonicview-quick-pick-btn[style*="rgba(255,255,255,0.4"],
+[data-theme="light"] .sonicview-quick-pick-btn[style*="rgba(255, 255, 255, 0.4"],
+[data-theme="light"] .sonicview-mini-icon-btn[style*="rgba(255,255,255,0.4"],
+[data-theme="light"] .sonicview-mini-icon-btn[style*="rgba(255, 255, 255, 0.4"],
+[data-theme="light"] .sonicview-list-item button[style*="rgba(255,255,255,0.4"],
+[data-theme="light"] .sonicview-list-item button[style*="rgba(255, 255, 255, 0.4"] {
+  color: rgba(15, 23, 42, 0.56) !important;
+}
+
 [data-theme="light"] .sonicview-stat-num {
   color: #0f172a;
 }
