@@ -1,0 +1,369 @@
+import { useEffect, useState } from 'react';
+import './sonicview-site.css';
+
+const SCREENS = {
+  home: {
+    eyebrow: 'Daily Mix',
+    title: 'Home Screen',
+    desc: 'Time-aware picks, quick mixes, and your recent tracks.',
+    rows: [
+      ['Starlight Circuit', 'Aether Pulse'],
+      ['Liquid Horizon', 'Vesper'],
+      ['Golden Echo', 'Solara'],
+    ],
+  },
+  discovery: {
+    eyebrow: 'Sonic Radar',
+    title: 'Music Discovery',
+    desc: 'Fresh artists and mood orbits matched to your taste.',
+    rows: [
+      ['Synthwave Drift', '124 BPM'],
+      ['Dream Pop', '96 BPM'],
+      ['Late Night Lo-Fi', '84 BPM'],
+    ],
+  },
+  playlist: {
+    eyebrow: 'Smart Collection',
+    title: 'Playlist View',
+    desc: 'Ambient artwork colors with smooth track sequencing.',
+    rows: [
+      ['01 • Electric Dusk', '3:42'],
+      ['02 • Pulse Mirage', '4:08'],
+      ['03 • Afterglow', '4:51'],
+    ],
+  },
+  library: {
+    eyebrow: 'Offline Ready',
+    title: 'Music Library',
+    desc: 'Saved playlists, favorites, and local device audio.',
+    rows: [
+      ['Offline Vault', '64 tracks'],
+      ['Favorites', '128 tracks'],
+      ['Device Files', 'FLAC / MP3'],
+    ],
+  },
+  profile: {
+    eyebrow: 'Listening Identity',
+    title: 'User Profile',
+    desc: 'Your top genres, daily streaks, and listening time.',
+    rows: [
+      ['Monthly Listen', '42h 18m'],
+      ['Rhythm Streak', '16 Days'],
+      ['Top Vibe', 'Electronic'],
+    ],
+  },
+};
+
+const FEATURES = [
+  {
+    num: '01',
+    title: 'Smart Music Discovery',
+    desc: 'Uncover tracks matched by rhythm, mood, and sonic signature rather than generic tags.',
+  },
+  {
+    num: '02',
+    title: 'Personalized Recommendations',
+    desc: 'Adaptive suggestions that evolve quietly with your listening habits over time.',
+  },
+  {
+    num: '03',
+    title: 'Immersive Audio DSP',
+    desc: '10-band equalizer, clean low-shelf bass boost, and 3D spatial widening built in.',
+  },
+  {
+    num: '04',
+    title: 'Beautiful Interface',
+    desc: 'Dark and Light modes with customizable accent glow so every screen stays crisp.',
+  },
+  {
+    num: '05',
+    title: 'Seamless Navigation',
+    desc: 'Jump effortlessly between Home, Search, Library, and synced lyrics without friction.',
+  },
+  {
+    num: '06',
+    title: 'Your Music Universe',
+    desc: 'Offline playlists, listening stats, and local audio files organized in one place.',
+  },
+];
+
+const WAVE_BARS = Array.from({ length: 32 }, (_, i) => {
+  const dist = Math.abs(i - 15.5) / 15.5;
+  return {
+    height: Math.round(14 + (1 - dist * 0.7) * 34 + ((i * 11) % 10)),
+    dur: `${0.9 + (i % 5) * 0.18}s`,
+    delay: `${(i % 6) * 0.08}s`,
+  };
+});
+
+export default function SonicViewSite() {
+  const [activeScreen, setActiveScreen] = useState('home');
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = 'SonicView — Your Music. Your Rhythm.';
+
+    const els = document.querySelectorAll('.sv-reveal');
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('visible');
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.12 }
+    );
+    els.forEach((el) => observer.observe(el));
+
+    return () => {
+      observer.disconnect();
+      document.title = prevTitle;
+    };
+  }, []);
+
+  const currentScreen = SCREENS[activeScreen] || SCREENS.home;
+  const year = new Date().getFullYear();
+
+  return (
+    <div className="sv-site">
+      <div className="sv-ambient-bg" aria-hidden="true">
+        <div className="sv-orb sv-orb-purple" />
+        <div className="sv-orb sv-orb-blue" />
+      </div>
+
+      {/* Navbar */}
+      <header className="sv-navbar">
+        <div className="sv-nav-inner">
+          <a href="#hero" className="sv-brand">
+            <img src="/dna.png" alt="SonicView" className="sv-brand-icon" />
+            <span>SonicView</span>
+          </a>
+
+          <nav className={`sv-nav-links ${menuOpen ? 'open' : ''}`}>
+            <a href="#about" onClick={() => setMenuOpen(false)}>About</a>
+            <a href="#features" onClick={() => setMenuOpen(false)}>Features</a>
+            <a href="#preview" onClick={() => setMenuOpen(false)}>Showcase</a>
+            <a href="#cta" onClick={() => setMenuOpen(false)}>Explore</a>
+          </nav>
+
+          <a href="#cta" className="sv-btn sv-btn-sm sv-btn-primary sv-nav-cta">
+            Get Started
+          </a>
+
+          <button
+            type="button"
+            className="sv-menu-btn"
+            aria-label="Toggle menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((prev) => !prev)}
+          >
+            <span />
+            <span />
+          </button>
+        </div>
+      </header>
+
+      <main className="sv-main">
+        {/* Hero */}
+        <section id="hero" className="sv-hero sv-container">
+          <div className="sv-badge sv-reveal">Next-Generation Music Experience</div>
+          <h1 className="sv-hero-title sv-reveal">
+            YOUR MUSIC.
+            <span className="sv-gradient-text sv-block">YOUR DNA.</span>
+          </h1>
+          <p className="sv-hero-sub sv-reveal">
+            Discover the rhythm that defines you. Experience music in a clean, fast, and deeply
+            personal dimension.
+          </p>
+
+          <div className="sv-hero-actions sv-reveal">
+            <a href="#preview" className="sv-btn sv-btn-primary">
+              Explore SonicView
+            </a>
+            <a href="#features" className="sv-btn sv-btn-ghost">
+              Discover Features
+            </a>
+          </div>
+
+          <div className="sv-wave-card sv-reveal" aria-hidden="true">
+            <div className="sv-wave-bars">
+              {WAVE_BARS.map((bar, idx) => (
+                <span
+                  key={idx}
+                  className="sv-wave-bar"
+                  style={{
+                    height: `${bar.height}px`,
+                    '--dur': bar.dur,
+                    '--delay': bar.delay,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* About */}
+        <section id="about" className="sv-section sv-container">
+          <div className="sv-about-grid">
+            <div className="sv-reveal">
+              <span className="sv-eyebrow">About SonicView</span>
+              <h2 className="sv-section-title">
+                MORE THAN <span className="sv-gradient-text">JUST MUSIC.</span>
+              </h2>
+              <p className="sv-body-text">
+                SonicView is crafted to redefine how you discover and enjoy sound. Adaptive taste
+                profiles, 10-band studio audio shaping, synced lyrics, and offline libraries come
+                together in an effortless interface.
+              </p>
+              <div className="sv-stats-row">
+                <div className="sv-stat-pill">
+                  <strong>10-Band</strong>
+                  <span>Studio EQ &amp; DSP</span>
+                </div>
+                <div className="sv-stat-pill">
+                  <strong>Offline</strong>
+                  <span>Saved Playlists</span>
+                </div>
+                <div className="sv-stat-pill">
+                  <strong>Music Only</strong>
+                  <span>Zero Distractions</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="sv-about-card sv-glass sv-reveal">
+              <div className="sv-about-card-head">
+                <span className="sv-dot sv-dot-purple" />
+                <span className="sv-dot sv-dot-blue" />
+                <span className="sv-about-label">Now Resonating</span>
+              </div>
+              <div className="sv-track-preview">
+                <div className="sv-album-art" />
+                <div>
+                  <div className="sv-track-name">Midnight Horizon</div>
+                  <div className="sv-track-artist">Aether Pulse • Spatial Audio</div>
+                </div>
+                <span className="sv-match-tag">98% DNA</span>
+              </div>
+              <div className="sv-mini-progress">
+                <div className="sv-mini-progress-fill" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Features */}
+        <section id="features" className="sv-section sv-container">
+          <div className="sv-section-head sv-reveal">
+            <span className="sv-eyebrow">Core Capabilities</span>
+            <h2 className="sv-section-title">
+              Built For Pure <span className="sv-gradient-text">Listening.</span>
+            </h2>
+          </div>
+
+          <div className="sv-features-grid">
+            {FEATURES.map((f) => (
+              <article key={f.num} className="sv-feature-card sv-glass sv-reveal">
+                <div className="sv-feature-num">{f.num}</div>
+                <h3>{f.title}</h3>
+                <p>{f.desc}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* App Preview */}
+        <section id="preview" className="sv-section sv-container">
+          <div className="sv-section-head sv-reveal">
+            <span className="sv-eyebrow">Application Showcase</span>
+            <h2 className="sv-section-title">
+              DESIGNED FOR <span className="sv-gradient-text">YOUR RHYTHM.</span>
+            </h2>
+          </div>
+
+          <div className="sv-preview-tabs sv-reveal">
+            {Object.keys(SCREENS).map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={`sv-tab-btn ${activeScreen === key ? 'active' : ''}`}
+                onClick={() => setActiveScreen(key)}
+              >
+                {key === 'home'
+                  ? 'Home'
+                  : key === 'discovery'
+                    ? 'Discovery'
+                    : key === 'playlist'
+                      ? 'Playlist'
+                      : key === 'library'
+                        ? 'Library'
+                        : 'Profile'}
+              </button>
+            ))}
+          </div>
+
+          <div className="sv-phone-wrap sv-reveal">
+            <div className="sv-phone-frame">
+              <div className="sv-phone-notch" />
+              <div className="sv-phone-screen">
+                <div className="sv-mock-banner">
+                  <div className="sv-eyebrow" style={{ marginBottom: '4px' }}>
+                    {currentScreen.eyebrow}
+                  </div>
+                  <div className="sv-mock-title">{currentScreen.title}</div>
+                  <div className="sv-mock-sub">{currentScreen.desc}</div>
+                </div>
+                <div className="sv-mock-list">
+                  {currentScreen.rows.map(([left, right]) => (
+                    <div key={left} className="sv-mock-row">
+                      <span>{left}</span>
+                      <span>{right}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Final CTA */}
+        <section id="cta" className="sv-section sv-container">
+          <div className="sv-cta-box sv-glass sv-reveal">
+            <span className="sv-eyebrow">Ready When You Are</span>
+            <h2 className="sv-section-title">
+              YOUR NEXT MUSICAL OBSESSION <span className="sv-gradient-text">STARTS HERE.</span>
+            </h2>
+            <p className="sv-body-text sv-cta-sub">
+              Discover a new dimension of music with SonicView.
+            </p>
+            <a href="#hero" className="sv-btn sv-btn-primary">
+              Explore SonicView
+            </a>
+          </div>
+        </section>
+      </main>
+
+      {/* Footer */}
+      <footer className="sv-footer sv-container">
+        <div className="sv-footer-inner">
+          <div className="sv-brand">
+            <img src="/dna.png" alt="SonicView" className="sv-brand-icon" />
+            <span>SonicView</span>
+          </div>
+          <div className="sv-footer-links">
+            <a href="#about">About</a>
+            <a href="#features">Features</a>
+            <a href="#preview">Showcase</a>
+            <a href="#cta">Contact</a>
+          </div>
+          <div className="sv-copyright">
+            © {year} SonicView. Open-source &amp; built for music lovers.
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

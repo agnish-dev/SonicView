@@ -2,7 +2,7 @@ import { StrictMode, Component, useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
-import Website from './Website.jsx'
+import SonicViewSite from './SonicViewSite.jsx'
 
 // Ensure APK WebView never serves a stale ServiceWorker-cached bundle across APK updates
 if (typeof window !== 'undefined' && (window.AndroidAudio || window.Capacitor?.isNativePlatform?.())) {
@@ -78,7 +78,7 @@ function RootRouter() {
   };
 
   if (showApp) return <App onCloseWeb={closeWeb} />;
-  return <Website onLaunchApp={launchApp} />;
+  return <SonicViewSite />;
 }
 
 createRoot(document.getElementById('root')).render(
