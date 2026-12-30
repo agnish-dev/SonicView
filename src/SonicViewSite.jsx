@@ -171,8 +171,8 @@ export default function SonicViewSite() {
         <section id="hero" className="sv-hero sv-container">
           <div className="sv-badge sv-reveal">Next-Generation Music Experience</div>
           <h1 className="sv-hero-title sv-reveal">
-            YOUR MUSIC.
-            <span className="sv-gradient-text sv-block">YOUR DNA.</span>
+            <span className="sv-hero-line-main">MUSIC THAT</span>
+            <span className="sv-gradient-text sv-block sv-hero-line-sub">MOVES WITH YOUR MOOD.</span>
           </h1>
           <p className="sv-hero-sub sv-reveal">
             Discover the rhythm that defines you. Experience music in a clean, fast, and deeply
