@@ -22,7 +22,7 @@
   box-sizing: border-box;
 }
 
-.sv-site a {
+:where(.sv-site) a {
   color: inherit;
   text-decoration: none;
 }
@@ -189,24 +189,30 @@
   font-size: 0.74rem;
 }
 
-.sv-btn-primary {
+.sv-btn-primary,
+.sv-site a.sv-btn-primary {
   color: #000000;
   background: #ffffff;
   box-shadow: 0 8px 24px rgba(255, 255, 255, 0.2);
 }
 
-.sv-btn-primary:hover {
+.sv-btn-primary:hover,
+.sv-site a.sv-btn-primary:hover {
   background: #f1f5f9;
+  color: #000000;
 }
 
-.sv-nav-cta {
+.sv-nav-cta,
+.sv-site a.sv-nav-cta {
   background: #ffffff;
   color: #000000;
   box-shadow: 0 8px 24px rgba(255, 255, 255, 0.2);
 }
 
-.sv-nav-cta:hover {
+.sv-nav-cta:hover,
+.sv-site a.sv-nav-cta:hover {
   background: #f1f5f9;
+  color: #000000;
 }
 
 .sv-btn-ghost {
