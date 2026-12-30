@@ -57,33 +57,48 @@ const SCREENS = {
 const FEATURES = [
   {
     num: '01',
-    title: 'Smart Music Discovery',
-    desc: 'Uncover tracks matched by rhythm, mood, and sonic signature rather than generic tags.',
+    title: 'Dual Recommendation Engines',
+    desc: 'Enjoy a fast standard Up Next queue, or unlock the on-device Advanced Recommendation Engine for deep, mood-matched multi-seed discovery.',
   },
   {
     num: '02',
-    title: 'Personalized Recommendations',
-    desc: 'Adaptive suggestions that evolve quietly with your listening habits over time.',
+    title: '10-Band Studio EQ & 3D Audio',
+    desc: 'Sculpt every frequency from 32 Hz to 16 kHz with clean low-shelf Bass Boost, 3D Spatializer stereo depth, and 10 tuned acoustic presets.',
   },
   {
     num: '03',
-    title: 'Immersive Audio DSP',
-    desc: '10-band equalizer, clean low-shelf bass boost, and 3D spatial widening built in.',
+    title: 'Offline Vault & Wi-Fi Saver',
+    desc: 'Download single tracks or entire playlists for zero-internet playback, with a smart Wi-Fi Only mode that protects your mobile data.',
   },
   {
     num: '04',
-    title: 'Beautiful Interface',
-    desc: 'Dark and Light modes with customizable accent glow so every screen stays crisp.',
+    title: 'Real-Time Synced Lyrics',
+    desc: 'Follow every beat with live synced word and line highlights, smooth auto-scroll, and one-tap romanization right inside the player.',
   },
   {
     num: '05',
-    title: 'Seamless Navigation',
-    desc: 'Jump effortlessly between Home, Search, Library, and synced lyrics without friction.',
+    title: '100% Music-Only Focus',
+    desc: 'Built-in strict filtering keeps podcasts, web-series episodes, talks, and clutter out of your Home feed, search, and queues.',
   },
   {
     num: '06',
-    title: 'Your Music Universe',
-    desc: 'Offline playlists, listening stats, and local audio files organized in one place.',
+    title: 'Dark, Light & Accent Glow',
+    desc: 'Switch effortlessly between pure AMOLED Dark and crisp Light Mode, styled with custom Accent Glow colors across every screen.',
+  },
+  {
+    num: '07',
+    title: 'Crossfade & Background Play',
+    desc: 'Smooth track-to-track crossfade, loudness normalization, lock-screen media controls, and a built-in Sleep Timer for late-night sessions.',
+  },
+  {
+    num: '08',
+    title: 'On-Device Listening Stats',
+    desc: 'Explore your listen time, daily streaks, peak listening hour, top artists, and 7-day activity — calculated 100% privately on your device.',
+  },
+  {
+    num: '09',
+    title: 'Playlists, Local Audio & Backups',
+    desc: 'Build custom playlists, play local MP3, FLAC, and WAV files, and export or restore your entire library anytime with one JSON tap.',
   },
 ];
 
