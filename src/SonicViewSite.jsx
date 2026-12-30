@@ -119,7 +119,7 @@ export default function SonicViewSite() {
     const prevTitle = document.title;
     document.title = 'SonicView — Your Music. Your Rhythm.';
 
-    const els = document.querySelectorAll('.sv-reveal');
+    const els = document.querySelectorAll('.sv-reveal, .sv-reveal-left, .sv-reveal-right');
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
@@ -298,13 +298,20 @@ export default function SonicViewSite() {
           </div>
 
           <div className="sv-features-grid">
-            {FEATURES.map((f) => (
-              <article key={f.num} className="sv-feature-card sv-glass sv-reveal">
-                <div className="sv-feature-num">{f.num}</div>
-                <h3>{f.title}</h3>
-                <p>{f.desc}</p>
-              </article>
-            ))}
+            {FEATURES.map((f, idx) => {
+              const fromLeft = idx < 2 || idx === 3 || idx === 4 || idx === 6;
+              return (
+                <article
+                  key={f.num}
+                  className={`sv-feature-card sv-glass ${fromLeft ? 'sv-reveal-left' : 'sv-reveal-right'}`}
+                  style={{ transitionDelay: `${(idx % 3) * 75}ms` }}
+                >
+                  <div className="sv-feature-num">{f.num}</div>
+                  <h3>{f.title}</h3>
+                  <p>{f.desc}</p>
+                </article>
+              );
+            })}
           </div>
         </section>
 

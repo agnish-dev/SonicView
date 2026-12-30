@@ -207,6 +207,7 @@
 .sv-section {
   padding-top: 96px;
   padding-bottom: 48px;
+  overflow-x: hidden;
 }
 
 .sv-eyebrow {
@@ -634,12 +635,26 @@
 .sv-reveal {
   opacity: 0;
   transform: translateY(20px);
-  transition: opacity 0.6s ease, transform 0.6s ease;
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.sv-reveal.visible {
+.sv-reveal-left {
+  opacity: 0;
+  transform: translateX(-76px);
+  transition: opacity 0.78s cubic-bezier(0.22, 1, 0.36, 1), transform 0.78s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sv-reveal-right {
+  opacity: 0;
+  transform: translateX(76px);
+  transition: opacity 0.78s cubic-bezier(0.22, 1, 0.36, 1), transform 0.78s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sv-reveal.visible,
+.sv-reveal-left.visible,
+.sv-reveal-right.visible {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate3d(0, 0, 0);
 }
 
 @media (max-width: 900px) {

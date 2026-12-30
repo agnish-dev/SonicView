@@ -14,7 +14,7 @@ if (waveWrap) {
 }
 
 // Smooth scroll-triggered reveal
-const reveals = document.querySelectorAll('.reveal');
+const reveals = document.querySelectorAll('.reveal, .reveal-left, .reveal-right');
 const observer = new IntersectionObserver(
   (entries) => {
     entries.forEach((entry) => {
