@@ -1,5 +1,5 @@
 :root {
-  --bg: #05040d;
+  --bg: #000000;
   --surface: rgba(255, 255, 255, 0.045);
   --border: rgba(255, 255, 255, 0.11);
   --text: #f8fafc;
@@ -43,11 +43,7 @@ a {
 
 /* Ambient glow background */
 .ambient-bg {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  overflow: hidden;
+  display: none;
 }
 
 .orb {
@@ -86,7 +82,7 @@ a {
 }
 
 .glass {
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.06), rgba(14, 11, 28, 0.65));
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.05), rgba(10, 10, 12, 0.85));
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border);
@@ -109,7 +105,7 @@ a {
   gap: 16px;
   padding: 12px 20px;
   border-radius: 999px;
-  background: rgba(8, 6, 20, 0.78);
+  background: rgba(8, 8, 10, 0.84);
   backdrop-filter: blur(18px);
   border: 1px solid var(--border);
 }
@@ -551,7 +547,7 @@ main {
 
 .phone-screen {
   border-radius: 32px;
-  background: #070514;
+  background: #050507;
   border: 1px solid rgba(255, 255, 255, 0.08);
   padding: 18px;
   min-height: 410px;
