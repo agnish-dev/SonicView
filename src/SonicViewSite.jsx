@@ -306,7 +306,6 @@ export default function SonicViewSite() {
                   className={`sv-feature-card sv-glass ${fromLeft ? 'sv-reveal-left' : 'sv-reveal-right'}`}
                   style={{ transitionDelay: `${(idx % 3) * 75}ms` }}
                 >
-                  <div className="sv-feature-num">{f.num}</div>
                   <h3>{f.title}</h3>
                   <p>{f.desc}</p>
                 </article>
