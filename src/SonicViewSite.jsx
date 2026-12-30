@@ -175,8 +175,9 @@ export default function SonicViewSite() {
             <span className="sv-gradient-text sv-block sv-hero-line-sub">MOVES WITH YOUR MOOD.</span>
           </h1>
           <p className="sv-hero-sub sv-reveal">
-            Discover the rhythm that defines you. Experience music in a clean, fast, and deeply
-            personal dimension.
+            Discover a smarter way to experience music. SonicView brings personalized music
+            recommendations, mood-based discovery, and a seamless streaming experience together —
+            helping you find the perfect soundtrack for every moment.
           </p>
 
           <div className="sv-hero-actions sv-reveal">
