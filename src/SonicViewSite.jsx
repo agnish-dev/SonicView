@@ -212,12 +212,29 @@ export default function SonicViewSite() {
             <div className="sv-reveal">
               <span className="sv-eyebrow">About SonicView</span>
               <h2 className="sv-section-title">
-                MORE THAN <span className="sv-gradient-text">JUST MUSIC.</span>
+                BEYOND JUST <span className="sv-gradient-text">STREAMING MUSIC.</span>
               </h2>
               <p className="sv-body-text">
-                SonicView is crafted to redefine how you discover and enjoy sound. Adaptive taste
-                profiles, 10-band studio audio shaping, synced lyrics, and offline libraries come
-                together in an effortless interface.
+                Music is more than sound. It&apos;s an emotion, a feeling, and a reflection of every
+                moment.
+              </p>
+              <p className="sv-body-text" style={{ marginTop: '12px' }}>
+                SonicView is a free and open-source music streaming platform built to make music
+                discovery more personal and meaningful.
+              </p>
+              <p className="sv-body-text" style={{ marginTop: '12px' }}>
+                With a strong focus on intelligent recommendations and mood-based discovery,
+                SonicView helps you explore music that resonates with how you feel.
+              </p>
+              <p className="sv-body-text" style={{ marginTop: '12px' }}>
+                Whether you&apos;re feeling energetic, relaxed, focused, nostalgic, or somewhere in
+                between, there&apos;s always a sound waiting to match your vibe.
+              </p>
+              <p
+                className="sv-body-text"
+                style={{ marginTop: '14px', color: '#ffffff', fontWeight: 700 }}
+              >
+                Discover music differently. Experience every mood with SonicView.
               </p>
               <div className="sv-stats-row">
                 <div className="sv-stat-pill">
