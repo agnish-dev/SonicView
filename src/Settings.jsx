@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { 
   ACCENT_COLORS,
+  DOWNLOAD_NETWORK_OPTIONS,
+  normalizeDownloadNetwork,
   VIDEO_QUALITY_OPTIONS,
   normalizeVideoQuality,
   REGION_OPTIONS, 
@@ -857,6 +859,37 @@ export default function Settings({
                 <option value="high">High (Up to 320k)</option>
               </select>
             </div>
+
+            {/* Download Network (Mobile Android App Only — Hidden on Desktop & Mobile Browsers) */}
+            {typeof window !== 'undefined' && Boolean(window.AndroidAudio) && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '1rem', paddingBottom: '12px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+                <div>
+                  <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#fff' }}>Download Network</div>
+                  <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)' }}>
+                    {(DOWNLOAD_NETWORK_OPTIONS.find(o => o.id === normalizeDownloadNetwork(settings.downloadNetwork)) || DOWNLOAD_NETWORK_OPTIONS[0]).desc}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {DOWNLOAD_NETWORK_OPTIONS.map(opt => {
+                    const active = normalizeDownloadNetwork(settings.downloadNetwork) === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onUpdateSetting('downloadNetwork', opt.id);
+                          showToast(`Downloads set to ${opt.label}`);
+                        }}
+                        className={`sonicview-chip ${active ? 'active' : ''}`}
+                        style={{ fontSize: '0.76rem', padding: '5px 12px', fontWeight: 700 }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Video Playback Quality */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '1rem', paddingBottom: '12px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>

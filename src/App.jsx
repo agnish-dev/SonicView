@@ -25,7 +25,9 @@ import {
   getAppSettings, 
   saveAppSettings, 
   applyThemeToDOM,
-  normalizeAudioQuality
+  normalizeAudioQuality,
+  normalizeDownloadNetwork,
+  canDownloadOnCurrentNetwork
 } from './utils/settings.js';
 import { 
   GENRE_SOUNDBANKS,
@@ -1101,6 +1103,14 @@ function App({ onCloseWeb } = {}) {
       setEqConfig(eqUpdated);
       saveEQConfig(eqUpdated);
     }
+    if (key === 'downloadNetwork') {
+      const mode = normalizeDownloadNetwork(val);
+      try {
+        if (window.AndroidAudio && typeof window.AndroidAudio.setDownloadWifiOnly === 'function') {
+          window.AndroidAudio.setDownloadWifiOnly(mode !== 'any');
+        }
+      } catch {}
+    }
     if (key === 'crossfade') {
       handleCrossfadeChange(val);
     }
@@ -1291,6 +1301,11 @@ function App({ onCloseWeb } = {}) {
 
   useEffect(() => {
     applyEQToNodes(getStoredEQConfig());
+    try {
+      if (window.AndroidAudio && typeof window.AndroidAudio.setDownloadWifiOnly === 'function') {
+        window.AndroidAudio.setDownloadWifiOnly(normalizeDownloadNetwork(getAppSettings()?.downloadNetwork) !== 'any');
+      }
+    } catch {}
   }, []);
 
   const handleEQToggle = () => {
@@ -5758,6 +5773,11 @@ function App({ onCloseWeb } = {}) {
                     onClick={async (e) => {
                       e.stopPropagation();
                       if (offlineSaveState === 'saving' || offlineSaveState === 'saved' || !currentPlayingTrack?.id) return;
+                      const netCheck = canDownloadOnCurrentNetwork();
+                      if (!netCheck.allowed) {
+                        showPlaylistFeedback(netCheck.reason);
+                        return;
+                      }
                       const trackSnapshot = currentPlayingTrack;
                       setOfflineSaveState('saving');
                       setOfflineDownloadProgress(4);

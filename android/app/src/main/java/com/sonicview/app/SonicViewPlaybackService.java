@@ -3495,6 +3495,26 @@ public class SonicViewPlaybackService extends Service {
         return "";
     }
 
+    private boolean isDownloadBlockedByNetworkPolicy() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(CLIENT_PREFS_NAME, Context.MODE_PRIVATE);
+            boolean wifiOnly = prefs.getBoolean("download_wifi_only", true);
+            if (!wifiOnly) return false;
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return true;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps == null) return true;
+            boolean onUnmeteredWifi = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !cm.isActiveNetworkMetered();
+            return !onUnmeteredWifi;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public JSONObject downloadTrackOfflineNative(String videoId, String quality, String title, String artist, String artUri) {
         JSONObject res = new JSONObject();
         activeOfflineDownloads.incrementAndGet();
@@ -3511,6 +3531,13 @@ public class SonicViewPlaybackService extends Service {
                 res.put("ok", true);
                 res.put("audioUri", existingUri);
                 res.put("alreadySaved", true);
+                return res;
+            }
+
+            if (isDownloadBlockedByNetworkPolicy()) {
+                res.put("ok", false);
+                res.put("blockedByNetwork", true);
+                res.put("error", "Connect to Wi-Fi to download, or allow Mobile Data in Settings");
                 return res;
             }
 

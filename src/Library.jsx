@@ -199,7 +199,11 @@ export default function Library({
     if (stats.total === 0 || stats.isComplete) {
       return;
     }
-    await startPlaylistDownload(pl, savedTrackIds);
+    const dlRes = await startPlaylistDownload(pl, savedTrackIds);
+    if (dlRes?.blockedByNetwork) {
+      showToast(dlRes.reason || 'Connect to Wi-Fi to download, or allow Mobile Data in Settings');
+      return;
+    }
     const offline = await getAllSavedTracks();
     setSavedTracks(offline || []);
   };

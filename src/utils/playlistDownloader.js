@@ -2,7 +2,7 @@
 // Supports multiple playlists downloading simultaneously without blocking each other.
 import { saveTrackToDB } from './db.js';
 import { callNativeAsync } from './nativeBridge.js';
-import { getAppSettings } from './settings.js';
+import { getAppSettings, canDownloadOnCurrentNetwork } from './settings.js';
 import { resolveDirectAudioUrlClient } from './ytClient.js';
 
 const listeners = new Set();
@@ -183,6 +183,12 @@ export async function startPlaylistDownload(playlist, alreadySavedIds = new Set(
     return { started: false, skippedAll: true };
   }
 
+  // Enforce Wi-Fi Only policy inside native Android mobile app (browsers always allowed)
+  const netCheck = canDownloadOnCurrentNetwork();
+  if (!netCheck.allowed) {
+    return { started: false, blockedByNetwork: true, reason: netCheck.reason };
+  }
+
   const quality = getAppSettings()?.audioQuality || 'high';
 
   const job = {
@@ -208,6 +214,10 @@ export async function startPlaylistDownload(playlist, alreadySavedIds = new Set(
 
   for (let i = 0; i < pending.length; i++) {
     if (job.cancelRequested) break;
+    if (!canDownloadOnCurrentNetwork().allowed) {
+      job.cancelRequested = true;
+      break;
+    }
 
     const track = pending[i];
     job.activeTrackId = track.id;

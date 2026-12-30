@@ -39,6 +39,44 @@ export const VIDEO_QUALITY_OPTIONS = [
   { id: '1080', label: '1080p', desc: 'Full HD • Best Quality' },
 ];
 
+export const DOWNLOAD_NETWORK_OPTIONS = [
+  { id: 'wifi', label: 'Wi-Fi Only', desc: 'Saves mobile data by downloading only on Wi-Fi' },
+  { id: 'any', label: 'Wi-Fi + Mobile', desc: 'Allow offline downloads on Wi-Fi and mobile data' },
+];
+
+export function normalizeDownloadNetwork(value) {
+  return String(value || 'wifi').trim().toLowerCase() === 'any' ? 'any' : 'wifi';
+}
+
+/**
+ * Checks whether offline downloads are allowed on the current connection.
+ * Applies strictly inside the native Android mobile app — browsers always return allowed.
+ */
+export function canDownloadOnCurrentNetwork(settingsOverride = null) {
+  if (typeof window === 'undefined' || !window.AndroidAudio) {
+    return { allowed: true };
+  }
+  const activeSettings = settingsOverride || getAppSettings();
+  const mode = normalizeDownloadNetwork(activeSettings?.downloadNetwork);
+  if (mode === 'any') {
+    return { allowed: true };
+  }
+  try {
+    if (typeof window.AndroidAudio.isWifiConnected === 'function') {
+      const onWifi = Boolean(window.AndroidAudio.isWifiConnected());
+      if (!onWifi) {
+        return {
+          allowed: false,
+          reason: 'Connect to Wi-Fi to download, or allow Mobile Data in Settings'
+        };
+      }
+    }
+  } catch {
+    return { allowed: true };
+  }
+  return { allowed: true };
+}
+
 export function normalizeVideoQuality(value) {
   const s = String(value || '720').trim();
   if (s === '480' || s === '720' || s === '1080') return s;
@@ -101,6 +139,7 @@ export const DEFAULT_SETTINGS = {
   pureAmoledPlayer: true,
   visualizerStyle: 'dna', // 'dna' | 'bars' | 'wave'
   audioQuality: 'high', // 'low' (Data Saver) | 'normal' (Good) | 'high' (High)
+  downloadNetwork: 'wifi', // 'wifi' (Wi-Fi Only) | 'any' (Wi-Fi + Mobile) — native Android app only
   videoQuality: '720', // '480' | '720' | '1080'
   gaplessPlayback: true,
   crossfade: 4,

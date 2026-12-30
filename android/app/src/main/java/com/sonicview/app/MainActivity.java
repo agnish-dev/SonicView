@@ -348,6 +348,24 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    public boolean isUnmeteredWifiConnected() {
+        try {
+            ConnectivityManager cm = connectivityManager != null
+                ? connectivityManager
+                : (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps == null) return false;
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !cm.isActiveNetworkMetered();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void dispatchConnectivityToWebView(boolean online) {
         runOnUiThread(() -> {
             try {
@@ -1083,6 +1101,21 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean isNetworkAvailable() {
             return isNetworkConnected();
+        }
+
+        @JavascriptInterface
+        public boolean isWifiConnected() {
+            return isUnmeteredWifiConnected();
+        }
+
+        @JavascriptInterface
+        public void setDownloadWifiOnly(boolean wifiOnly) {
+            try {
+                getSharedPreferences("sonicview_native_client_cfg", MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("download_wifi_only", wifiOnly)
+                    .apply();
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
