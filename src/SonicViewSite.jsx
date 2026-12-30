@@ -165,8 +165,8 @@ export default function SonicViewSite() {
             <a href="#cta" onClick={() => setMenuOpen(false)}>Explore</a>
           </nav>
 
-          <a href="#cta" className="sv-btn sv-btn-sm sv-btn-primary sv-nav-cta">
-            Get Started
+          <a href="/SonicView.apk" download="SonicView.apk" className="sv-btn sv-btn-sm sv-btn-primary sv-nav-cta">
+            Download
           </a>
 
           <button
@@ -185,10 +185,9 @@ export default function SonicViewSite() {
       <main className="sv-main">
         {/* Hero */}
         <section id="hero" className="sv-hero sv-container">
-          <div className="sv-badge sv-reveal">Next-Generation Music Experience</div>
-          <h1 className="sv-hero-title sv-reveal">
-            <span className="sv-hero-line-main">MUSIC THAT</span>
-            <span className="sv-gradient-text sv-block sv-hero-line-sub">MOVES WITH YOUR MOOD.</span>
+          <h1 className="sv-hero-title">
+            <span className="sv-hero-line-main sv-reveal-left">MUSIC THAT</span>
+            <span className="sv-gradient-text sv-block sv-hero-line-sub sv-reveal-right">MOVES WITH YOUR MOOD.</span>
           </h1>
           <p className="sv-hero-sub sv-reveal">
             Discover a smarter way to experience music. SonicView brings personalized music
@@ -394,9 +393,6 @@ export default function SonicViewSite() {
             <span>SonicView</span>
           </div>
           <div className="sv-footer-links">
-            <a href="#about">About</a>
-            <a href="#features">Features</a>
-            <a href="#preview">Showcase</a>
             <a href="#cta">Contact</a>
           </div>
           <div className="sv-copyright">
