@@ -606,7 +606,8 @@ main {
 
 .phone-screen {
   border-radius: 30px;
-  background: #050507;
+  background: #ffffff;
+  color: #0f172a;
   border: 2px solid #000000;
   padding: 34px 16px 20px;
   min-height: 540px;
@@ -619,18 +620,24 @@ main {
   font-family: 'Space Grotesk', system-ui, sans-serif;
   font-size: 1.15rem;
   font-weight: 700;
+  color: #ffffff;
 }
 
 .mock-sub {
   font-size: 0.78rem;
-  color: var(--muted);
+  color: rgba(255, 255, 255, 0.9);
 }
 
 .mock-banner {
   border-radius: 18px;
   padding: 16px;
-  background: linear-gradient(135deg, rgba(152, 43, 49, 0.5), rgba(244, 63, 94, 0.3));
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(135deg, #982b31 0%, #e11d48 100%);
+  border: 1px solid rgba(152, 43, 49, 0.18);
+  color: #ffffff;
+}
+
+.mock-banner .eyebrow {
+  color: #ffe4e6;
 }
 
 .mock-list {
@@ -645,12 +652,14 @@ main {
   justify-content: space-between;
   padding: 10px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.05);
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #0f172a;
   font-size: 0.82rem;
 }
 
 .mock-row span:last-child {
-  color: var(--muted);
+  color: #475569;
   font-size: 0.74rem;
 }
 
