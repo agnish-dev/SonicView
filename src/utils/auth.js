@@ -92,17 +92,87 @@ function buildInitialAvatarDataUrl(name) {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+// Hardware-backed Android Keystore storage helpers (falls back to localStorage on desktop web)
+const _secureAuthCache = new Map();
+
+function hasNativeSecureStore() {
+  return typeof window !== 'undefined' &&
+    typeof window.AndroidAudio?.saveSecureItem === 'function' &&
+    typeof window.AndroidAudio?.getSecureItem === 'function';
+}
+
+function secureGetItem(key) {
+  if (typeof window === 'undefined') return null;
+  if (hasNativeSecureStore()) {
+    if (_secureAuthCache.has(key)) return _secureAuthCache.get(key);
+    try {
+      const val = window.AndroidAudio.getSecureItem(key);
+      if (val) {
+        _secureAuthCache.set(key, val);
+        return val;
+      }
+      // Seamless one-time migration from legacy plaintext localStorage into Android Keystore
+      const legacy = localStorage.getItem(key);
+      if (legacy) {
+        const ok = window.AndroidAudio.saveSecureItem(key, legacy);
+        if (ok) {
+          localStorage.removeItem(key);
+          _secureAuthCache.set(key, legacy);
+          return legacy;
+        }
+        return legacy;
+      }
+      _secureAuthCache.set(key, null);
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function secureSetItem(key, value) {
+  if (typeof window === 'undefined') return;
+  const str = String(value ?? '');
+  if (hasNativeSecureStore()) {
+    _secureAuthCache.set(key, str);
+    try {
+      const ok = window.AndroidAudio.saveSecureItem(key, str);
+      if (ok) {
+        localStorage.removeItem(key);
+        return;
+      }
+    } catch {}
+  }
+  try {
+    localStorage.setItem(key, str);
+  } catch {}
+}
+
+function secureRemoveItem(key) {
+  if (typeof window === 'undefined') return;
+  _secureAuthCache.delete(key);
+  if (hasNativeSecureStore()) {
+    try { window.AndroidAudio.removeSecureItem?.(key); } catch {}
+  }
+  try { localStorage.removeItem(key); } catch {}
+}
+
 export function getStoredAccessToken() {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(GOOGLE_ACCESS_TOKEN_KEY);
+    const raw = secureGetItem(GOOGLE_ACCESS_TOKEN_KEY);
     if (!raw) {
       const user = getStoredUser();
       return user?.accessToken || null;
     }
     const tokenObj = JSON.parse(raw);
     if (tokenObj.expiresAt && Date.now() > tokenObj.expiresAt) {
-      localStorage.removeItem(GOOGLE_ACCESS_TOKEN_KEY);
+      secureRemoveItem(GOOGLE_ACCESS_TOKEN_KEY);
       return null;
     }
     return tokenObj.token;
@@ -114,11 +184,11 @@ export function getStoredAccessToken() {
 export function saveStoredAccessToken(token, expiresIn = 3600) {
   if (typeof window === 'undefined') return;
   if (!token) {
-    localStorage.removeItem(GOOGLE_ACCESS_TOKEN_KEY);
+    secureRemoveItem(GOOGLE_ACCESS_TOKEN_KEY);
     return;
   }
   try {
-    localStorage.setItem(GOOGLE_ACCESS_TOKEN_KEY, JSON.stringify({
+    secureSetItem(GOOGLE_ACCESS_TOKEN_KEY, JSON.stringify({
       token,
       expiresAt: Date.now() + (Number(expiresIn) || 3600) * 1000
     }));
@@ -127,7 +197,7 @@ export function saveStoredAccessToken(token, expiresIn = 3600) {
 
 export function getGoogleClientId() {
   if (typeof window === 'undefined') return DEFAULT_GOOGLE_CLIENT_ID;
-  return localStorage.getItem(GOOGLE_CLIENT_ID_KEY) || (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_CLIENT_ID) || DEFAULT_GOOGLE_CLIENT_ID;
+  return secureGetItem(GOOGLE_CLIENT_ID_KEY) || (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_CLIENT_ID) || DEFAULT_GOOGLE_CLIENT_ID;
 }
 
 export function hasValidGoogleClientId() {
@@ -138,9 +208,9 @@ export function hasValidGoogleClientId() {
 export function setGoogleClientId(clientId) {
   if (typeof window === 'undefined') return;
   if (clientId && clientId.trim()) {
-    localStorage.setItem(GOOGLE_CLIENT_ID_KEY, clientId.trim());
+    secureSetItem(GOOGLE_CLIENT_ID_KEY, clientId.trim());
   } else {
-    localStorage.removeItem(GOOGLE_CLIENT_ID_KEY);
+    secureRemoveItem(GOOGLE_CLIENT_ID_KEY);
   }
 }
 
@@ -340,14 +410,14 @@ export function parseJwtPayload(token) {
 export function getStoredUser() {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(USER_SESSION_KEY);
+    const raw = secureGetItem(USER_SESSION_KEY);
     if (!raw) {
       if (typeof window.AndroidAudio?.getNativeGoogleAccount === 'function') {
         const nativeRaw = window.AndroidAudio.getNativeGoogleAccount();
         if (nativeRaw) {
           const parsed = JSON.parse(nativeRaw);
           if (parsed && parsed.id) {
-            localStorage.setItem(USER_SESSION_KEY, JSON.stringify(parsed));
+            secureSetItem(USER_SESSION_KEY, JSON.stringify(parsed));
             return parsed;
           }
         }
@@ -364,20 +434,20 @@ export function getStoredUser() {
       session?.name === 'Google Account' ||
       (session?.id && String(session.id).startsWith('google_oidc_'))
     ) {
-      localStorage.removeItem(USER_SESSION_KEY);
+      secureRemoveItem(USER_SESSION_KEY);
       return null;
     }
 
     // Verify session structure integrity
     if (!session || !session.id || !session.email) {
-      localStorage.removeItem(USER_SESSION_KEY);
+      secureRemoveItem(USER_SESSION_KEY);
       return null;
     }
 
     return session;
   } catch (err) {
     console.error('[Auth Security] Corrupted session discarded:', err);
-    localStorage.removeItem(USER_SESSION_KEY);
+    secureRemoveItem(USER_SESSION_KEY);
     return null;
   }
 }
@@ -403,7 +473,7 @@ export function saveUserSession(profile) {
   };
 
   try {
-    localStorage.setItem(USER_SESSION_KEY, JSON.stringify(sanitizedUser));
+    secureSetItem(USER_SESSION_KEY, JSON.stringify(sanitizedUser));
     // Dispatch custom event for real-time reactive sync across components
     window.dispatchEvent(new CustomEvent('sonicview_auth_change', { detail: sanitizedUser }));
   } catch (err) {
@@ -427,8 +497,8 @@ export function signOutGoogle() {
     if (typeof window.AndroidAudio?.signOutNativeGoogle === 'function') {
       window.AndroidAudio.signOutNativeGoogle();
     }
-    localStorage.removeItem(USER_SESSION_KEY);
-    localStorage.removeItem(GOOGLE_ACCESS_TOKEN_KEY);
+    secureRemoveItem(USER_SESSION_KEY);
+    secureRemoveItem(GOOGLE_ACCESS_TOKEN_KEY);
     window.dispatchEvent(new CustomEvent('sonicview_auth_change', { detail: null }));
   } catch (err) {
     console.error('[Auth Security] Error during sign-out:', err);
