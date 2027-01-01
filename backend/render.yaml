@@ -5,7 +5,7 @@ services:
     region: ohio
     buildCommand: "./build.sh"
     startCommand: "uvicorn main:app --host 0.0.0.0 --port $PORT --workers 2"
-    healthCheckPath: /healthz
+    healthCheckPath: /api/suggest?q=test
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
