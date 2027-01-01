@@ -211,6 +211,7 @@
 
 .sv-nav-cta,
 .sv-site a.sv-nav-cta {
+  gap: 7px;
   background: #ffffff;
   color: #000000;
   box-shadow: 0 8px 24px rgba(255, 255, 255, 0.2);
