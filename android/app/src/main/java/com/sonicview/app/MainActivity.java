@@ -117,12 +117,12 @@ public class MainActivity extends BridgeActivity {
         instance = this;
 
         bridgeHttpClient = new OkHttpClient.Builder()
-            .connectionPool(new ConnectionPool(8, 60, TimeUnit.SECONDS))
+            .connectionPool(new ConnectionPool(12, 5, TimeUnit.MINUTES))
             .pingInterval(15, TimeUnit.SECONDS)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .writeTimeout(9, TimeUnit.SECONDS)
+            .callTimeout(11, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build();

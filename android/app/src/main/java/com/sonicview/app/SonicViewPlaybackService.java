@@ -525,7 +525,7 @@ public class SonicViewPlaybackService extends Service {
         loadSavedClientConfig();
 
         apiHttpClient = new OkHttpClient.Builder()
-            .connectionPool(new ConnectionPool(8, 60, TimeUnit.SECONDS))
+            .connectionPool(new ConnectionPool(12, 5, TimeUnit.MINUTES))
             .pingInterval(15, TimeUnit.SECONDS)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
@@ -561,9 +561,18 @@ public class SonicViewPlaybackService extends Service {
             try {
                 ensureNewPipeInitialized();
             } catch (Throwable ignored) {}
+            // Lightweight DNS/TLS warm-up so the first tap skips cold handshake latency
+            for (String warmUrl : new String[] { "https://music.youtube.com/generate_204", "https://lrclib.net/" }) {
+                try (okhttp3.Response r = apiHttpClient.newCall(
+                        new okhttp3.Request.Builder().url(warmUrl).head().build()
+                ).execute()) {
+                    // Socket warmed and returned to keep-alive pool
+                } catch (Throwable ignored) {}
+            }
         });
 
         streamHttpClient = new OkHttpClient.Builder()
+            .connectionPool(new ConnectionPool(10, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -607,7 +616,7 @@ public class SonicViewPlaybackService extends Service {
         }
 
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(5_000, 120_000, 500, 1_000)
+            .setBufferDurationsMs(5_000, 120_000, 300, 1_000)
             .setTargetBufferBytes(8 * 1024 * 1024)
             .setBackBuffer(20_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)

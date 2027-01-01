@@ -2,6 +2,7 @@
 // Standalone direct client for YouTube Music InnerTube API (Zero Server Needed)
 import { nativeHttpFetch } from './nativeBridge.js';
 import { isPodcastOrNonMusic, isPodcastBrowseId, filterMusicOnly } from './nonMusicFilter.js';
+import { initDB } from './db.js';
 
 const INNERTUBE_API_BASE = 'https://music.youtube.com/youtubei/v1';
 const YT_INNERTUBE_PLAYER = 'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false';
@@ -210,12 +211,65 @@ const FAMOUS_ARTISTS = [
   'shankar ehsaan loy', 'mithoon', 'anuv jain', 'prateek kuhad', 'karan aujla', 'shubh'
 ];
 
-// Bounded 15-minute in-memory search, suggest & radio recommendation caches
+// Bounded 15-minute search, suggest & radio caches (hydrated from IndexedDB kv_store on startup)
 const _searchCache = new Map();
 const _suggestCache = new Map();
 const _releaseYearCache = new Map();
 const _radioCache = new Map();
 const _radioInflight = new Map();
+
+const PERSIST_CACHE_TTL_MS = 15 * 60 * 1000;
+const _persistTimers = new Map();
+
+const _hydrateMap = (targetMap, entries, requireFreshTs = true) => {
+  if (!Array.isArray(entries)) return;
+  const now = Date.now();
+  for (const pair of entries) {
+    if (!Array.isArray(pair) || pair.length !== 2) continue;
+    const [k, v] = pair;
+    if (!k || v == null || targetMap.has(k)) continue;
+    if (requireFreshTs && (!v.ts || now - v.ts > PERSIST_CACHE_TTL_MS)) continue;
+    targetMap.set(k, v);
+  }
+};
+
+const _schedulePersistCache = (storeKey, map, maxEntries = 100) => {
+  if (typeof indexedDB === 'undefined') return;
+  if (_persistTimers.has(storeKey)) return;
+  const timer = setTimeout(() => {
+    _persistTimers.delete(storeKey);
+    try {
+      const entries = Array.from(map.entries()).slice(-maxEntries);
+      initDB()
+        .then((db) => {
+          const tx = db.transaction('kv_store', 'readwrite');
+          tx.objectStore('kv_store').put({ key: storeKey, value: entries, updatedAt: Date.now() });
+        })
+        .catch(() => {});
+    } catch {
+      // Non-fatal persistence failure
+    }
+  }, 800);
+  _persistTimers.set(storeKey, timer);
+};
+
+// Non-blocking startup hydration from existing IndexedDB kv_store (zero schema change)
+if (typeof indexedDB !== 'undefined') {
+  initDB()
+    .then((db) => {
+      const tx = db.transaction('kv_store', 'readonly');
+      const store = tx.objectStore('kv_store');
+      const readKey = (k, cb) => {
+        const req = store.get(k);
+        req.onsuccess = () => cb(req.result?.value);
+      };
+      readKey('yt_cache_search', (v) => _hydrateMap(_searchCache, v, true));
+      readKey('yt_cache_suggest', (v) => _hydrateMap(_suggestCache, v, true));
+      readKey('yt_cache_radio', (v) => _hydrateMap(_radioCache, v, true));
+      readKey('yt_cache_year', (v) => _hydrateMap(_releaseYearCache, v, false));
+    })
+    .catch(() => {});
+}
 
 export function cleanTokens(text) {
   if (!text) return [];
@@ -574,6 +628,7 @@ export async function enrichSearchYearsClient(tracks, _query, _options = {}) {
       if (t.title) {
         _releaseYearCache.set(`${t.title.toLowerCase()}|${(t.artist || '').toLowerCase()}`, t.year);
       }
+      _schedulePersistCache('yt_cache_year', _releaseYearCache, 250);
       return t;
     }
     const cached = _releaseYearCache.get(t.id) ||
@@ -788,7 +843,10 @@ export async function searchYouTubeMusic(query, options = {}) {
 
       if (callerSignal?.aborted) return [];
       if (_searchCache.size >= 200) _searchCache.clear();
-      if (songs.length > 0) _searchCache.set(qClean, { ts: Date.now(), data: songs });
+      if (songs.length > 0) {
+        _searchCache.set(qClean, { ts: Date.now(), data: songs });
+        _schedulePersistCache('yt_cache_search', _searchCache, 80);
+      }
       return songs;
     } catch (err) {
       if (err?.name === 'AbortError' || callerSignal?.aborted) throw err;
@@ -814,7 +872,10 @@ export async function searchYouTubeMusic(query, options = {}) {
         });
         if (cleanData.length > 0) cleanData[0].isTopHit = true;
         if (_searchCache.size >= 200) _searchCache.clear();
-        if (cleanData.length > 0) _searchCache.set(qClean, { ts: Date.now(), data: cleanData });
+        if (cleanData.length > 0) {
+          _searchCache.set(qClean, { ts: Date.now(), data: cleanData });
+          _schedulePersistCache('yt_cache_search', _searchCache, 80);
+        }
         return cleanData;
       }
     }
@@ -1085,6 +1146,7 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
             if (songs.length > 0) {
               if (_radioCache.size >= 120) _radioCache.clear();
               _radioCache.set(videoId, { ts: Date.now(), data: [...songs] });
+              _schedulePersistCache('yt_cache_radio', _radioCache, 60);
             }
           }).catch(() => {});
           if (songs.length > 0) return songs;
@@ -1095,6 +1157,7 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
         if (songs.length > 0) {
           if (_radioCache.size >= 120) _radioCache.clear();
           _radioCache.set(videoId, { ts: Date.now(), data: songs });
+          _schedulePersistCache('yt_cache_radio', _radioCache, 60);
           return songs;
         }
       }
@@ -1160,6 +1223,7 @@ export async function fetchSearchSuggestionsClient(query, options = {}) {
         if (Array.isArray(sugs) && sugs.length > 0) {
           if (_suggestCache.size >= 200) _suggestCache.clear();
           _suggestCache.set(key, { ts: Date.now(), data: sugs });
+          _schedulePersistCache('yt_cache_suggest', _suggestCache, 100);
           return sugs;
         }
       }
@@ -1180,6 +1244,7 @@ export async function fetchSearchSuggestionsClient(query, options = {}) {
       if (sugs.length > 0) {
         if (_suggestCache.size >= 200) _suggestCache.clear();
         _suggestCache.set(key, { ts: Date.now(), data: sugs });
+        _schedulePersistCache('yt_cache_suggest', _suggestCache, 100);
       }
       return sugs;
     }
@@ -1249,14 +1314,16 @@ function prioritizeAudioFormats(formats, quality = 'high') {
   return out;
 }
 
-async function probeClientStreamMidPlayable(url, userAgent) {
+async function probeClientStreamMidPlayable(url, userAgent, callerSignal) {
   if (typeof window === 'undefined' || typeof window.AndroidAudio?.httpRequestAsync !== 'function') {
     return true;
   }
+  if (callerSignal?.aborted) return false;
+  const { signal, cleanup } = createCombinedSignal(callerSignal, 3000);
   try {
     const res = await nativeHttpFetch(url, {
       method: 'GET',
-      signal: AbortSignal.timeout(4000),
+      signal,
       headers: {
         'User-Agent': userAgent,
         Range: 'bytes=524288-526335'
@@ -1265,6 +1332,8 @@ async function probeClientStreamMidPlayable(url, userAgent) {
     return res.status === 200 || res.status === 206 || res.status === 416;
   } catch {
     return false;
+  } finally {
+    cleanup();
   }
 }
 
@@ -1387,9 +1456,8 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
     }
   ];
 
-  for (const attempt of clientAttempts) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
+  const runSingleAttempt = async (attempt, controller) => {
+    const timeoutId = setTimeout(() => controller.abort(), 2800);
     try {
       const res = await nativeHttpFetch(attempt.endpoint, {
         method: 'POST',
@@ -1406,9 +1474,9 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
           ...(attempt.extraBody || {})
         })
       });
-      if (!res.ok) continue;
+      if (!res.ok) return null;
       const data = await res.json();
-      if (data?.playabilityStatus?.status !== 'OK') continue;
+      if (data?.playabilityStatus?.status !== 'OK') return null;
 
       const sd = data?.streamingData;
       const formats = [
@@ -1416,18 +1484,95 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
         ...(Array.isArray(sd?.formats) ? sd.formats : [])
       ];
       const candidates = prioritizeAudioFormats(formats, quality).slice(0, 4);
-      for (const fmt of candidates) {
-        if (await probeClientStreamMidPlayable(fmt.url, attempt.ua)) {
+      if (candidates.length === 0) return null;
+
+      // Probe top 2 format candidates in parallel first for faster cold start
+      const topTwo = candidates.slice(0, 2);
+      const topHit = await new Promise((resolve) => {
+        let pending = topTwo.length;
+        let done = false;
+        for (const fmt of topTwo) {
+          probeClientStreamMidPlayable(fmt.url, attempt.ua, controller.signal)
+            .then((ok) => {
+              if (!done && ok) {
+                done = true;
+                resolve(fmt.url);
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              pending--;
+              if (!done && pending <= 0) {
+                done = true;
+                resolve(null);
+              }
+            });
+        }
+      });
+      if (topHit) return topHit;
+
+      for (const fmt of candidates.slice(2)) {
+        if (controller.signal.aborted) return null;
+        if (await probeClientStreamMidPlayable(fmt.url, attempt.ua, controller.signal)) {
           return fmt.url;
         }
       }
+      return null;
     } catch {
-      // Try next InnerTube client
+      return null;
     } finally {
       clearTimeout(timeoutId);
     }
-  }
-  return null;
+  };
+
+  // Staggered hedging: start VISIONOS at 0ms, ANDROID at 350ms, IOS & ANDROID_VR at 900ms; cancel losers on first hit
+  const hedgeDelays = [0, 350, 900, 900];
+  const controllers = clientAttempts.map(() => new AbortController());
+  const timers = [];
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let remaining = clientAttempts.length;
+
+    const cleanupAll = () => {
+      for (const t of timers) clearTimeout(t);
+      for (const c of controllers) {
+        try { c.abort(); } catch { /* ignore abort errors */ }
+      }
+    };
+
+    const finish = (url) => {
+      if (settled) return;
+      if (url) {
+        settled = true;
+        cleanupAll();
+        resolve(url);
+      } else {
+        remaining--;
+        if (remaining <= 0) {
+          settled = true;
+          cleanupAll();
+          resolve(null);
+        }
+      }
+    };
+
+    clientAttempts.forEach((attempt, idx) => {
+      const delay = hedgeDelays[idx] ?? 900;
+      const launch = () => {
+        if (settled) {
+          finish(null);
+          return;
+        }
+        runSingleAttempt(attempt, controllers[idx]).then(finish).catch(() => finish(null));
+      };
+      if (delay === 0) {
+        launch();
+      } else {
+        timers.push(setTimeout(launch, delay));
+      }
+    });
+  });
 }
 
 /**

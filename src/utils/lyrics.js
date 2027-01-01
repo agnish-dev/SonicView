@@ -26,7 +26,7 @@ function _anyExternalProviderCoolingDown() {
   return false;
 }
 
-async function _providerFetchJson(providerKey, url, { headers = {}, timeoutMs = 3500 } = {}) {
+async function _providerFetchJson(providerKey, url, { headers = {}, timeoutMs = 2600 } = {}) {
   if (_isProviderCoolingDown(providerKey)) return null;
   const res = await nativeHttpFetch(url, {
     headers: {
@@ -550,10 +550,10 @@ async function fetchLrclibSynced(cleanTitle, cleanArtist, durationSec, matchCont
   const targetArtists = matchContext.targetArtists || splitArtistTokens(cleanArtist);
   const rawTitle = matchContext.rawTitle || cleanTitle;
 
-  try {
+  const tryExactGet = async () => {
     let getUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`;
     if (durationSec > 0) getUrl += `&duration=${durationSec}`;
-    const data = await _providerFetchJson('lrclib', getUrl, { timeoutMs: 3500 });
+    const data = await _providerFetchJson('lrclib', getUrl, { timeoutMs: 2500 });
     if (data?.syncedLyrics) {
       const titleOk = !data.trackName || getTitleMatchScore(data.trackName, cleanTitle, rawTitle) >= 50;
       const durOk = !durationSec || !data.duration || Math.abs(data.duration - durationSec) <= 22;
@@ -564,11 +564,12 @@ async function fetchLrclibSynced(cleanTitle, cleanArtist, durationSec, matchCont
         }
       }
     }
-  } catch {}
+    return null;
+  };
 
-  try {
+  const trySearch = async () => {
     const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`.trim())}`;
-    const results = await _providerFetchJson('lrclib', searchUrl, { timeoutMs: 3500 });
+    const results = await _providerFetchJson('lrclib', searchUrl, { timeoutMs: 2500 });
     if (Array.isArray(results) && results.length > 0) {
       let best = null;
       let bestScore = -1;
@@ -590,9 +591,58 @@ async function fetchLrclibSynced(cleanTitle, cleanArtist, durationSec, matchCont
         }
       }
     }
-  } catch {}
+    return null;
+  };
 
-  return null;
+  // Hedge: start exact /get immediately; if still unresolved after 250ms, run /search in parallel
+  return new Promise((resolve) => {
+    let settled = false;
+    let remaining = 2;
+    let hedgeTimer = null;
+
+    const finish = (val) => {
+      if (settled) return;
+      if (val) {
+        settled = true;
+        if (hedgeTimer) clearTimeout(hedgeTimer);
+        resolve(val);
+      } else {
+        remaining--;
+        if (remaining <= 0) {
+          settled = true;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          resolve(null);
+        }
+      }
+    };
+
+    const launchSearch = () => {
+      hedgeTimer = null;
+      if (settled) return;
+      trySearch().then(finish).catch(() => finish(null));
+    };
+
+    hedgeTimer = setTimeout(launchSearch, 250);
+    tryExactGet()
+      .then((hit) => {
+        if (hit) {
+          finish(hit);
+        } else {
+          if (hedgeTimer) {
+            clearTimeout(hedgeTimer);
+            launchSearch();
+          }
+          finish(null);
+        }
+      })
+      .catch(() => {
+        if (hedgeTimer) {
+          clearTimeout(hedgeTimer);
+          launchSearch();
+        }
+        finish(null);
+      });
+  });
 }
 
 async function fetchLrclibStrictTitleFallback(cleanTitle, durationSec, matchContext = {}) {
@@ -609,7 +659,7 @@ async function fetchLrclibStrictTitleFallback(cleanTitle, durationSec, matchCont
     if (cleanAlbum.length >= 3) {
       url += `&q=${encodeURIComponent(`${cleanTitle} ${matchContext.cleanAlbum}`.trim())}`;
     }
-    const results = await _providerFetchJson('lrclib', url, { timeoutMs: 3500 });
+    const results = await _providerFetchJson('lrclib', url, { timeoutMs: 2500 });
     if (!Array.isArray(results) || results.length === 0) return null;
 
     let best = null;
@@ -657,7 +707,7 @@ async function fetchLyricsPlusSynced(cleanTitle, cleanArtist, durationSec, match
   try {
     let url = `https://lyricsplus.binimum.org/v2/lyrics/get?title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(cleanArtist || '')}`;
     if (durationSec > 0) url += `&duration=${durationSec}`;
-    const data = await _providerFetchJson('lyricsplus', url, { timeoutMs: 3800 });
+    const data = await _providerFetchJson('lyricsplus', url, { timeoutMs: 2800 });
     if (data) {
       const metaTitle = data?.selectedSongMetadata?.title;
       if (metaTitle && getTitleMatchScore(metaTitle, cleanTitle, rawTitle) < 50) {
@@ -677,7 +727,7 @@ async function fetchBetterLyricsSynced(cleanTitle, cleanArtist, durationSec) {
   try {
     let url = `https://lyrics-api.boidu.dev/getLyrics?s=${encodeURIComponent(cleanTitle)}&a=${encodeURIComponent(cleanArtist)}`;
     if (durationSec > 0) url += `&d=${durationSec}`;
-    const data = await _providerFetchJson('betterlyrics', url, { timeoutMs: 3500 });
+    const data = await _providerFetchJson('betterlyrics', url, { timeoutMs: 2500 });
     if (!data) return null;
 
     if (typeof data.ttml === 'string' && data.ttml.length > 20) {
@@ -704,7 +754,7 @@ async function fetchKugouSynced(cleanTitle, cleanArtist, durationSec, matchConte
     const keyword = cleanArtist ? `${cleanArtist} - ${cleanTitle}` : cleanTitle;
     const durMsParam = durationSec > 0 ? `&duration=${durationSec * 1000}` : '';
     const searchUrl = `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(keyword)}${durMsParam}`;
-    const searchData = await _providerFetchJson('kugou', searchUrl, { timeoutMs: 3500 });
+    const searchData = await _providerFetchJson('kugou', searchUrl, { timeoutMs: 2500 });
     const candidates = Array.isArray(searchData?.candidates) ? searchData.candidates : [];
     if (candidates.length === 0) return null;
 
@@ -724,7 +774,7 @@ async function fetchKugouSynced(cleanTitle, cleanArtist, durationSec, matchConte
     if (!picked) return null;
 
     const dlUrl = `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(picked.id)}&accesskey=${encodeURIComponent(picked.accesskey)}&fmt=lrc`;
-    const dlData = await _providerFetchJson('kugou', dlUrl, { timeoutMs: 3500 });
+    const dlData = await _providerFetchJson('kugou', dlUrl, { timeoutMs: 2500 });
     if (!dlData?.content) return null;
 
     const lrcText = decodeBase64Utf8(dlData.content);
@@ -747,7 +797,7 @@ async function fetchNeteaseSynced(cleanTitle, cleanArtist, durationSec, matchCon
       'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36'
     };
     const searchUrl = `https://music.163.com/api/search/get/web?s=${encodeURIComponent(q)}&type=1&limit=5`;
-    const searchData = await _providerFetchJson('netease', searchUrl, { headers, timeoutMs: 3500 });
+    const searchData = await _providerFetchJson('netease', searchUrl, { headers, timeoutMs: 2500 });
     const songs = Array.isArray(searchData?.result?.songs) ? searchData.result.songs : [];
     if (songs.length === 0) return null;
 
@@ -768,7 +818,7 @@ async function fetchNeteaseSynced(cleanTitle, cleanArtist, durationSec, matchCon
     if (!picked) return null;
 
     const lyricUrl = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(picked.id)}&lv=1&kv=1&tv=-1`;
-    const lyricData = await _providerFetchJson('netease', lyricUrl, { headers, timeoutMs: 3500 });
+    const lyricData = await _providerFetchJson('netease', lyricUrl, { headers, timeoutMs: 2500 });
     const rawLrc = lyricData?.lrc?.lyric;
     if (!rawLrc) return null;
 
@@ -853,41 +903,7 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
   };
 
   const work = (async () => {
-    // 1. Google CDN Primary (infinite scale): YouTube Music timedLyricsModel (synced only)
-    if (trackId) {
-      try {
-        const ytLyrics = await fetchYTMusicLyricsClient(trackId);
-        if (ytLyrics?.hasTimestamps && hasUsableSyncedLines(ytLyrics.lyrics)) {
-          return cacheAndReturn({
-            hasTimestamps: true,
-            lyrics: buildWordTimings(ytLyrics.lyrics),
-            source: ytLyrics.source || 'ytmusic_synced'
-          });
-        }
-      } catch {}
-
-      // 2. Google CDN Secondary (infinite scale): YouTube Manual Video Captions (timed XML)
-      try {
-        const capLyrics = await fetchYouTubeCaptionsLyricsClient(trackId);
-        if (capLyrics?.hasTimestamps && hasUsableSyncedLines(capLyrics.lyrics)) {
-          return cacheAndReturn({
-            hasTimestamps: true,
-            lyrics: buildWordTimings(capLyrics.lyrics),
-            source: 'yt_captions'
-          });
-        }
-      } catch {}
-    }
-
-    // 3. Primary third-party synced (LRCLIB first to protect downstream community APIs at scale)
-    try {
-      const lrclibHit = await fetchLrclibSynced(cleanTitle, cleanArtist, durationSec, matchContext);
-      if (lrclibHit?.hasTimestamps && hasUsableSyncedLines(lrclibHit.lyrics)) {
-        return cacheAndReturn(lrclibHit);
-      }
-    } catch {}
-
-    // 4. Staged parallel synced fallbacks (fast response + isolated per-provider cooldowns)
+    // 1-2. Google CDN Primary & Secondary in parallel (infinite scale), with hedged LRCLIB overlap
     const runSyncedRace = (attempts) => new Promise((resolve) => {
       let pending = attempts.length;
       let resolved = false;
@@ -914,6 +930,66 @@ export async function fetchLyricsClient(trackOrTitle, maybeArtistOrApiBase, mayb
           });
       }
     });
+
+    if (trackId) {
+      let lrclibPromise = null;
+      const startLrclibOnce = () => {
+        if (!lrclibPromise) {
+          lrclibPromise = fetchLrclibSynced(cleanTitle, cleanArtist, durationSec, matchContext).catch(() => null);
+        }
+        return lrclibPromise;
+      };
+      // If neither Google CDN provider responds within 350ms, overlap LRCLIB to eliminate waterfall delay
+      const lrclibTimer = setTimeout(startLrclibOnce, 350);
+
+      const cdnHit = await runSyncedRace([
+        async () => {
+          const ytLyrics = await fetchYTMusicLyricsClient(trackId);
+          if (ytLyrics?.hasTimestamps && hasUsableSyncedLines(ytLyrics.lyrics)) {
+            return {
+              hasTimestamps: true,
+              lyrics: buildWordTimings(ytLyrics.lyrics),
+              source: ytLyrics.source || 'ytmusic_synced'
+            };
+          }
+          return null;
+        },
+        async () => {
+          const capLyrics = await fetchYouTubeCaptionsLyricsClient(trackId);
+          if (capLyrics?.hasTimestamps && hasUsableSyncedLines(capLyrics.lyrics)) {
+            return {
+              hasTimestamps: true,
+              lyrics: buildWordTimings(capLyrics.lyrics),
+              source: 'yt_captions'
+            };
+          }
+          return null;
+        }
+      ]);
+
+      clearTimeout(lrclibTimer);
+      if (cdnHit) {
+        return cacheAndReturn(cdnHit);
+      }
+
+      // 3. Await already-hedged LRCLIB promise
+      try {
+        const lrclibHit = await startLrclibOnce();
+        if (lrclibHit?.hasTimestamps && hasUsableSyncedLines(lrclibHit.lyrics)) {
+          return cacheAndReturn(lrclibHit);
+        }
+      } catch {}
+    } else {
+      // No trackId: go straight to LRCLIB
+      try {
+        const lrclibHit = await fetchLrclibSynced(cleanTitle, cleanArtist, durationSec, matchContext);
+        if (lrclibHit?.hasTimestamps && hasUsableSyncedLines(lrclibHit.lyrics)) {
+          return cacheAndReturn(lrclibHit);
+        }
+      } catch {}
+    }
+
+    // 4. Staged parallel synced fallbacks (fast response + isolated per-provider cooldowns)
 
     const wordSyncedHit = await runSyncedRace([
       () => fetchLyricsPlusSynced(cleanTitle, cleanArtist, durationSec, matchContext),

@@ -105,6 +105,8 @@ export const hydrateStorageFromIDB = async () => {
     let updatedStats = false;
     for (const row of rows) {
       if (!row?.key || row.value === undefined) continue;
+      // Keep large volatile YouTube caches strictly in IndexedDB, never localStorage
+      if (row.key.startsWith('yt_cache_')) continue;
       if (!localStorage.getItem(row.key)) {
         _kvMemoryCache.set(row.key, row.value);
         try {
