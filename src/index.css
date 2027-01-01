@@ -2433,7 +2433,11 @@ img.canvas-iframe {
   contain: layout style paint;
   content-visibility: auto;
   contain-intrinsic-size: auto 60px;
-  transition: background-color 0.2s ease, border-color 0.2s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.sonicview-list-item:active {
+  transform: scale(0.985);
 }
 
 .sonicview-list-item:hover {

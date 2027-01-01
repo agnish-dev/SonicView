@@ -1379,11 +1379,31 @@ async function getYouTubeVisitorData() {
  * Resolves a direct progressive/adaptive CDN audio URL directly via YouTube InnerTube /player
  * Runs on-device using the user's own IP (Zero server load, 1M+ scalable)
  */
+export function getEffectiveAudioQuality(requestedQuality = 'high') {
+  try {
+    const conn = typeof navigator !== 'undefined'
+      ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection)
+      : null;
+    if (!conn) return requestedQuality;
+    if (conn.saveData) return 'low';
+    const eff = String(conn.effectiveType || '').toLowerCase();
+    const downlink = Number(conn.downlink) || 0;
+    if (eff === 'slow-2g' || eff === '2g') return 'low';
+    if ((eff === '3g' || (downlink > 0 && downlink < 1.5)) && requestedQuality === 'high') {
+      return 'good';
+    }
+  } catch {
+    // Fallback cleanly to user-selected quality if Network Information API is unavailable
+  }
+  return requestedQuality;
+}
+
 export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'high') {
   if (!videoId || typeof videoId !== 'string' || videoId.startsWith('jiosaavn:') || videoId.startsWith('local_')) {
     return null;
   }
 
+  const effectiveQuality = getEffectiveAudioQuality(quality);
   const cfg = getDynamicClientConfig();
   syncRemoteClientConfig().catch(() => {});
   const visitorData = await getYouTubeVisitorData();
@@ -1483,7 +1503,7 @@ export async function fetchDirectYouTubePlayerStreamClient(videoId, quality = 'h
         ...(Array.isArray(sd?.adaptiveFormats) ? sd.adaptiveFormats : []),
         ...(Array.isArray(sd?.formats) ? sd.formats : [])
       ];
-      const candidates = prioritizeAudioFormats(formats, quality).slice(0, 4);
+      const candidates = prioritizeAudioFormats(formats, effectiveQuality).slice(0, 4);
       if (candidates.length === 0) return null;
 
       // Probe top 2 format candidates in parallel first for faster cold start

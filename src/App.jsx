@@ -1351,6 +1351,7 @@ function App({ onCloseWeb } = {}) {
   const handleToggleFavorite = (track, e) => {
     if (e) e.stopPropagation();
     if (!track || !track.id) return;
+    try { navigator.vibrate?.(10); } catch {}
     toggleFavorite(track);
     setFavorites(getFavorites());
   };
@@ -2197,6 +2198,8 @@ function App({ onCloseWeb } = {}) {
   const [isPlayerSwiping, setIsPlayerSwiping] = useState(false);
   const [trackTransition, setTrackTransition] = useState({ key: 0, phase: 'idle', dir: null });
   const playerSwipeRef = useRef({ startX: 0, startY: 0, swiped: false, suppressClick: false });
+  const fullPlayerDismissRef = useRef({ startX: 0, startY: 0, active: false });
+  const [fullPlayerDragY, setFullPlayerDragY] = useState(0);
   const miniWheelRef = useRef({
     sumX: 0,
     sumY: 0,
@@ -5655,7 +5658,11 @@ function App({ onCloseWeb } = {}) {
           ref={fullPlayerRef}
           className="full-player-modal"
           onPointerDown={handleFullPlayerPointerDown}
-          style={{ backgroundColor: appSettings.theme === 'light' ? 'var(--bg-color)' : (appSettings.pureAmoledPlayer ? '#000000' : '#070709') }}
+          style={{
+            backgroundColor: appSettings.theme === 'light' ? 'var(--bg-color)' : (appSettings.pureAmoledPlayer ? '#000000' : '#070709'),
+            transform: fullPlayerDragY > 0 ? `translate3d(0, ${fullPlayerDragY}px, 0)` : undefined,
+            transition: fullPlayerDragY > 0 ? 'none' : 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)'
+          }}
         >
           {/* SonicView Fluid Liquid Glow Background */}
           <div className="canvas-video-container">
@@ -5675,7 +5682,39 @@ function App({ onCloseWeb } = {}) {
           <div className="canvas-overlay"></div>
 
           {/* Responsive Top Header Bar (Zero overlap on narrow mobile screens) */}
-          <div className="full-player-topbar">
+          <div
+            className="full-player-topbar"
+            onTouchStart={(e) => {
+              const t = e.touches?.[0];
+              if (!t) return;
+              fullPlayerDismissRef.current = { startX: t.clientX, startY: t.clientY, active: true };
+            }}
+            onTouchMove={(e) => {
+              const st = fullPlayerDismissRef.current;
+              if (!st.active) return;
+              const t = e.touches?.[0];
+              if (!t) return;
+              const dy = t.clientY - st.startY;
+              const dx = Math.abs(t.clientX - st.startX);
+              if (dy > 8 && dy > dx * 1.2) {
+                setFullPlayerDragY(Math.min(180, dy));
+              }
+            }}
+            onTouchEnd={() => {
+              const st = fullPlayerDismissRef.current;
+              st.active = false;
+              if (fullPlayerDragY >= 64) {
+                setFullPlayerDragY(0);
+                setShowFullPlayer(false);
+              } else if (fullPlayerDragY !== 0) {
+                setFullPlayerDragY(0);
+              }
+            }}
+            onTouchCancel={() => {
+              fullPlayerDismissRef.current.active = false;
+              setFullPlayerDragY(0);
+            }}
+          >
             <button 
               className="full-player-close" 
               onClick={() => setShowFullPlayer(false)} 
