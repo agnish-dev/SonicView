@@ -19,6 +19,8 @@ import imageio_ffmpeg
 import base64
 import urllib.parse
 import json
+import ipaddress
+import socket
 
 load_dotenv()
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
@@ -40,13 +42,84 @@ os.environ["PATH"] += os.pathsep + ffmpeg_dir
 
 app = FastAPI()
 
+_DEFAULT_ALLOWED_ORIGINS = [
+    "https://sonic-view-gray.vercel.app",
+    "https://localhost",
+    "http://localhost",
+    "http://localhost:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:8000",
+    "capacitor://localhost",
+]
+_extra_origins = [
+    o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()
+]
+_ALLOWED_ORIGINS = list(dict.fromkeys(_DEFAULT_ALLOWED_ORIGINS + _extra_origins))
+_ALLOWED_ORIGIN_SET = set(_ALLOWED_ORIGINS)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "HEAD", "OPTIONS"],
+    allow_headers=["Range", "Accept", "Content-Type"],
 )
+
+_ALLOWED_PROXY_HOST_SUFFIXES = (
+    ".googlevideo.com",
+    ".youtube.com",
+    ".youtube-nocookie.com",
+    ".ytimg.com",
+    ".ggpht.com",
+    ".googleusercontent.com",
+)
+_ALLOWED_PROXY_HOSTS = {
+    "googlevideo.com",
+    "youtube.com",
+    "youtube-nocookie.com",
+}
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+        return not (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    except ValueError:
+        return False
+
+async def _validate_proxy_url(raw_url: str) -> str:
+    if not raw_url or len(raw_url) > 4096:
+        raise HTTPException(status_code=400, detail="Invalid stream URL.")
+    parsed = urllib.parse.urlparse(raw_url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Only HTTPS media URLs are allowed.")
+    host = parsed.hostname.lower().rstrip(".")
+    if host not in _ALLOWED_PROXY_HOSTS and not any(host.endswith(s) for s in _ALLOWED_PROXY_HOST_SUFFIXES):
+        raise HTTPException(status_code=403, detail="Blocked untrusted upstream host.")
+    # Reject direct IP literals and verify resolved DNS records are public IPs only (SSRF guard)
+    try:
+        ipaddress.ip_address(host)
+        raise HTTPException(status_code=403, detail="Direct IP URLs are not allowed.")
+    except ValueError:
+        pass
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.run_in_executor(None, lambda: socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM))
+    except socket.gaierror:
+        raise HTTPException(status_code=502, detail="Could not resolve upstream host.")
+    if not infos:
+        raise HTTPException(status_code=502, detail="Could not resolve upstream host.")
+    for info in infos:
+        ip_str = info[4][0]
+        if not _is_public_ip(ip_str):
+            raise HTTPException(status_code=403, detail="Blocked non-public upstream address.")
+    return raw_url
 
 ytmusic = YTMusic()
 
@@ -951,6 +1024,8 @@ _GLOBAL_YDL = yt_dlp.YoutubeDL(_YDL_OPTS)
 
 @app.api_route("/api/proxy_stream", methods=["GET", "HEAD"])
 async def proxy_stream(request: Request, url: str):
+    current_url = await _validate_proxy_url(url)
+
     headers = {"User-Agent": "Mozilla/5.0"}
     range_header = request.headers.get("range")
     if range_header:
@@ -959,16 +1034,34 @@ async def proxy_stream(request: Request, url: str):
         headers["Range"] = "bytes=0-1"
 
     client = _get_stream_proxy_client()
-    # Upstream CDN drops raw HEAD requests; always send GET with Range upstream
-    req = client.build_request("GET", url, headers=headers)
-    r = await client.send(req, stream=True, follow_redirects=True)
+    r = None
+    # Upstream CDN drops raw HEAD requests; always send GET with Range upstream.
+    # Follow redirects manually so every hop passes SSRF/host validation.
+    for _ in range(4):
+        req = client.build_request("GET", current_url, headers=headers)
+        r = await client.send(req, stream=True, follow_redirects=False)
+        if r.status_code in (301, 302, 303, 307, 308):
+            location = r.headers.get("location")
+            await r.aclose()
+            r = None
+            if not location:
+                raise HTTPException(status_code=502, detail="Empty upstream redirect.")
+            next_url = urllib.parse.urljoin(current_url, location)
+            current_url = await _validate_proxy_url(next_url)
+            continue
+        break
+    if r is None:
+        raise HTTPException(status_code=502, detail="Too many upstream redirects.")
 
     resp_headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "*",
         "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
-        "Accept-Ranges": "bytes"
+        "Accept-Ranges": "bytes",
+        "Vary": "Origin",
     }
+    origin = request.headers.get("origin", "")
+    if origin in _ALLOWED_ORIGIN_SET:
+        resp_headers["Access-Control-Allow-Origin"] = origin
+        resp_headers["Access-Control-Allow-Headers"] = "Range, Accept, Content-Type"
     for k, v in r.headers.items():
         if k.lower() in ["content-type", "content-length", "content-range", "accept-ranges"]:
             resp_headers[k] = v

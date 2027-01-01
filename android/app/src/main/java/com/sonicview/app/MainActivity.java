@@ -125,6 +125,10 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         instance = this;
 
+        // Disable WebView Chrome DevTools remote debugging in release builds
+        boolean isDebuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        WebView.setWebContentsDebuggingEnabled(isDebuggable);
+
         bridgeHttpClient = new OkHttpClient.Builder()
             .connectionPool(new ConnectionPool(12, 5, TimeUnit.MINUTES))
             .pingInterval(15, TimeUnit.SECONDS)
