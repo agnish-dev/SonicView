@@ -230,6 +230,11 @@ public class SonicViewPlaybackService extends Service {
     private volatile String attachedNextVideoId = "";
 
     private ExoPlayer player;
+    private ExoPlayer crossfadePlayer;
+    private DataSource.Factory activeMediaDataSourceFactory;
+    private AudioAttributes activeAudioAttributes;
+    private volatile String crossfadeActiveVideoId = "";
+    private volatile boolean crossfadeOverlapActive = false;
     private MediaSession mediaSession;
     private OkHttpClient streamHttpClient;
     private OkHttpClient apiHttpClient;
@@ -413,27 +418,102 @@ public class SonicViewPlaybackService extends Service {
             cachedIsPlaying = player.isPlaying();
             cachedIsBuffering = player.getPlaybackState() == Player.STATE_BUFFERING;
 
-            // Gentle volume crossfade ramp (fade-in start & fade-out tail) when enabled
+            // Equal-power dual-player overlapping crossfade when enabled (>0.5s)
             double cfSec = crossfadeSec;
             if (cfSec > 0.5 && cachedIsPlaying && dur > (long) (cfSec * 1000.0) + 3000L && pos >= 0) {
                 long fadeInMs = (long) Math.min(2000.0, cfSec * 500.0);
                 long fadeOutMs = (long) (cfSec * 1000.0);
                 long remMs = dur - pos;
-                float targetVol = 1.0f;
-                if (pos < fadeInMs && fadeInMs > 0) {
-                    targetVol = Math.min(1.0f, Math.max(0.08f, (float) pos / (float) fadeInMs));
-                } else if (remMs > 0 && remMs < fadeOutMs && fadeOutMs > 0) {
-                    targetVol = Math.max(0.05f, (float) remMs / (float) fadeOutMs);
+                if (remMs > 0 && remMs < fadeOutMs && fadeOutMs > 0) {
+                    float progress = Math.max(0.0f, Math.min(1.0f, 1.0f - ((float) remMs / (float) fadeOutMs)));
+                    float outVol = Math.max(0.04f, (float) Math.cos(progress * Math.PI * 0.5));
+                    float inVol = Math.max(0.04f, (float) Math.sin(progress * Math.PI * 0.5));
+                    // Lazily start secondary ExoPlayer on the already-attached next track for true DJ-style overlap
+                    if (!crossfadeOverlapActive && !attachedNextVideoId.isEmpty() && !"one".equals(repeatMode)) {
+                        try {
+                            int curIdx = player.getCurrentMediaItemIndex();
+                            if (curIdx >= 0 && curIdx + 1 < player.getMediaItemCount() && activeMediaDataSourceFactory != null && activeAudioAttributes != null) {
+                                MediaItem nextItem = player.getMediaItemAt(curIdx + 1);
+                                if (nextItem != null && nextItem.mediaId != null && !nextItem.mediaId.isEmpty()) {
+                                    releaseCrossfadePlayer();
+                                    crossfadePlayer = new ExoPlayer.Builder(this)
+                                        .setMediaSourceFactory(new DefaultMediaSourceFactory(activeMediaDataSourceFactory))
+                                        .setAudioAttributes(activeAudioAttributes, false)
+                                        .setWakeMode(C.WAKE_MODE_NETWORK)
+                                        .build();
+                                    crossfadePlayer.setVolume(inVol * computeTrackNormMultiplier(nextItem.mediaId));
+                                    crossfadePlayer.setMediaItem(nextItem);
+                                    crossfadePlayer.prepare();
+                                    crossfadePlayer.play();
+                                    crossfadeActiveVideoId = nextItem.mediaId;
+                                    crossfadeOverlapActive = true;
+                                }
+                            }
+                        } catch (Throwable t) {
+                            releaseCrossfadePlayer();
+                        }
+                    }
+                    if (crossfadeOverlapActive && crossfadePlayer != null) {
+                        try {
+                            crossfadePlayer.setVolume(Math.max(0.04f, Math.min(1.0f, inVol * computeTrackNormMultiplier(crossfadeActiveVideoId))));
+                        } catch (Throwable ignored) {}
+                    }
+                    if (Math.abs(outVol - currentFadeVolume) >= 0.02f) {
+                        currentFadeVolume = outVol;
+                        player.setVolume(Math.max(0.04f, Math.min(1.0f, outVol * currentNormVolumeMultiplier)));
+                    }
+                } else {
+                    if (crossfadeOverlapActive) {
+                        releaseCrossfadePlayer();
+                    }
+                    float targetVol = 1.0f;
+                    if (pos < fadeInMs && fadeInMs > 0) {
+                        targetVol = Math.min(1.0f, Math.max(0.08f, (float) pos / (float) fadeInMs));
+                    }
+                    if (Math.abs(targetVol - currentFadeVolume) >= 0.02f) {
+                        currentFadeVolume = targetVol;
+                        player.setVolume(Math.max(0.05f, Math.min(1.0f, targetVol * currentNormVolumeMultiplier)));
+                    }
                 }
-                if (Math.abs(targetVol - currentFadeVolume) >= 0.02f) {
-                    currentFadeVolume = targetVol;
-                    player.setVolume(Math.max(0.05f, Math.min(1.0f, targetVol * currentNormVolumeMultiplier)));
+            } else {
+                if (crossfadeOverlapActive) {
+                    releaseCrossfadePlayer();
                 }
-            } else if (Math.abs(currentFadeVolume - 1.0f) >= 0.01f) {
-                currentFadeVolume = 1.0f;
-                player.setVolume(Math.max(0.05f, Math.min(1.0f, currentNormVolumeMultiplier)));
+                if (Math.abs(currentFadeVolume - 1.0f) >= 0.01f) {
+                    currentFadeVolume = 1.0f;
+                    player.setVolume(Math.max(0.05f, Math.min(1.0f, currentNormVolumeMultiplier)));
+                }
             }
         } catch (Exception ignored) {}
+    }
+
+    private float computeTrackNormMultiplier(String videoId) {
+        if (!normalizationEnabled || videoId == null || videoId.isEmpty()) return 1.0f;
+        Double ldb = trackLoudnessDbMap.get(videoId);
+        if (ldb == null || !Double.isFinite(ldb)) return 1.0f;
+        double deltaDb = -ldb;
+        if (deltaDb < -0.2) {
+            return Math.max(0.35f, Math.min(1.0f, (float) Math.pow(10.0, deltaDb / 20.0)));
+        }
+        return 1.0f;
+    }
+
+    private void releaseCrossfadePlayer() {
+        crossfadeOverlapActive = false;
+        crossfadeActiveVideoId = "";
+        ExoPlayer cf = crossfadePlayer;
+        crossfadePlayer = null;
+        if (cf != null) {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                try { cf.stop(); } catch (Throwable ignored) {}
+                try { cf.release(); } catch (Throwable ignored) {}
+            } else {
+                mainHandler.post(() -> {
+                    try { cf.stop(); } catch (Throwable ignored) {}
+                    try { cf.release(); } catch (Throwable ignored) {}
+                });
+            }
+        }
     }
 
     private void startStateSyncLoop() {
@@ -684,6 +764,8 @@ public class SonicViewPlaybackService extends Service {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .setUsage(C.USAGE_MEDIA)
             .build();
+        this.activeMediaDataSourceFactory = mediaDataSourceFactory;
+        this.activeAudioAttributes = audioAttributes;
 
         DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this) {
             @Nullable
@@ -818,8 +900,19 @@ public class SonicViewPlaybackService extends Service {
                 cachedDurationMs = dur > 0 ? dur : 0;
                 cachedIsPlaying = true;
                 cachedIsBuffering = player != null && player.getPlaybackState() == Player.STATE_BUFFERING;
+                boolean seamlesslyHandedOff = false;
+                if (crossfadeOverlapActive && crossfadePlayer != null && newId.equals(crossfadeActiveVideoId)) {
+                    try {
+                        long overlapPos = crossfadePlayer.getCurrentPosition();
+                        if (overlapPos > 100L && player != null) {
+                            player.seekTo(overlapPos);
+                            seamlesslyHandedOff = true;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                releaseCrossfadePlayer();
                 if (player != null) {
-                    currentFadeVolume = crossfadeSec > 0.5 ? 0.08f : 1.0f;
+                    currentFadeVolume = (!seamlesslyHandedOff && crossfadeSec > 0.5) ? 0.08f : 1.0f;
                     computeAndApplyTrackLoudness(newId);
                 }
                 syncPlayerStateOnMainThread();
@@ -2805,6 +2898,7 @@ public class SonicViewPlaybackService extends Service {
             this.attachedNextVideoId = "";
             if (player != null) {
                 try {
+                    releaseCrossfadePlayer();
                     player.pause();
                 } catch (Exception ignored) {}
             }
@@ -3872,6 +3966,7 @@ public class SonicViewPlaybackService extends Service {
             }
 
             long safeStartMs = Math.max(0L, startPositionMs);
+            releaseCrossfadePlayer();
             cachedIsPlaying = true;
             cachedPositionMs = safeStartMs;
             currentFadeVolume = crossfadeSec > 0.5 ? 0.08f : 1.0f;
@@ -3942,6 +4037,7 @@ public class SonicViewPlaybackService extends Service {
                 pausedByNetworkLoss = false;
                 userPausedOrStopped = true;
                 cachedIsPlaying = false;
+                releaseCrossfadePlayer();
                 player.pause();
                 syncPlayerStateOnMainThread();
                 mainHandler.removeCallbacks(stateSyncRunnable);
@@ -3953,6 +4049,7 @@ public class SonicViewPlaybackService extends Service {
     public synchronized void seekToAudio(long msec) {
         if (player != null) {
             try {
+                releaseCrossfadePlayer();
                 player.seekTo(msec);
                 cachedPositionMs = Math.max(0, msec);
             } catch (Throwable ignored) {}
@@ -3973,6 +4070,7 @@ public class SonicViewPlaybackService extends Service {
                 lastNotificationSignature = "";
                 nativeQueue.clear();
                 currentQueueIndex = -1;
+                releaseCrossfadePlayer();
                 player.stop();
                 player.clearMediaItems();
                 cachedPositionMs = 0;
@@ -4290,6 +4388,7 @@ public class SonicViewPlaybackService extends Service {
             jsEvaluator = null;
             newPipeInitialized = false;
         }
+        releaseCrossfadePlayer();
         if (player != null) {
             try { player.release(); } catch (Exception ignored) {}
             player = null;

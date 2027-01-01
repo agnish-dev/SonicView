@@ -2431,6 +2431,8 @@ img.canvas-iframe {
   width: 100%;
   cursor: pointer;
   contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60px;
   transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 

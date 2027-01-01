@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, lazy, Suspense } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, lazy, Suspense, memo } from 'react';
 import { 
   Music, ArrowLeft, Play, Activity, RefreshCw, Pause, SkipBack, SkipForward, 
   Shuffle, X, Repeat, Heart, Mic2, ListMusic, Volume2, VolumeX, Network, ArrowRight, 
@@ -82,6 +82,7 @@ import { MusicVideosShelf, MusicVideoModal } from './components/MusicVideosShelf
 const ImportPlaylistModal = lazy(() => import('./components/ImportPlaylistModal.jsx'));
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 import { callNativeAsync } from './utils/nativeBridge.js';
+import { getPlaybackTime, setPlaybackTime, subscribePlaybackTime } from './utils/playbackClock.js';
 const AdvancedRecPanel = lazy(() => import('./advancedRec/AdvancedRecPanel.jsx'));
 import { recordAdaptiveEvent } from './advancedRec/engine.js';
 
@@ -968,6 +969,67 @@ const SONICVIEW_ARTISTS = [
   { name: 'Ed Sheeran', avatar: 'https://images.unsplash.com/photo-1511735111819-9a3f7709049c?w=300&auto=format&fit=crop&q=80' }
 ];
 
+
+// Isolated clock-subscribed components so 4Hz playback ticks NEVER re-render the full App tree
+const MemoSyncedLyrics = memo(SyncedLyrics);
+
+const MiniProgressBar = memo(function MiniProgressBar({ duration, isLoadingStream }) {
+  const [time, setTime] = useState(() => getPlaybackTime());
+  useEffect(() => {
+    setTime(getPlaybackTime());
+    return subscribePlaybackTime(setTime);
+  }, []);
+  return (
+    <div
+      className="sonicview-mini-progress"
+      style={{
+        width: `${duration > 0 ? Math.min(100, (time / duration) * 100) : 0}%`,
+        opacity: isLoadingStream ? 0.45 : 1
+      }}
+    />
+  );
+});
+
+const PlayerSeekBar = memo(function PlayerSeekBar({ duration, onSeek, isPlaying, isLoadingStream }) {
+  const [time, setTime] = useState(() => getPlaybackTime());
+  useEffect(() => {
+    setTime(getPlaybackTime());
+    return subscribePlaybackTime(setTime);
+  }, []);
+  return (
+    <div className="pill-progress" style={{ width: '100%' }}>
+      <span className="pill-time">{formatTime(time)}</span>
+      <div className="pill-wave-container" style={{ flex: 1, margin: '0 0.85rem' }}>
+        <WavySlider
+          value={time}
+          max={duration || 100}
+          onChange={onSeek}
+          isPlaying={isPlaying}
+          isLoading={isLoadingStream}
+        />
+      </div>
+      <span className="pill-time">{formatTime(duration)}</span>
+    </div>
+  );
+});
+
+const SyncedLyricsWithClock = memo(function SyncedLyricsWithClock({ lyricsData, isPlaying, onSeek, autoScroll, romanize }) {
+  const [time, setTime] = useState(() => getPlaybackTime());
+  useEffect(() => {
+    setTime(getPlaybackTime());
+    return subscribePlaybackTime(setTime);
+  }, []);
+  return (
+    <MemoSyncedLyrics
+      lyricsData={lyricsData}
+      currentTime={time}
+      isPlaying={isPlaying}
+      onSeek={onSeek}
+      autoScroll={autoScroll}
+      romanize={romanize}
+    />
+  );
+});
 
 function App({ onCloseWeb } = {}) {
   const [deferredPrompt, setDeferredPrompt] = useState(null);
@@ -2147,7 +2209,6 @@ function App({ onCloseWeb } = {}) {
   const lastSwipeTriggerAtRef = useRef(0);
   const swipeAnimTimeoutRef = useRef(null);
   const swipeIdleTimeoutRef = useRef(null);
-  const [currentTime, setCurrentTime] = useState(0);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState(null);
   const [demoDownloadTrack, setDemoDownloadTrack] = useState(null);
   const [userPlaylistsList, setUserPlaylistsList] = useState([]);
@@ -2392,7 +2453,7 @@ function App({ onCloseWeb } = {}) {
           try {
             const t = ytPlayerRef.current.getCurrentTime();
             if (t !== undefined) {
-              setCurrentTime(t);
+              setPlaybackTime(t);
               trackDwellSecondsRef.current = t;
             }
             const d = ytPlayerRef.current.getDuration();
@@ -2420,7 +2481,7 @@ function App({ onCloseWeb } = {}) {
     setSessionSeedTrack(null);
     setStreamUrl(null);
     setIsPlaying(false);
-    setCurrentTime(0);
+    setPlaybackTime(0);
     setDuration(0);
     if (audioRef.current) {
       try { audioRef.current.pause(); } catch (e) {}
@@ -2576,7 +2637,7 @@ function App({ onCloseWeb } = {}) {
     if (window.AndroidAudio && typeof window.AndroidAudio.pause === 'function') {
       try { window.AndroidAudio.pause(); } catch (e) {}
     }
-    setCurrentTime(0);
+    setPlaybackTime(0);
     setDuration(0);
 
     if (currentPlayingTrack && currentPlayingTrack.id !== track.id) {
@@ -2703,7 +2764,7 @@ function App({ onCloseWeb } = {}) {
     setOfflineSaveState(track?.isOffline ? 'saved' : 'idle');
     setOfflineDownloadProgress(track?.isOffline ? 100 : 0);
     setStreamUrl(null);
-    setCurrentTime(0);
+    setPlaybackTime(0);
     setDuration(0);
     setCurrentPlayingTrack(track);
     setIsPlaying(true);
@@ -2979,7 +3040,7 @@ function App({ onCloseWeb } = {}) {
         setStreamUrl(null);
         setIsLoadingStream(false);
         setDuration(parseDurationSeconds(currentPlayingTrack.duration));
-        setCurrentTime(0);
+        setPlaybackTime(0);
         setIsPlaying(true);
         return;
       }
@@ -3058,7 +3119,7 @@ function App({ onCloseWeb } = {}) {
   const handleTimeUpdate = () => {
     if (!audioRef.current) return;
     const cur = audioRef.current.currentTime;
-    setCurrentTime(cur);
+    setPlaybackTime(cur);
     trackDwellSecondsRef.current = cur;
   };
 
@@ -3067,7 +3128,7 @@ function App({ onCloseWeb } = {}) {
   };
 
   const handleSeek = (val) => {
-    setCurrentTime(val);
+    setPlaybackTime(val);
     if (window.AndroidAudio && typeof window.AndroidAudio.seekTo === 'function') {
       window.AndroidAudio.seekTo(Math.floor(val * 1000));
       return;
@@ -3157,7 +3218,7 @@ function App({ onCloseWeb } = {}) {
           setStreamUrl(`native://${st.id}`);
           setIsPlaying(Boolean(st.isPlaying));
           setIsLoadingStream(Boolean(st.isBuffering));
-          if (st.positionMs > 0) setCurrentTime(st.positionMs / 1000);
+          if (st.positionMs > 0) setPlaybackTime(st.positionMs / 1000);
           if (st.durationMs > 0) setDuration(st.durationMs / 1000);
           return true;
         }
@@ -3241,7 +3302,7 @@ function App({ onCloseWeb } = {}) {
           const currentSec = posMs / 1000;
           if (Math.abs(currentSec - lastReportedTimeRef.current) >= 0.25) {
             lastReportedTimeRef.current = currentSec;
-            setCurrentTime(currentSec);
+            setPlaybackTime(currentSec);
           }
           trackDwellSecondsRef.current = currentSec;
         }
@@ -3716,7 +3777,7 @@ function App({ onCloseWeb } = {}) {
 
   const handlePrevTrack = (forcePrev = false) => {
     if (!currentPlayingTrack) return;
-    if (forcePrev !== true && currentTime > 3) {
+    if (forcePrev !== true && getPlaybackTime() > 3) {
       handleSeek(0);
       return;
     }
@@ -5518,7 +5579,7 @@ function App({ onCloseWeb } = {}) {
                 if (typeof posMs === 'number' && posMs >= 0) {
                   const sec = posMs / 1000;
                   lastReportedTimeRef.current = sec;
-                  setCurrentTime(sec);
+                  setPlaybackTime(sec);
                 }
               }
             } catch {}
@@ -5527,13 +5588,7 @@ function App({ onCloseWeb } = {}) {
         >
           {/* Progress bar line at bottom */}
           <div className="sonicview-mini-progress-track">
-            <div 
-              className="sonicview-mini-progress"
-              style={{
-                width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%`,
-                opacity: isLoadingStream ? 0.45 : 1
-              }}
-            />
+            <MiniProgressBar duration={duration} isLoadingStream={isLoadingStream} />
             {isLoadingStream && <div className="sonicview-mini-glow-beam" aria-hidden="true" />}
           </div>
 
@@ -5753,19 +5808,12 @@ function App({ onCloseWeb } = {}) {
 
               {/* Scrubber Progress Bar */}
               <div className="full-player-controls-container" style={{ width: '100%', padding: '0 1.25rem', marginTop: '0.85rem' }}>
-                <div className="pill-progress" style={{ width: '100%' }}>
-                  <span className="pill-time">{formatTime(currentTime)}</span>
-                  <div className="pill-wave-container" style={{ flex: 1, margin: '0 0.85rem' }}>
-                    <WavySlider 
-                      value={currentTime} 
-                      max={duration || 100} 
-                      onChange={handleSeek} 
-                      isPlaying={isPlaying}
-                      isLoading={isLoadingStream}
-                    />
-                  </div>
-                  <span className="pill-time">{formatTime(duration)}</span>
-                </div>
+                <PlayerSeekBar
+                  duration={duration}
+                  onSeek={handleSeek}
+                  isPlaying={isPlaying}
+                  isLoadingStream={isLoadingStream}
+                />
 
                 {/* Transport Buttons with Shuffle & Repeat */}
                 <div className="full-player-buttons" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '1.25rem', marginTop: '1.25rem' }}>
@@ -6031,9 +6079,8 @@ function App({ onCloseWeb } = {}) {
                       Syncing real-time lyrics<span className="blinking-dots">...</span>
                     </div>
                   ) : (
-                    <SyncedLyrics
+                    <SyncedLyricsWithClock
                       lyricsData={currentLyrics}
-                      currentTime={currentTime}
                       isPlaying={isPlaying}
                       onSeek={handleSeek}
                       autoScroll={appSettings.autoScrollLyrics !== false}
