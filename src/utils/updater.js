@@ -176,12 +176,19 @@ export async function checkOfficialUpdate(options = {}) {
 
 export function startNativeApkUpdate(apkUrl, sha256 = '') {
   if (typeof window !== 'undefined' && window.AndroidAudio) {
-    if (typeof window.AndroidAudio.downloadAndInstallUpdateWithHash === 'function') {
-      window.AndroidAudio.downloadAndInstallUpdateWithHash(apkUrl, normalizeSha256(sha256));
+    const cleanHash = normalizeSha256(sha256);
+    if (!cleanHash) {
+      window.dispatchEvent(new CustomEvent('sonicview_native_update', {
+        detail: {
+          state: 'error',
+          progress: -1,
+          message: 'Blocked update: missing valid SHA-256 checksum.'
+        }
+      }));
       return true;
     }
-    if (typeof window.AndroidAudio.downloadAndInstallUpdate === 'function') {
-      window.AndroidAudio.downloadAndInstallUpdate(apkUrl);
+    if (typeof window.AndroidAudio.downloadAndInstallUpdateWithHash === 'function') {
+      window.AndroidAudio.downloadAndInstallUpdateWithHash(apkUrl, cleanHash);
       return true;
     }
   }

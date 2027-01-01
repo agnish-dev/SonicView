@@ -634,8 +634,10 @@ public class MainActivity extends BridgeActivity {
             if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
             String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
             if (requireRepoPrefix) {
-                return "github.com".equals(host) && u.getPath() != null
-                    && u.getPath().startsWith("/agnish-dev/SonicView/releases/");
+                String path = u.getPath() != null ? u.getPath() : "";
+                return "github.com".equals(host)
+                    && path.startsWith("/agnish-dev/SonicView/releases/")
+                    && !path.contains("..");
             }
             return "github.com".equals(host)
                 || "objects.githubusercontent.com".equals(host)
@@ -681,7 +683,11 @@ public class MainActivity extends BridgeActivity {
             if (apkSigs == null || apkSigs.length == 0) return false;
 
             String downloadedCertHex = sha256Hex(apkSigs[0].toByteArray());
-            if (!OFFICIAL_CERT_SHA256.equalsIgnoreCase(downloadedCertHex)) {
+            if (downloadedCertHex == null
+                || !MessageDigest.isEqual(
+                    OFFICIAL_CERT_SHA256.toLowerCase(Locale.US).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    downloadedCertHex.toLowerCase(Locale.US).getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                )) {
                 return false;
             }
 
@@ -692,7 +698,11 @@ public class MainActivity extends BridgeActivity {
                 : currentInfo.signatures;
             if (curSigs == null || curSigs.length == 0) return false;
 
-            return downloadedCertHex.equalsIgnoreCase(sha256Hex(curSigs[0].toByteArray()));
+            String currentCertHex = sha256Hex(curSigs[0].toByteArray());
+            return currentCertHex != null && MessageDigest.isEqual(
+                downloadedCertHex.toLowerCase(Locale.US).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                currentCertHex.toLowerCase(Locale.US).getBytes(java.nio.charset.StandardCharsets.UTF_8)
+            );
         } catch (Exception e) {
             return false;
         }
@@ -1590,7 +1600,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void downloadAndInstallUpdate(String apkUrl) {
-            downloadAndInstallUpdateWithHash(apkUrl, "");
+            emitUpdateState("error", -1, "Blocked update: missing required SHA-256 checksum.");
         }
 
         @JavascriptInterface
@@ -1600,7 +1610,13 @@ public class MainActivity extends BridgeActivity {
                 emitUpdateState("error", -1, "Blocked untrusted update source.");
                 return;
             }
-            final String cleanExpectedHash = expectedSha256 != null ? expectedSha256.trim().toLowerCase(Locale.US) : "";
+            final String cleanExpectedHash = expectedSha256 != null
+                ? expectedSha256.trim().toLowerCase(Locale.US).replaceFirst("^sha256:", "")
+                : "";
+            if (!cleanExpectedHash.matches("^[0-9a-f]{64}$")) {
+                emitUpdateState("error", -1, "Blocked update: missing valid SHA-256 checksum.");
+                return;
+            }
             isDownloadingUpdate = true;
             new Thread(() -> {
                 HttpURLConnection conn = null;
@@ -1657,14 +1673,15 @@ public class MainActivity extends BridgeActivity {
                         }
                     }
 
-                    if (cleanExpectedHash.length() == 64) {
-                        emitUpdateState("verifying", 100, "Verifying SHA-256 checksum...");
-                        String actualHash = fileSha256Hex(outFile);
-                        if (!cleanExpectedHash.equals(actualHash)) {
-                            outFile.delete();
-                            emitUpdateState("error", -1, "Checksum mismatch! Blocked corrupted update.");
-                            return;
-                        }
+                    emitUpdateState("verifying", 100, "Verifying SHA-256 checksum...");
+                    String actualHash = fileSha256Hex(outFile);
+                    if (actualHash == null || !MessageDigest.isEqual(
+                        cleanExpectedHash.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        actualHash.toLowerCase(Locale.US).getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                    )) {
+                        outFile.delete();
+                        emitUpdateState("error", -1, "Checksum mismatch! Blocked corrupted update.");
+                        return;
                     }
 
                     emitUpdateState("verifying", 100, "Verifying RSA release signature...");

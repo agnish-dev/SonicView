@@ -3256,7 +3256,7 @@ function App({ onCloseWeb } = {}) {
 
   // Silent startup check for verified official SonicView app updates (native Android only)
   useEffect(() => {
-    if (!window.AndroidAudio?.downloadAndInstallUpdate) return;
+    if (!window.AndroidAudio?.downloadAndInstallUpdateWithHash && !window.AndroidAudio?.downloadAndInstallUpdate) return;
     const onNativeUpdate = (e) => setInAppUpdateState(e.detail || null);
     window.addEventListener('sonicview_native_update', onNativeUpdate);
     const t = setTimeout(() => {
