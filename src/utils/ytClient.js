@@ -796,7 +796,8 @@ export async function searchYouTubeMusic(query, options = {}) {
     }
   }
 
-  // Desktop Web / Fallback: query backend /api/search
+  // Desktop Web / Fallback: query backend /api/search (skip on native Android where no local /api exists)
+  if (!isBrowserWebOnly) return [];
   const { signal, cleanup } = createCombinedSignal(callerSignal, 6000);
   try {
     const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`, {

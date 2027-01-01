@@ -570,10 +570,8 @@ public class MainActivity extends BridgeActivity {
                 || "lyrics-api.boidu.dev".equals(host)
                 || "lyrics.kugou.com".equals(host)
                 || "music.163.com".equals(host)
-                || "api.lyrics.ovh".equals(host)
                 || "api.github.com".equals(host)
-                || "raw.githubusercontent.com".equals(host)
-                || host.endsWith(".vercel.app");
+                || "raw.githubusercontent.com".equals(host);
         } catch (Exception e) {
             return false;
         }

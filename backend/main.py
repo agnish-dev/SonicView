@@ -1,9 +1,6 @@
 import os
-import glob
 import asyncio
 import httpx
-import syncedlyrics
-import tempfile
 from collections import OrderedDict
 from typing import Optional, List
 import sys
@@ -12,16 +9,13 @@ import sys
 os.environ["PATH"] += os.pathsep + os.getcwd()
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from ytmusicapi import YTMusic
 from ytmusicapi.parsers.search import parse_search_results, parse_search_suggestions
 import yt_dlp
-from groq import AsyncGroq
 from dotenv import load_dotenv
 import imageio_ffmpeg
-from Crypto.Cipher import DES
 import base64
 import urllib.parse
 import json
@@ -54,25 +48,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-@app.get("/healthz")
-async def healthz():
-    return {"ok": True, "service": "sonicview-backend"}
-
-@app.get("/download-apk")
-async def download_apk():
-    root_apk = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "SonicView.apk"))
-    debug_apk = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"))
-    target = root_apk if os.path.exists(root_apk) else debug_apk
-    if not os.path.exists(target):
-        raise HTTPException(status_code=404, detail="SonicView.apk not found.")
-    return FileResponse(
-        target,
-        media_type="application/vnd.android.package-archive",
-        filename="SonicView.apk"
-    )
-
 ytmusic = YTMusic()
-groq_client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
 
 # Patch ytmusicapi watch parser to prevent KeyError on missing tabs
 import ytmusicapi.mixins.watch as mw
@@ -208,16 +184,6 @@ async def get_ytmusic_radio_tracks(seed_id: str, limit: int = 25):
         print(f"YTMusic Radio error: {e}")
         return []
 
-class TrackRequest(BaseModel):
-    id: str
-    title: str
-    artist: str
-    genre: str
-    duration: str = "0:00"
-    art: str
-    preview_url: str
-    context_language: Optional[str] = None
-
 def parse_views(v) -> int:
     """Converts '2.8B', '968M', '450K views' to an integer."""
     if not v:
@@ -281,57 +247,6 @@ def format_track(item):
         "view_count": v_count,
         "rawSubtitle": f"{artist} • {views_str} views" if views_str else artist
     }
-
-import base64
-from Crypto.Cipher import DES
-
-def decrypt_jiosaavn_url(url: str, quality: str = "high") -> str:
-    try:
-        des_cipher = DES.new(b'38346591', DES.MODE_ECB)
-        enc_url = base64.b64decode(url.strip())
-        dec_url = des_cipher.decrypt(enc_url)
-        import re
-        dec_url = dec_url.decode('utf-8')
-        dec_url = re.sub(r'[^\x20-\x7E]', '', dec_url).strip()
-        if quality == "high":
-            return dec_url.replace('_96_p.mp4', '_320_p.mp4').replace('_96_p.m4a', '_320_p.m4a').replace('_96.mp4', '_320.mp4').replace('_96.m4a', '_320.m4a').strip()
-        elif quality == "good":
-            return dec_url.replace('_96_p.mp4', '_160_p.mp4').replace('_96_p.m4a', '_160_p.m4a').replace('_96.mp4', '_160.mp4').replace('_96.m4a', '_160.m4a').strip()
-        return dec_url.strip()
-    except Exception as e:
-        print(f"JioSaavn decryption error: {e}")
-        return ""
-
-
-
-async def get_piped_stream(video_id: str) -> str:
-    instances = [
-        "https://pipedapi.in.projectsegfau.lt",
-        "https://pipedapi.kavin.rocks",
-        "https://piped-api.lunar.icu",
-        "https://api.piped.privacydev.net"
-    ]
-    
-    client = _get_shared_http_client()
-    for instance in instances:
-        try:
-            url = f"{instance}/streams/{video_id}"
-            # Piped APIs sometimes require a User-Agent to bypass Cloudflare
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-            res = await client.get(url, headers=headers, timeout=5.0)
-            if res.status_code == 200:
-                data = res.json()
-                audio_streams = data.get("audioStreams", [])
-                if audio_streams:
-                    m4a_stream = next((s for s in audio_streams if s.get("mimeType", "").startswith("audio/mp4")), None)
-                    if m4a_stream:
-                        return m4a_stream.get("url", "")
-                    return audio_streams[0].get("url", "")
-        except Exception as e:
-            print(f"Piped API error on {instance}: {e}")
-            continue
-                
-    return ""
 
 import math
 import re
@@ -402,13 +317,9 @@ _REGIONAL_CACHE = TTLCache(maxsize=100, ttl=1800)
 _INFLIGHT_REGIONAL = {}
 _PLAYLIST_CACHE = TTLCache(maxsize=250, ttl=900)
 _INFLIGHT_PLAYLIST = {}
-_LYRICS_CACHE = TTLCache(maxsize=1000, ttl=86400)
-_INFLIGHT_LYRICS = {}
 _RECOMMEND_CACHE = TTLCache(maxsize=500, ttl=900)
 _INFLIGHT_RECOMMEND = {}
 _INFLIGHT_STREAM = {}
-_ANALYZE_CACHE = TTLCache(maxsize=300, ttl=86400)
-_INFLIGHT_ANALYZE = {}
 
 _YT_ASYNC_CLIENT = None
 _YT_INNERTUBE_HEADERS = None
@@ -417,8 +328,6 @@ _SHARED_HTTP_CLIENT: Optional[httpx.AsyncClient] = None
 _STREAM_PROXY_CLIENT: Optional[httpx.AsyncClient] = None
 _YDL_SEMAPHORE: Optional[asyncio.Semaphore] = None
 _YDL_SEM_LOOP = None
-_ANALYZE_SEMAPHORE: Optional[asyncio.Semaphore] = None
-_ANALYZE_SEM_LOOP = None
 
 
 def _get_shared_http_client() -> httpx.AsyncClient:
@@ -450,15 +359,6 @@ def _get_ydl_semaphore() -> asyncio.Semaphore:
         _YDL_SEMAPHORE = asyncio.Semaphore(12)
         _YDL_SEM_LOOP = loop
     return _YDL_SEMAPHORE
-
-
-def _get_analyze_semaphore() -> asyncio.Semaphore:
-    global _ANALYZE_SEMAPHORE, _ANALYZE_SEM_LOOP
-    loop = asyncio.get_running_loop()
-    if _ANALYZE_SEMAPHORE is None or _ANALYZE_SEM_LOOP is not loop:
-        _ANALYZE_SEMAPHORE = asyncio.Semaphore(4)
-        _ANALYZE_SEM_LOOP = loop
-    return _ANALYZE_SEMAPHORE
 
 async def _get_yt_async():
     global _YT_ASYNC_CLIENT, _YT_INNERTUBE_HEADERS, _YT_CONTEXT
@@ -1121,43 +1021,7 @@ async def get_stream(video_id: str, title: Optional[str] = None, artist: Optiona
 
 async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, artist: Optional[str] = None, quality: str = "high"):
     try:
-        client = _get_shared_http_client()
-        if video_id.startswith("jiosaavn:"):
-            real_id = video_id.split(":", 1)[1]
-            url = f"https://www.jiosaavn.com/api.php?__call=song.getDetails&pids={real_id}&_format=json&_marker=0&ctx=android"
-            res = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10.0)
-            if res.status_code == 200:
-                data = res.json()
-                song_info = data.get(real_id, {})
-                enc_url = song_info.get("encrypted_media_url")
-                if enc_url:
-                    s_url = decrypt_jiosaavn_url(enc_url, quality=quality)
-                    return {
-                        "stream_url": s_url, 
-                        "proxy_url": f"/api/proxy_stream?url={urllib.parse.quote(s_url)}", 
-                        "skip_segments": []
-                    }
-            raise Exception("Failed to extract JioSaavn stream URL.")
-
-        # Concurrent SponsorBlock fetch & yt-dlp extraction
-        async def fetch_sponsor_segments():
-            try:
-                res = await client.get(
-                    "https://sponsor.ajay.app/api/skipSegments",
-                    params={
-                        "videoID": video_id,
-                        "categories": '["sponsor","intro","outro","interaction","selfpromo","music_offtopic"]'
-                    },
-                    timeout=1.0
-                )
-                if res.status_code == 200:
-                    data = res.json()
-                    return [item["segment"] for item in data if "segment" in item]
-            except Exception:
-                pass
-            return []
-
-        # 2. Extract stream URL using pre-warmed Global YDL instance
+        # Extract stream URL using pre-warmed Global YDL instance
         stream_url = ""
         video_url = ""
         skip_segments = []
@@ -1170,18 +1034,9 @@ async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, a
                         f"https://www.youtube.com/watch?v={video_id}",
                         download=False,
                     )
-            
-            # Run extraction and SponsorBlock simultaneously
-            results = await asyncio.gather(
-                do_extract(),
-                fetch_sponsor_segments(),
-                return_exceptions=True
-            )
-            
-            info = results[0] if not isinstance(results[0], Exception) else None
-            if not isinstance(results[1], Exception) and results[1]:
-                skip_segments = results[1]
-            
+
+            info = await do_extract()
+
             if info:
                 url = info.get('url')
                 if not url and 'requested_formats' in info:
@@ -1233,10 +1088,6 @@ async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, a
                     stream_url = url
             except Exception as se:
                 print(f"ytsearch fallback failed: {se}")
-            
-        if not stream_url:
-            print("Falling back to Piped API")
-            stream_url = await get_piped_stream(video_id)
 
         if not stream_url:
             raise Exception("Failed to extract stream URL from all sources.")
@@ -1268,132 +1119,7 @@ async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, a
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/canvas")
-async def get_canvas(title: str, artist: str = ""):
-    try:
-        import re
-        clean_title = re.sub(r'\(.*?\)|\[.*?\]', '', title).strip()
-        query = f"ytsearch1:{clean_title} {artist} official video".strip()
-        
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'extract_flat': True
-        }
-        if os.path.exists('cookies.txt'):
-            ydl_opts['cookiefile'] = 'cookies.txt'
-
-        loop = asyncio.get_event_loop()
-        def extract():
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                res = ydl.extract_info(query, download=False)
-                if 'entries' in res and res['entries']:
-                    return res['entries'][0].get('id')
-                return res.get('id')
-
-        video_id = await loop.run_in_executor(None, extract)
-        return {"video_id": video_id or ""}
-    except Exception as e:
-        print(f"Canvas extraction error: {e}")
-        return {"video_id": ""}
-
 import re
-
-def parse_lrc(lrc_text):
-    lines = lrc_text.strip().split('\n')
-    parsed = []
-    pattern = re.compile(r'\[(\d+):(\d+\.?\d*)\](.*)')
-    for line in lines:
-        match = pattern.search(line)
-        if match:
-            mins, secs, text = match.groups()
-            start_ms = int(mins) * 60000 + int(float(secs) * 1000)
-            parsed.append({"startTime": str(start_ms), "line": text.strip()})
-    return parsed
-
-@app.get("/api/lyrics")
-async def get_lyrics(video_id: str, title: str, artist: str, duration: Optional[str] = None):
-    import re
-    clean_title = re.sub(r'\(.*?\)|\[.*?\]', '', title).strip()
-    cache_key = f"{video_id}:{clean_title.lower()}:{artist.lower()}:{duration or ''}"
-    cached = _LYRICS_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    async def _load_lyrics():
-        client = _get_shared_http_client()
-        # 1. Primary Source: Exact match via Lrclib using duration (prevents fetching incorrect versions)
-        lrc_text = None
-        if duration:
-            try:
-                parts = str(duration).split(':')
-                if len(parts) == 3:
-                    total_seconds = int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
-                elif len(parts) == 2:
-                    total_seconds = int(parts[0]) * 60 + int(parts[1])
-                else:
-                    total_seconds = int(duration)
-
-                lrclib_res = await client.get(
-                    "https://lrclib.net/api/search",
-                    params={"q": f"{clean_title} {artist}"},
-                    timeout=10.0,
-                )
-                if lrclib_res.status_code == 200:
-                    results = lrclib_res.json()
-                    for res in results:
-                        if res.get("duration") and abs(res["duration"] - total_seconds) <= 3:
-                            if res.get("syncedLyrics"):
-                                lrc_text = res["syncedLyrics"]
-                                break
-            except Exception as e:
-                print(f"Lrclib exact match error: {e}")
-
-        # 2. Secondary Source: syncedlyrics (searches Musixmatch, Megalobiz, etc. for synced timestamps)
-        if not lrc_text:
-            try:
-                async with _get_ydl_semaphore():
-                    for provider in ["Lrclib", "Musixmatch", "Megalobiz"]:
-                        lrc_text = await asyncio.to_thread(
-                            syncedlyrics.search,
-                            f"{clean_title} {artist}",
-                            providers=[provider],
-                        )
-                        if lrc_text:
-                            break
-            except Exception as e:
-                print(f"syncedlyrics fetch error: {e}")
-
-        if lrc_text:
-            parsed_lyrics = parse_lrc(lrc_text)
-            payload = {"hasTimestamps": True, "lyrics": parsed_lyrics}
-            _LYRICS_CACHE.set(cache_key, payload)
-            return payload
-
-        # 3. Fallback Source: YouTube Music (non-blocking thread pool)
-        try:
-            watch_playlist = await asyncio.to_thread(ytmusic.get_watch_playlist, videoId=video_id)
-            if isinstance(watch_playlist, dict) and watch_playlist.get("lyrics"):
-                lyrics_id = watch_playlist["lyrics"]
-                lyrics_data = await asyncio.to_thread(ytmusic.get_lyrics, lyrics_id)
-                if lyrics_data and "lyrics" in lyrics_data:
-                    payload = {"hasTimestamps": False, "lyrics": lyrics_data["lyrics"]}
-                    _LYRICS_CACHE.set(cache_key, payload)
-                    return payload
-        except Exception as e:
-            print(f"YTMusic lyrics error: {e}")
-
-        return {"hasTimestamps": False, "lyrics": "Lyrics not available for this track."}
-
-    try:
-        return await _coalesce_inflight(_INFLIGHT_LYRICS, cache_key, _load_lyrics)
-    except Exception as e:
-        print(f"Lyrics fetch error: {e}")
-        return {"hasTimestamps": False, "lyrics": "Lyrics not available for this track."}
-
-AESTHETIC_TAGS = [
-    "Pop", "Rock", "Alternative Rock", "Indie Rock", "Hard Rock", "Punk Rock", "Pop Punk", "Metal", "Heavy Metal", "Death Metal", "Black Metal", "Doom Metal", "Thrash Metal", "Progressive Metal", "Folk", "Folk Rock", "Country", "Bluegrass", "Blues", "Jazz", "Smooth Jazz", "Bebop", "Swing", "Classical", "Opera", "Symphony", "Orchestra", "Chamber Music", "Electronic", "EDM", "House", "Deep House", "Tech House", "Progressive House", "Future House", "Electro House", "Trance", "Psytrance", "Techno", "Minimal Techno", "Drum & Bass", "Dubstep", "Future Bass", "Trap", "Hip-Hop", "Rap", "Boom Bap", "Drill", "Lo-fi Hip-Hop", "R&B", "Soul", "Funk", "Disco", "Reggae", "Dancehall", "Ska", "Gospel", "Latin", "Salsa", "Bachata", "Merengue", "Reggaeton", "Flamenco", "Afrobeat", "Afro House", "K-Pop", "J-Pop", "C-Pop", "Bollywood", "Tollywood", "Punjabi", "Ghazal", "Qawwali", "Carnatic", "Hindustani Classical", "Bhangra", "Devotional", "Sufi", "Ambient", "Chillout", "New Age", "Instrumental", "Acoustic", "Cinematic", "Soundtrack", "Musical Theatre", "Children's Music", "Phonk", "Drift Phonk", "Brazilian Phonk", "Funk Phonk", "Hyperpop", "Nightcore", "Vaporwave", "Synthwave", "Retrowave", "Chillwave", "Dreamwave", "Future Funk", "Glitch Hop", "Breakcore", "Jersey Club", "UK Garage", "Lo-fi", "Bedroom Pop", "Indie Pop", "Cloud Rap", "Emo Rap", "Rage", "PluggnB", "Sigilkore", "HexD", "Witch House", "Dark Trap", "Happy", "Sad", "Emotional", "Romantic", "Heartbreak", "Melancholic", "Nostalgic", "Peaceful", "Calm", "Relaxing", "Energetic", "Excited", "Angry", "Aggressive", "Dark", "Mysterious", "Hopeful", "Dreamy", "Euphoric", "Confident", "Motivational", "Inspirational", "Lonely", "Depressed", "Bittersweet", "Emotional Healing", "Powerful", "Spiritual", "Fearful", "Tense", "Dramatic", "Reflective", "Cozy", "Warm", "Playful", "Very Low Energy", "Low Energy", "Medium Energy", "High Energy", "Extreme Energy", "Workout", "Gym", "Running", "Cycling", "Driving", "Road Trip", "Gaming", "Coding", "Studying", "Reading", "Meditation", "Sleeping", "Focus", "Party", "Club", "Wedding", "Festival", "Cleaning", "Cooking", "Traveling", "Hiking", "Yoga", "Office Work", "Love", "Crush", "First Love", "Friendship", "Missing Someone", "Breakup", "Healing", "Self Love", "Revenge", "Motivation", "Victory", "Failure", "Hope", "Regret", "Gratitude", "Confidence", "Anxiety", "Loneliness", "Freedom", "Adventure", "Indian", "Western", "Korean", "Japanese", "Chinese", "Arabic", "African", "Latin American", "French", "Spanish", "German", "Russian", "Turkish", "Pakistani", "Bangladeshi", "Nepali", "Tamil", "Telugu", "Kannada", "Malayalam", "Bengali", "Marathi", "Gujarati", "Punjabi", "1950s", "1960s", "1970s", "1980s", "1990s", "2000s", "2010s", "2020s", "Latest Releases", "Old Classics", "Vintage", "Retro", "Male Vocal", "Female Vocal", "Duet", "Choir", "Instrumental", "A Cappella", "Rap", "Spoken Word", "Piano", "Guitar", "Violin", "Flute", "Saxophone", "Drums", "Cello", "Harp", "Bass", "Trumpet", "Electronic Synth", "Orchestra", "Movie Soundtrack", "TV Series", "Anime", "Game OST", "Background Score", "Trailer Music", "Documentary Music", "Rainy", "Winter", "Summer", "Autumn", "Spring", "Night", "Sunrise", "Sunset", "Space", "Ocean", "Forest", "City Lights", "Coffee Shop", "Campfire", "Beach", "Mountains", "Waltz", "Tango", "Salsa", "Bachata", "Zumba", "EDM Dance", "Shuffle", "Breakdance", "Hip-Hop Dance", "Contemporary", "Trending", "Viral", "Hidden Gems", "Underrated", "Chart Toppers", "Evergreen", "Classics", "New Releases", "Minimalist", "Experimental", "Avant-Garde", "Progressive", "Fusion", "Traditional", "Sad but Hopeful", "Happy Vibes", "Midnight Drive", "Rainy Night", "Late Night Coding", "Study Focus", "Deep Work", "Chill Evening", "Summer Vibes", "Beach Mood", "Coffee Shop Vibes", "Bedroom Vibes", "Gym Beast", "Pre-Workout", "Boss Mode", "Main Character", "Villain Arc", "Sigma", "Car Music", "Bass Boosted", "Headphones Only", "Emotional Rollercoaster", "Slow Burn", "Golden Oldies", "Wedding Songs", "Festival Anthems", "Family Time", "Sunday Morning", "Party Starter", "Calm Piano", "Epic Orchestra", "Fantasy", "Cyberpunk", "Sci-Fi", "Horror", "Mystery", "Romantic Dinner", "Sleep Sounds", "Nature Sounds"
-]
 
 def is_same_song_title(t1: str, t2: str) -> bool:
     if not t1 or not t2:
@@ -1512,118 +1238,6 @@ async def get_recommendations(seed: str, target_year: int = None, title: str = "
             _RECOMMEND_CACHE.set(rec_key, result)
             return result
                         
-        if len(tracks) > 0:
-            try:
-                import json
-                # Create a mapping for the LLM
-                candidates_str = json.dumps([{
-                    "id": str(i),
-                    "title": t.get("title"),
-                    "artist": t.get("artist")
-                } for i, t in enumerate(tracks)], indent=2)
-                
-                prompt = f"""You are SonicView's Music Recommendation Engine.
-
-Your task is to recommend up to 20 songs based on the user's selected song and the TARGET CONTEXT.
-
-The goal is NOT to recommend songs that are simply from the same genre or artist.
-The goal is to find songs that would genuinely feel musically close to the selected song.
-
-Consider these factors in order of importance:
-
-1. Acoustic / Music DNA similarity
-2. Target Context Match (STRICT LANGUAGE/REGION FILTERING)
-3. Mood and emotional character
-4. Tempo and rhythmic characteristics
-5. Instrumentation and sonic texture
-6. Vocal characteristics
-7. Genre and subgenre
-8. Production style
-9. Release-era similarity
-10. Current relevance and popularity
-
-The selected song is the primary reference.
-
-CRITICAL RULE: The TARGET CONTEXT specifies the intended language, region, or vibe (e.g. "Bengali songs"). You MUST strictly filter the candidate songs to match this language/region. If the target context specifies a language, completely REJECT any songs from other languages (like Hindi or English), even if they appear in the candidate list and have high acoustic similarity.
-
-Prefer music from approximately ±5 years of the selected song's release year,
-but you may go outside this range when a song has significantly stronger
-musical similarity.
-
-Favor songs that are relevant to today's music landscape, but DO NOT recommend
-a song merely because it is currently popular.
-
-Avoid:
-- Songs from the WRONG LANGUAGE or region
-- Generic genre matches
-- Artist-only matches
-- Songs that are famous but musically unrelated
-- Duplicate artists when better alternatives exist
-- Excessively obvious recommendations
-- Songs with weak similarity just to fill the list
-
-Create up to 20 recommendations (aim for 20, but fewer is okay if you must reject songs to satisfy the TARGET CONTEXT language rule) and rank them from highest to lowest
-musical relevance. CHOOSE ONLY FROM THE CANDIDATE SONGS LISTED BELOW.
-
-For each song provide:
-
-{{
-  "rank": 1,
-  "id": "...",
-  "title": "...",
-  "artist": "...",
-  "release_year": 2024,
-  "similarity_score": 94,
-  "reason": "..."
-}}
-
-Return ONLY valid JSON in this exact format:
-{{
-  "recommendations": [ ... ]
-}}
-
-SELECTED SONG:
-Title: {title}
-Artist: {artist}
-Release Year: {target_year or 'Unknown'}
-
-TARGET CONTEXT:
-{seed}
-
-MUSIC DNA:
-{dna}
-
-CANDIDATE SONGS:
-{candidates_str}"""
-
-                completion = await groq_client.chat.completions.create(
-                    messages=[{"role": "user", "content": prompt}],
-                    model="openai/gpt-oss-120b",  
-                    temperature=0.3,
-                    response_format={"type": "json_object"}
-                )
-                
-                response_json = json.loads(completion.choices[0].message.content.strip())
-                recs = response_json.get("recommendations", [])
-
-                # Map back to original tracks (copy dict so cached track objects are never mutated in place)
-                best_matches = []
-                for rec in recs:
-                    track_id_str = str(rec.get("id"))
-                    if track_id_str.isdigit() and int(track_id_str) < len(tracks):
-                        t = dict(tracks[int(track_id_str)])
-                        t["_similarity_score"] = rec.get("similarity_score")
-                        t["_reason"] = rec.get("reason")
-                        best_matches.append(t)
-
-                if best_matches:
-                    result = best_matches[:20]
-                    _RECOMMEND_CACHE.set(rec_key, result)
-                    return result
-            except Exception as e:
-                print(f"AI Recommendation error: {e}")
-                pass # Fallback to standard tracking if LLM fails
-                
         result = tracks[:20]
         if result:
             _RECOMMEND_CACHE.set(rec_key, result)
@@ -1634,247 +1248,6 @@ CANDIDATE SONGS:
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/analyze")
-async def analyze_track(track: TrackRequest):
-    cached = _ANALYZE_CACHE.get(track.id)
-    if cached is not None:
-        return cached
-
-    async def _run_analyze():
-        async with _get_analyze_semaphore():
-            with tempfile.TemporaryDirectory(prefix="sonicview_analyze_") as tmp_dir:
-                safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", track.id)
-                temp_file = os.path.join(tmp_dir, f"{safe_id}.m4a")
-                client = _get_shared_http_client()
-
-                if track.id.startswith("jiosaavn:"):
-                    real_id = track.id.split(":", 1)[1]
-                    url = f"https://www.jiosaavn.com/api.php?__call=song.getDetails&pids={real_id}&_format=json&_marker=0&ctx=android"
-                    res = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10.0)
-                    if res.status_code == 200:
-                        data = res.json()
-                        song_info = data.get(real_id, {})
-                        enc_url = song_info.get("encrypted_media_url")
-                        if enc_url:
-                            stream_url = decrypt_jiosaavn_url(enc_url, quality="standard")
-                            response = await client.get(stream_url, timeout=30.0)
-                            if response.status_code == 200:
-                                with open(temp_file, "wb") as f:
-                                    f.write(response.content)
-                    if not os.path.exists(temp_file):
-                        raise Exception("Failed to download JioSaavn track for analysis.")
-                else:
-                    # 1. Download audio via yt-dlp off the asyncio event loop
-                    ydl_opts = {
-                        'format': 'bestaudio[ext=m4a]/bestaudio/best',
-                        'outtmpl': temp_file,
-                        'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'm4a'}],
-                        'quiet': True,
-                        'no_warnings': True,
-                        'ffmpeg_location': ffmpeg_path,
-                        'extractor_args': {'youtube': {'player_client': ['android']}},
-                    }
-                    if os.path.exists('cookies.txt'):
-                        ydl_opts['cookiefile'] = 'cookies.txt'
-
-                    def _download_ydl():
-                        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                            ydl.download([f"https://www.youtube.com/watch?v={track.id}"])
-
-                    try:
-                        await asyncio.to_thread(_download_ydl)
-                    except Exception as e:
-                        print(f"yt-dlp download failed: {e}")
-
-                        stream_url = await get_piped_stream(track.id)
-                        if stream_url:
-                            response = await client.get(stream_url, timeout=30.0)
-                            if response.status_code == 200:
-                                with open(temp_file, "wb") as f:
-                                    f.write(response.content)
-
-                # Check if the file exists (yt-dlp might append .m4a based on postprocessor)
-                actual_file = temp_file
-                if not os.path.exists(temp_file):
-                    matches = glob.glob(os.path.join(tmp_dir, f"{safe_id}*"))
-                    if matches:
-                        actual_file = matches[0]
-                    else:
-                        raise Exception("Downloaded audio file not found")
-
-                # 2. Transcribe with Whisper
-                with open(actual_file, "rb") as file:
-                    audio_bytes = file.read()
-                transcription = await groq_client.audio.transcriptions.create(
-                    file=(os.path.basename(actual_file), audio_bytes),
-                    model="whisper-large-v3",
-                    response_format="verbose_json"
-                )
-
-                detected_language = getattr(transcription, "language", "unknown")
-                transcript_text = getattr(transcription, "text", "") or ""
-
-                # 2.5 Fetch exact release date from metadata catalog
-                catalog_date_hint = "Unknown"
-                try:
-                    catalog_resp = await client.get(
-                        _CATALOG_GRAPH_EP,
-                        params={"term": f"{track.title} {track.artist}", "entity": "song", "limit": 1},
-                        timeout=5.0
-                    )
-                    if catalog_resp.status_code == 200:
-                        results = catalog_resp.json().get("results", [])
-                        if results and "releaseDate" in results[0]:
-                            catalog_date_hint = results[0]["releaseDate"].split("T")[0]
-                except Exception:
-                    pass
-
-        # 3. Analyze with AI
-        system_prompt = f"""You are a dual-purpose AI for a music-analysis system:
-1. UNIVERSAL MULTIDIMENSIONAL LANGUAGE VERIFIER
-2. Music DNA Metadata Extractor
-
-PART 1: LANGUAGE VERIFICATION
-Your job is to independently verify the primary language of a song. Whisper's detected language is ONLY an initial hypothesis and must NOT be treated as ground truth.
-
-Perform MULTIDIMENSIONAL linguistic analysis:
-1. Grammar & sentence structure
-2. Function words & grammatical particles
-3. Overall vocabulary distribution
-4. Verb forms & morphology
-5. Pronunciation / phonology (from transcript cues)
-6. Script / writing system (if available)
-7. Dialect / regional linguistic patterns
-8. Code-switching / multilingual sections
-9. Contextual linguistic patterns
-
-IMPORTANT RULES FOR LANGUAGE:
-- **Do NOT be overly cautious.** If the transcript is clearly in a distinct language (e.g., English, Spanish, Korean, Punjabi), classify it confidently with a high score (80-100) and set status to "confirmed".
-- The "ambiguous" status should ONLY be used for truly indistinguishable edge cases (like a perfect 50/50 split of Hindi and Urdu vocabulary) or if the audio has virtually no lyrics.
-- Never classify a language from one or two isolated words, look at the whole text.
-- Do NOT assume Sanskrit-derived words = Hindi, or Persian/Arabic-derived = Urdu, but DO use them as weights to decide the dominant language.
-- Generate the top candidate languages with confidence scores.
-
-PART 2: MUSIC DNA EXTRACTION
-1. Extract or infer the Artist Name ('ai_artist') and Album Name ('ai_album').
-2. Infer the mood, EXACT release_year (as an INTEGER, e.g. 2004), era, and a short 2-sentence description of the song's vibe.
-3. Predict audio stats (floats 0.0 to 1.0) for energy, valence, danceability, instrumentalness, and an integer for tempo (BPM).
-4. Select 2-3 tags from the MASTER LIST OF AESTHETIC TAGS below that describe this song's specific vibe and subgenre.
-
-MASTER LIST OF AESTHETIC TAGS:
-{", ".join(AESTHETIC_TAGS)}
-
-Return ONLY a valid JSON object with the following structure:
-{{
-  "primary_language": "string (or 'Uncertain')",
-  "language_confidence": 0,
-  "status": "confirmed | probable | ambiguous | insufficient_evidence",
-  "candidate_languages": [{{"language": "string", "confidence": 0}}],
-  "whisper_agrees": true,
-  "secondary_languages": ["string"],
-  "evidence": {{
-    "grammar": "string",
-    "function_words": "string",
-    "vocabulary": "string",
-    "phonology": "string",
-    "script": "string",
-    "dialect": "string",
-    "code_switching": "string"
-  }},
-  "evidence_summary": "string",
-  "ai_artist": "string",
-  "ai_album": "string",
-  "mood": "string",
-  "release_year": 2024,
-  "era": "string",
-  "description": "string",
-  "stats": {{
-    "energy": 0.0,
-    "valence": 0.0,
-    "danceability": 0.0,
-    "instrumentalness": 0.0,
-    "tempo": 0
-  }},
-  "aesthetic_tags": ["string"]
-}}
-"""
-        completion = await groq_client.chat.completions.create(
-            model="openai/gpt-oss-20b",
-            messages=[
-                {
-                    "role": "system", 
-                    "content": system_prompt
-                },
-                {
-                    "role": "user", 
-                    "content": f"Title Hint: {track.title}\nArtist Hint: {track.artist}\nExact Release Date: {catalog_date_hint}\nWhisper Detected Language: {detected_language}\nFull Transcript:\n{transcript_text}"
-                }
-            ],
-            response_format={"type": "json_object"}
-        )
-        
-        import json
-        analysis_result = json.loads(completion.choices[0].message.content.strip())
-            
-        release_year = analysis_result.get("release_year")
-        if isinstance(release_year, str):
-            digits = re.findall(r'\d{4}', release_year)
-            if digits:
-                release_year = int(digits[0])
-            else:
-                release_year = 2024
-        elif not isinstance(release_year, int):
-            release_year = 2024
-            
-        timeline_range = f"from {release_year - 5} to {release_year + 7}"
-        
-        # Resolve Language Safely
-        status = analysis_result.get("status", "ambiguous")
-        if status in ["ambiguous", "insufficient_evidence"] or analysis_result.get("language_confidence", 0) < 50:
-            final_lang = "Uncertain"
-        else:
-            final_lang = analysis_result.get("primary_language", detected_language)
-
-        payload = {
-            "language": final_lang,
-            "language_confidence": analysis_result.get("language_confidence", 100),
-            "status": status,
-            "candidate_languages": analysis_result.get("candidate_languages", []),
-            "whisper_agrees": analysis_result.get("whisper_agrees", True),
-            "evidence": analysis_result.get("evidence", {}),
-            "evidence_summary": analysis_result.get("evidence_summary", "Standard verification."),
-            "script_detected": analysis_result.get("evidence", {}).get("script", "Unknown"),
-            "code_switching": bool(analysis_result.get("secondary_languages")),
-            "detected_language": detected_language,
-            "ai_artist": analysis_result.get("ai_artist", track.artist),
-            "ai_album": analysis_result.get("ai_album", "Unknown Album"),
-            "mood": analysis_result.get("mood", "Energetic"),
-            "release_time": str(release_year),
-            "era": analysis_result.get("era", "Modern Era"),
-            "description": analysis_result.get("description", f"A great song by {track.artist}."),
-            "stats": analysis_result.get("stats", {
-                "energy": 0.7,
-                "valence": 0.5,
-                "danceability": 0.6,
-                "instrumentalness": 0.0,
-                "tempo": 120
-            }),
-            "aesthetic_tags": analysis_result.get("aesthetic_tags", ["Vibe"]),
-            "timeline_range": timeline_range,
-            "recommendation_seed": track.id
-        }
-        _ANALYZE_CACHE.set(track.id, payload)
-        return payload
-
-    try:
-        return await _coalesce_inflight(_INFLIGHT_ANALYZE, track.id, _run_analyze)
-    except HTTPException:
-        raise
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":
