@@ -124,16 +124,33 @@ if (tabsWrap) {
 const menuBtn = document.getElementById('menuBtn');
 const navLinks = document.getElementById('navLinks');
 if (menuBtn && navLinks) {
-  menuBtn.addEventListener('click', () => {
+  menuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
     const open = navLinks.classList.toggle('open');
+    menuBtn.classList.toggle('open', open);
     menuBtn.setAttribute('aria-expanded', String(open));
   });
   navLinks.querySelectorAll('a').forEach((a) =>
     a.addEventListener('click', () => {
       navLinks.classList.remove('open');
+      menuBtn.classList.remove('open');
       menuBtn.setAttribute('aria-expanded', 'false');
     })
   );
+  document.addEventListener('click', (e) => {
+    if (!navLinks.contains(e.target) && !menuBtn.contains(e.target)) {
+      navLinks.classList.remove('open');
+      menuBtn.classList.remove('open');
+      menuBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      navLinks.classList.remove('open');
+      menuBtn.classList.remove('open');
+      menuBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
 }
 
 // Dynamic copyright year

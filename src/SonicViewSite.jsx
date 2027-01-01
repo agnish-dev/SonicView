@@ -134,8 +134,14 @@ export default function SonicViewSite() {
     );
     els.forEach((el) => observer.observe(el));
 
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+
     return () => {
       observer.disconnect();
+      document.removeEventListener('keydown', onKeyDown);
       document.title = prevTitle;
     };
   }, []);
@@ -144,7 +150,9 @@ export default function SonicViewSite() {
   const year = new Date().getFullYear();
 
   return (
-    <div className="sv-site">
+    <div className="sv-site" onClick={(e) => {
+      if (menuOpen && !e.target.closest('.sv-nav-inner')) setMenuOpen(false);
+    }}>
       <div className="sv-ambient-bg" aria-hidden="true">
         <div className="sv-orb sv-orb-purple" />
         <div className="sv-orb sv-orb-blue" />
@@ -165,26 +173,28 @@ export default function SonicViewSite() {
             <a href="#cta" onClick={() => setMenuOpen(false)}>Explore</a>
           </nav>
 
-          <a href="/SonicView.apk" download="SonicView.apk" className="sv-btn sv-btn-sm sv-btn-primary sv-nav-cta">
-            <svg viewBox="3 5 18 11" width="30" height="19" fill="currentColor" aria-hidden="true">
-              <path d="M17.6 9.48l1.84-3.18c.16-.31.04-.69-.26-.85-.29-.15-.65-.06-.83.22l-1.88 3.24a11.463 11.463 0 0 0-8.94 0L5.65 5.67c-.19-.29-.55-.38-.84-.22-.3.16-.42.54-.26.85l1.84 3.18C4.88 10.77 3.84 12.66 3.55 14.8h16.9c-.29-2.14-1.33-4.03-2.85-5.32zM8.5 12.5a.85.85 0 1 1 0-1.7.85.85 0 0 1 0 1.7zm7 0a.85.85 0 1 1 0-1.7.85.85 0 0 1 0 1.7z" />
-            </svg>
-            <span className="sv-nav-cta-text">
-              <span className="sv-nav-cta-sub">Android</span>
-              <span className="sv-nav-cta-main">Download</span>
-            </span>
-          </a>
+          <div className="sv-nav-right">
+            <a href="/SonicView.apk" download="SonicView.apk" className="sv-btn sv-btn-sm sv-btn-primary sv-nav-cta">
+              <svg viewBox="3 5 18 11" width="30" height="19" fill="currentColor" aria-hidden="true">
+                <path d="M17.6 9.48l1.84-3.18c.16-.31.04-.69-.26-.85-.29-.15-.65-.06-.83.22l-1.88 3.24a11.463 11.463 0 0 0-8.94 0L5.65 5.67c-.19-.29-.55-.38-.84-.22-.3.16-.42.54-.26.85l1.84 3.18C4.88 10.77 3.84 12.66 3.55 14.8h16.9c-.29-2.14-1.33-4.03-2.85-5.32zM8.5 12.5a.85.85 0 1 1 0-1.7.85.85 0 0 1 0 1.7zm7 0a.85.85 0 1 1 0-1.7.85.85 0 0 1 0 1.7z" />
+              </svg>
+              <span className="sv-nav-cta-text">
+                <span className="sv-nav-cta-sub">Android</span>
+                <span className="sv-nav-cta-main">Download</span>
+              </span>
+            </a>
 
-          <button
-            type="button"
-            className="sv-menu-btn"
-            aria-label="Toggle menu"
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((prev) => !prev)}
-          >
-            <span />
-            <span />
-          </button>
+            <button
+              type="button"
+              className={`sv-menu-btn ${menuOpen ? 'open' : ''}`}
+              aria-label="Toggle menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              <span />
+              <span />
+            </button>
+          </div>
         </div>
       </header>
 
