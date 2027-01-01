@@ -1,8 +1,9 @@
-import { StrictMode, Component, useState, useEffect } from 'react'
+import { StrictMode, Component, Suspense, lazy, useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App.jsx'
-import SonicViewSite from './SonicViewSite.jsx'
+
+const App = lazy(() => import('./App.jsx'))
+const SonicViewSite = lazy(() => import('./SonicViewSite.jsx'))
 
 // Ensure APK WebView never serves a stale ServiceWorker-cached bundle across APK updates
 if (typeof window !== 'undefined' && (window.AndroidAudio || window.Capacitor?.isNativePlatform?.())) {
@@ -77,8 +78,11 @@ function RootRouter() {
     setShowApp(false);
   };
 
-  if (showApp) return <App onCloseWeb={closeWeb} />;
-  return <SonicViewSite />;
+  return (
+    <Suspense fallback={<div style={{ minHeight: '100vh', background: '#000' }} />}>
+      {showApp ? <App onCloseWeb={closeWeb} /> : <SonicViewSite />}
+    </Suspense>
+  );
 }
 
 createRoot(document.getElementById('root')).render(

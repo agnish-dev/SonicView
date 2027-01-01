@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { 
   Music, ArrowLeft, Play, Activity, RefreshCw, Pause, SkipBack, SkipForward, 
   Shuffle, X, Repeat, Heart, Mic2, ListMusic, Volume2, VolumeX, Network, ArrowRight, 
@@ -8,10 +8,10 @@ import {
   Sliders, Settings as SettingsIcon, ShieldCheck, Lock, LogOut, CheckCircle2,
   Infinity, Plus, ListPlus, Video, ExternalLink
 } from 'lucide-react';
-import Library from './Library.jsx';
-import Settings from './Settings.jsx';
-import GoogleAuthModal from './components/GoogleAuthModal.jsx';
-import DNACanvas from './components/DNACanvas.jsx';
+const Library = lazy(() => import('./Library.jsx'));
+const Settings = lazy(() => import('./Settings.jsx'));
+const GoogleAuthModal = lazy(() => import('./components/GoogleAuthModal.jsx'));
+const DNACanvas = lazy(() => import('./components/DNACanvas.jsx'));
 import { fetchLyricsClient, buildWordTimings, romanizeText } from './utils/lyrics.js';
 import { checkOfficialUpdate, startNativeApkUpdate } from './utils/updater.js';
 import { 
@@ -79,10 +79,10 @@ import {
 } from './utils/db.js';
 import { searchYouTubeMusic, enrichSearchYearsClient, fetchRegionalTopSongsClient, fetchTrendingMusicVideosClient, getCachedMusicVideos, fetchRadioRecommendationsClient, fetchSearchSuggestionsClient, fetchDirectAudioStreamClient, resolveDirectAudioUrlClient, clearCachedDirectStream, fetchPlaylistClient, syncRemoteClientConfig, getDynamicClientConfig } from './utils/ytClient.js';
 import { MusicVideosShelf, MusicVideoModal } from './components/MusicVideosShelf.jsx';
-import ImportPlaylistModal from './components/ImportPlaylistModal.jsx';
+const ImportPlaylistModal = lazy(() => import('./components/ImportPlaylistModal.jsx'));
 import { synthesizeMusicDNA } from './utils/dnaAnalyzer.js';
 import { callNativeAsync } from './utils/nativeBridge.js';
-import AdvancedRecPanel from './advancedRec/AdvancedRecPanel.jsx';
+const AdvancedRecPanel = lazy(() => import('./advancedRec/AdvancedRecPanel.jsx'));
 import { recordAdaptiveEvent } from './advancedRec/engine.js';
 
 const isNativeClient = () =>
@@ -3438,6 +3438,57 @@ function App({ onCloseWeb } = {}) {
     return () => { active = false; };
   }, [currentPlayingTrack?.id]);
 
+  // Background prefetch lyrics & cover art for the next 2 tracks in Up Next (zero wait on skip)
+  const _prefetchedUpNextRef = useRef(new Set());
+  useEffect(() => {
+    if (!currentPlayingTrack?.id) return;
+    const pool = Array.isArray(activeQueue) && activeQueue.length > 0
+      ? activeQueue
+      : (Array.isArray(recommendations) ? recommendations : []);
+    if (pool.length === 0) return;
+
+    const curIdx = pool.findIndex((t) => t?.id === currentPlayingTrack.id);
+    const nextTracks = curIdx >= 0
+      ? pool.slice(curIdx + 1, curIdx + 3)
+      : pool.filter((t) => t?.id && t.id !== currentPlayingTrack.id).slice(0, 2);
+    if (nextTracks.length === 0) return;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      for (const nxt of nextTracks) {
+        if (!nxt?.id || _prefetchedUpNextRef.current.has(nxt.id)) continue;
+        _prefetchedUpNextRef.current.add(nxt.id);
+        if (_prefetchedUpNextRef.current.size > 120) {
+          _prefetchedUpNextRef.current.clear();
+          _prefetchedUpNextRef.current.add(nxt.id);
+        }
+        // Pre-decode artwork into browser image cache
+        try {
+          const artUrl = getHighResArt(nxt.art, nxt.id) || getThumbArt(nxt.art, nxt.id);
+          if (artUrl && /^https?:\/\//i.test(artUrl)) {
+            const img = new Image();
+            img.decoding = 'async';
+            img.src = artUrl;
+          }
+        } catch {
+          // Non-fatal art prefetch failure
+        }
+        // Quietly warm lyrics cache (memory + IndexedDB)
+        try {
+          fetchLyricsClient(nxt, getApiBase(), customFetch).catch(() => {});
+        } catch {
+          // Non-fatal lyrics prefetch failure
+        }
+      }
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [currentPlayingTrack?.id, activeQueue, recommendations]);
+
   // Track select handler
   const handleTrackSelect = async (track) => {
     handlePlayTrack(track);
@@ -5209,36 +5260,40 @@ function App({ onCloseWeb } = {}) {
             TAB 3: LIBRARY (SONICVIEW OFFLINE & SAVED)
             ======================================================== */}
         {activeTab === 'library' && !selectedTrack && (
-          <Library 
-            onPlayTrack={handlePlayTrack} 
-            onGoHome={() => navigateTab('home')} 
-            onPlayAll={handlePlayAll}
-            apiBase={API_BASE}
-            onTasteUpdated={() => {}}
-            onPlaylistOpenChange={setIsLibraryPlaylistOpen}
-            currentPlayingTrack={currentPlayingTrack}
-            isPlaying={isPlaying}
-          />
+          <Suspense fallback={null}>
+            <Library 
+              onPlayTrack={handlePlayTrack} 
+              onGoHome={() => navigateTab('home')} 
+              onPlayAll={handlePlayAll}
+              apiBase={API_BASE}
+              onTasteUpdated={() => {}}
+              onPlaylistOpenChange={setIsLibraryPlaylistOpen}
+              currentPlayingTrack={currentPlayingTrack}
+              isPlaying={isPlaying}
+            />
+          </Suspense>
         )}
 
         {/* ========================================================
             TAB 4: SETTINGS (SONICVIEW PREFERENCES & ENGINE)
             ======================================================== */}
         {activeTab === 'settings' && !selectedTrack && (
-          <Settings 
-            settings={appSettings}
-            onUpdateSetting={handleUpdateSetting}
-            onOpenEqualizer={() => setShowEQModal(true)}
-            onClearHistory={handleClearHistory}
-            onRefreshData={() => {
-              setFavorites(getFavorites() || []);
-              setRecentHistory(getRecentHistory() || []);
-              setUserPlaylistsList(getUserPlaylists() || []);
-              setAppSettings(getAppSettings());
-              const updatedTaste = getUserTasteProfile();
-              setUserTaste(updatedTaste);
-            }}
-          />
+          <Suspense fallback={null}>
+            <Settings 
+              settings={appSettings}
+              onUpdateSetting={handleUpdateSetting}
+              onOpenEqualizer={() => setShowEQModal(true)}
+              onClearHistory={handleClearHistory}
+              onRefreshData={() => {
+                setFavorites(getFavorites() || []);
+                setRecentHistory(getRecentHistory() || []);
+                setUserPlaylistsList(getUserPlaylists() || []);
+                setAppSettings(getAppSettings());
+                const updatedTaste = getUserTasteProfile();
+                setUserTaste(updatedTaste);
+              }}
+            />
+          </Suspense>
         )}
 
         {/* ========================================================
@@ -5263,7 +5318,9 @@ function App({ onCloseWeb } = {}) {
 
             {/* Interactive 3D Soundwave & DNA Helix */}
             <div style={{ borderRadius: '20px', overflow: 'hidden', background: 'rgba(0,0,0,0.4)', height: '320px', marginBottom: '1.5rem', border: '1px solid rgba(255,255,255,0.06)' }}>
-              <DNACanvas accentColor={appSettings.accentColor} visualizerStyle={appSettings.visualizerStyle || 'dna'} />
+              <Suspense fallback={null}>
+                <DNACanvas accentColor={appSettings.accentColor} visualizerStyle={appSettings.visualizerStyle || 'dna'} />
+              </Suspense>
             </div>
 
             <div className="sonicview-list-item" style={{ padding: '1.25rem', borderRadius: '20px', background: 'rgba(255,255,255,0.05)', marginBottom: '2rem' }}>
@@ -6129,16 +6186,18 @@ function App({ onCloseWeb } = {}) {
               })()}
 
               {fullPlayerTab === 'advanced' && appSettings.advancedRecommendationEngine && (
-                <AdvancedRecPanel
-                  currentTrack={currentPlayingTrack}
-                  seedTrack={sessionSeedTrack || currentPlayingTrack}
-                  activeQueue={activeQueue}
-                  onPlayTrack={handlePlayTrack}
-                  onAddToQueue={handleAddToQueue}
-                  getThumbArt={getThumbArt}
-                  onArtworkLoad={handleArtworkLoad}
-                  onArtworkError={handleArtworkError}
-                />
+                <Suspense fallback={null}>
+                  <AdvancedRecPanel
+                    currentTrack={currentPlayingTrack}
+                    seedTrack={sessionSeedTrack || currentPlayingTrack}
+                    activeQueue={activeQueue}
+                    onPlayTrack={handlePlayTrack}
+                    onAddToQueue={handleAddToQueue}
+                    getThumbArt={getThumbArt}
+                    onArtworkLoad={handleArtworkLoad}
+                    onArtworkError={handleArtworkError}
+                  />
+                </Suspense>
               )}
             </div>
           </div>
@@ -6537,22 +6596,30 @@ function App({ onCloseWeb } = {}) {
       )}
 
       {/* Google Authentication & Real Account Modal */}
-      <GoogleAuthModal 
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-        onSuccess={(user) => {
-          setCurrentUser(user);
-        }}
-      />
+      {showAuthModal && (
+        <Suspense fallback={null}>
+          <GoogleAuthModal 
+            isOpen={showAuthModal}
+            onClose={() => setShowAuthModal(false)}
+            onSuccess={(user) => {
+              setCurrentUser(user);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Global Import YouTube Playlist Modal (works directly from Settings & Library) */}
-      <ImportPlaylistModal
-        isOpen={showGlobalImportModal}
-        onClose={() => setShowGlobalImportModal(false)}
-        apiBase={API_BASE}
-        onTasteUpdated={() => {}}
-        onNotify={showPlaylistFeedback}
-      />
+      {showGlobalImportModal && (
+        <Suspense fallback={null}>
+          <ImportPlaylistModal
+            isOpen={showGlobalImportModal}
+            onClose={() => setShowGlobalImportModal(false)}
+            apiBase={API_BASE}
+            onTasteUpdated={() => {}}
+            onNotify={showPlaylistFeedback}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

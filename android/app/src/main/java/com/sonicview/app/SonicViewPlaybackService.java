@@ -301,8 +301,74 @@ public class SonicViewPlaybackService extends Service {
     private volatile String lastEqConfigJson = null;
     private volatile boolean eqEnabled = true;
     private volatile boolean normalizationEnabled = true;
+    private final ConcurrentHashMap<String, Double> trackLoudnessDbMap = new ConcurrentHashMap<>();
+    private volatile float currentNormVolumeMultiplier = 1.0f;
+    private volatile int currentNormGainMb = 0;
     private volatile double crossfadeSec = 0.0;
     private volatile float currentFadeVolume = 1.0f;
+
+    private void recordTrackLoudnessDb(String videoId, JSONObject playerJson) {
+        if (videoId == null || videoId.isEmpty() || playerJson == null) return;
+        try {
+            JSONObject pc = playerJson.optJSONObject("playerConfig");
+            JSONObject ac = pc != null ? pc.optJSONObject("audioConfig") : null;
+            if (ac == null || !ac.has("loudnessDb")) return;
+            double ldb = ac.optDouble("loudnessDb", Double.NaN);
+            if (!Double.isFinite(ldb) || ldb < -30.0 || ldb > 20.0) return;
+            if (trackLoudnessDbMap.size() >= 400) {
+                trackLoudnessDbMap.clear();
+            }
+            trackLoudnessDbMap.put(videoId, ldb);
+            if (videoId.equals(currentVideoId)) {
+                mainHandler.post(() -> computeAndApplyTrackLoudness(videoId));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void computeAndApplyTrackLoudness(String videoId) {
+        int nextGainMb = 0;
+        float nextVolMult = 1.0f;
+        if (normalizationEnabled && videoId != null && !videoId.isEmpty()) {
+            Double ldb = trackLoudnessDbMap.get(videoId);
+            if (ldb != null && Double.isFinite(ldb)) {
+                // YouTube loudnessDb is relative to its -14 LUFS target:
+                // negative ldb = quieter than target -> lift via LoudnessEnhancer (clamped +6 dB max)
+                // positive ldb = louder than target -> attenuate cleanly via player volume (no clipping)
+                double deltaDb = -ldb;
+                if (deltaDb > 0.2) {
+                    nextGainMb = (int) Math.min(600L, Math.round(deltaDb * 100.0));
+                } else if (deltaDb < -0.2) {
+                    nextVolMult = Math.max(0.35f, Math.min(1.0f, (float) Math.pow(10.0, deltaDb / 20.0)));
+                }
+            }
+        }
+        currentNormGainMb = nextGainMb;
+        currentNormVolumeMultiplier = nextVolMult;
+        if (nativeLoudnessEnhancer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            try {
+                boolean active = normalizationEnabled && nextGainMb > 0;
+                nativeLoudnessEnhancer.setEnabled(active);
+                nativeLoudnessEnhancer.setTargetGain(active ? nextGainMb : 0);
+            } catch (Throwable t) {
+                Log.w(DSP_LOG_TAG, "LoudnessEnhancer apply failed: " + t.getMessage());
+            }
+        }
+        if (player != null) {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                try {
+                    player.setVolume(Math.max(0.05f, Math.min(1.0f, currentFadeVolume * currentNormVolumeMultiplier)));
+                } catch (Throwable ignored) {}
+            } else {
+                mainHandler.post(() -> {
+                    if (player != null) {
+                        try {
+                            player.setVolume(Math.max(0.05f, Math.min(1.0f, currentFadeVolume * currentNormVolumeMultiplier)));
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            }
+        }
+    }
 
     private interface CancelCheck {
         boolean isCancelled();
@@ -361,11 +427,11 @@ public class SonicViewPlaybackService extends Service {
                 }
                 if (Math.abs(targetVol - currentFadeVolume) >= 0.02f) {
                     currentFadeVolume = targetVol;
-                    player.setVolume(targetVol);
+                    player.setVolume(Math.max(0.05f, Math.min(1.0f, targetVol * currentNormVolumeMultiplier)));
                 }
             } else if (Math.abs(currentFadeVolume - 1.0f) >= 0.01f) {
                 currentFadeVolume = 1.0f;
-                player.setVolume(1.0f);
+                player.setVolume(Math.max(0.05f, Math.min(1.0f, currentNormVolumeMultiplier)));
             }
         } catch (Exception ignored) {}
     }
@@ -409,8 +475,7 @@ public class SonicViewPlaybackService extends Service {
         if (nativeLoudnessEnhancer == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             try {
                 nativeLoudnessEnhancer = new android.media.audiofx.LoudnessEnhancer(audioSessionId);
-                nativeLoudnessEnhancer.setEnabled(normalizationEnabled);
-                nativeLoudnessEnhancer.setTargetGain(normalizationEnabled ? 250 : 0);
+                computeAndApplyTrackLoudness(currentVideoId);
             } catch (Throwable t) {
                 Log.w(DSP_LOG_TAG, "LoudnessEnhancer init failed for session " + audioSessionId + ": " + t.getMessage());
                 nativeLoudnessEnhancer = null;
@@ -505,14 +570,7 @@ public class SonicViewPlaybackService extends Service {
                 Log.w(DSP_LOG_TAG, "Equalizer apply failed: " + t.getMessage());
             }
         }
-        if (nativeLoudnessEnhancer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            try {
-                nativeLoudnessEnhancer.setEnabled(normalizationEnabled);
-                nativeLoudnessEnhancer.setTargetGain(normalizationEnabled ? 250 : 0);
-            } catch (Throwable t) {
-                Log.w(DSP_LOG_TAG, "LoudnessEnhancer apply failed: " + t.getMessage());
-            }
-        }
+        computeAndApplyTrackLoudness(currentVideoId);
     }
 
     @Override
@@ -762,7 +820,7 @@ public class SonicViewPlaybackService extends Service {
                 cachedIsBuffering = player != null && player.getPlaybackState() == Player.STATE_BUFFERING;
                 if (player != null) {
                     currentFadeVolume = crossfadeSec > 0.5 ? 0.08f : 1.0f;
-                    player.setVolume(currentFadeVolume);
+                    computeAndApplyTrackLoudness(newId);
                 }
                 syncPlayerStateOnMainThread();
                 updateForegroundNotification(true);
@@ -2405,6 +2463,7 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(resp.body().string());
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
+                    recordTrackLoudnessDb(videoId, json);
                     String direct = selectAndProbeBestAudioFromJson(
                         json.optJSONObject("streamingData"), quality, videoId, false, visUa, null, true
                     );
@@ -2474,6 +2533,7 @@ public class SonicViewPlaybackService extends Service {
                         JSONObject json = new JSONObject(respRemix);
                         JSONObject ps = json.optJSONObject("playabilityStatus");
                         if (ps != null && "OK".equals(ps.optString("status"))) {
+                            recordTrackLoudnessDb(videoId, json);
                             String direct = selectAndProbeBestAudioFromJson(
                                 json.optJSONObject("streamingData"), quality, videoId, true, NEWPIPE_UA, tokens.mediaToken, true
                             );
@@ -2513,6 +2573,7 @@ public class SonicViewPlaybackService extends Service {
                         JSONObject json = new JSONObject(resp4);
                         JSONObject ps = json.optJSONObject("playabilityStatus");
                         if (ps != null && "OK".equals(ps.optString("status"))) {
+                            recordTrackLoudnessDb(videoId, json);
                             String direct = selectAndProbeBestAudioFromJson(
                                 json.optJSONObject("streamingData"), quality, videoId, true, MWEB_UA, tokens.mediaToken, true
                             );
@@ -2548,6 +2609,7 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(resp2);
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
+                    recordTrackLoudnessDb(videoId, json);
                     String direct = selectAndProbeBestAudioFromJson(
                         json.optJSONObject("streamingData"), quality, videoId, false, androidClientUa, null, true
                     );
@@ -2586,6 +2648,7 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(resp3);
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
+                    recordTrackLoudnessDb(videoId, json);
                     String direct = selectAndProbeBestAudioFromJson(
                         json.optJSONObject("streamingData"), quality, videoId, false, iosClientUa, null, true
                     );
@@ -2625,6 +2688,7 @@ public class SonicViewPlaybackService extends Service {
                 JSONObject json = new JSONObject(respVr);
                 JSONObject ps = json.optJSONObject("playabilityStatus");
                 if (ps != null && "OK".equals(ps.optString("status"))) {
+                    recordTrackLoudnessDb(videoId, json);
                     String direct = selectAndProbeBestAudioFromJson(
                         json.optJSONObject("streamingData"), quality, videoId, false, ANDROID_VR_UA, null, true
                     );
@@ -3811,7 +3875,7 @@ public class SonicViewPlaybackService extends Service {
             cachedIsPlaying = true;
             cachedPositionMs = safeStartMs;
             currentFadeVolume = crossfadeSec > 0.5 ? 0.08f : 1.0f;
-            player.setVolume(currentFadeVolume);
+            computeAndApplyTrackLoudness(currentVideoId);
             player.setRepeatMode("one".equals(repeatMode) ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
             acquireLocks();
             promoteToForeground(true);
