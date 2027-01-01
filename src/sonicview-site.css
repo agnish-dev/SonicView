@@ -211,10 +211,34 @@
 
 .sv-nav-cta,
 .sv-site a.sv-nav-cta {
-  gap: 7px;
+  gap: 8px;
+  padding: 7px 16px;
+  text-transform: none;
+  letter-spacing: 0;
   background: #ffffff;
   color: #000000;
   box-shadow: 0 8px 24px rgba(255, 255, 255, 0.2);
+}
+
+.sv-nav-cta-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.05;
+}
+
+.sv-nav-cta-sub {
+  font-size: 0.56rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+
+.sv-nav-cta-main {
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
 }
 
 .sv-nav-cta:hover,
