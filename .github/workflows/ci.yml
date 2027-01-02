@@ -57,4 +57,5 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest compileReleaseJavaWithJavac --no-daemon
+          sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
+          ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" testDebugUnitTest compileReleaseJavaWithJavac --no-daemon
