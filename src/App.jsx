@@ -12,6 +12,7 @@ const Library = lazy(() => import('./Library.jsx'));
 const Settings = lazy(() => import('./Settings.jsx'));
 const GoogleAuthModal = lazy(() => import('./components/GoogleAuthModal.jsx'));
 const DNACanvas = lazy(() => import('./components/DNACanvas.jsx'));
+import SectionErrorBoundary from './components/SectionErrorBoundary.jsx';
 import { fetchLyricsClient, buildWordTimings, romanizeText } from './utils/lyrics.js';
 import { checkOfficialUpdate, startNativeApkUpdate } from './utils/updater.js';
 import { 
@@ -2925,7 +2926,7 @@ function App({ onCloseWeb } = {}) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 2500);
       try {
-        const streamEndpoint = `${base}/api/stream?video_id=${track.id}&title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist)}&quality=${audioQuality}&_t=${Date.now()}`;
+        const streamEndpoint = `${base}/api/stream?video_id=${encodeURIComponent(track.id)}&title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist)}&quality=${encodeURIComponent(audioQuality)}&_t=${Date.now()}`;
         const res = await customFetch(streamEndpoint, { signal: controller.signal });
         if (res.ok) {
           const contentType = res.headers.get('content-type') || '';
@@ -5382,9 +5383,17 @@ function App({ onCloseWeb } = {}) {
 
             {/* Interactive 3D Soundwave & DNA Helix */}
             <div style={{ borderRadius: '20px', overflow: 'hidden', background: 'rgba(0,0,0,0.4)', height: '320px', marginBottom: '1.5rem', border: '1px solid rgba(255,255,255,0.06)' }}>
-              <Suspense fallback={null}>
-                <DNACanvas accentColor={appSettings.accentColor} visualizerStyle={appSettings.visualizerStyle || 'dna'} />
-              </Suspense>
+              <SectionErrorBoundary
+                fallback={(
+                  <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'rgba(255,255,255,0.55)', fontSize: '0.88rem' }}>
+                    3D Visualizer unavailable on this device.
+                  </div>
+                )}
+              >
+                <Suspense fallback={null}>
+                  <DNACanvas accentColor={appSettings.accentColor} visualizerStyle={appSettings.visualizerStyle || 'dna'} />
+                </Suspense>
+              </SectionErrorBoundary>
             </div>
 
             <div className="sonicview-list-item" style={{ padding: '1.25rem', borderRadius: '20px', background: 'rgba(255,255,255,0.05)', marginBottom: '2rem' }}>

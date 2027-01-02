@@ -218,6 +218,38 @@ export function setGoogleClientId(clientId) {
  * Opens Google's official OAuth authorization endpoint in a new tab,
  * asking Google to grant permission for sign in and YouTube playlist access.
  */
+const OAUTH_STATE_KEY = 'sonicview_oauth_state';
+
+function createOAuthState() {
+  try {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
+  }
+}
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function verifyAndConsumeOAuthState(receivedState) {
+  try {
+    const expected = sessionStorage.getItem(OAUTH_STATE_KEY);
+    sessionStorage.removeItem(OAUTH_STATE_KEY);
+    if (!expected || !receivedState) return false;
+    return timingSafeEqualStr(expected, receivedState);
+  } catch {
+    return false;
+  }
+}
+
 export function launchGoogleOAuthTab(scope = null) {
   if (typeof window === 'undefined') return;
 
@@ -225,12 +257,14 @@ export function launchGoogleOAuthTab(scope = null) {
   if (!clientId || !clientId.trim()) {
     throw new Error('MISSING_CLIENT_ID');
   }
+  const state = createOAuthState();
+  try { sessionStorage.setItem(OAUTH_STATE_KEY, state); } catch {}
   const redirectUri = window.location.origin;
   const scopes = encodeURIComponent(scope || 'openid profile email https://www.googleapis.com/auth/youtube.readonly');
   
-  const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=${scopes}&prompt=select_account&include_granted_scopes=true`;
+  const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=${scopes}&state=${encodeURIComponent(state)}&prompt=select_account&include_granted_scopes=true`;
 
-  window.open(authUrl, '_blank');
+  window.open(authUrl, '_blank', 'noopener,noreferrer');
 }
 
 /**
@@ -320,14 +354,18 @@ export function handleOAuthRedirectHash() {
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   const accessToken = params.get('access_token');
   const expiresIn = params.get('expires_in');
-  if (!accessToken) return;
-
-  saveStoredAccessToken(accessToken, expiresIn || 3600);
-
-  // Clean hash from URL bar
+  const state = params.get('state');
+  // Always strip OAuth fragment from URL bar immediately
   if (window.history?.replaceState) {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }
+  if (!accessToken) return;
+  if (!verifyAndConsumeOAuthState(state)) {
+    console.error('[OAuth Security] Rejected OAuth callback with missing or mismatched state.');
+    return;
+  }
+
+  saveStoredAccessToken(accessToken, expiresIn || 3600);
 
   fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     headers: { Authorization: `Bearer ${accessToken}` }
@@ -463,8 +501,6 @@ export function saveUserSession(profile) {
     name: String(profile.name || 'SonicView Listener'),
     email: String(profile.email || ''),
     avatar: profile.avatar || profile.picture || null,
-    accessToken: profile.accessToken || getStoredAccessToken() || null,
-    tokenExpiresAt: profile.tokenExpiresAt || null,
     hasYouTubeScope: Boolean(profile.hasYouTubeScope || profile.authProvider === 'ytmusic_native' || profile.accessToken || getStoredAccessToken()),
     authProvider: profile.authProvider || 'google',
     securityLevel: profile.authProvider === 'ytmusic_native' ? 'OnDevice_Cookie_SAPISIDHASH' : 'OIDC_Sandboxed_ZeroPassword',
@@ -499,6 +535,8 @@ export function signOutGoogle() {
     }
     secureRemoveItem(USER_SESSION_KEY);
     secureRemoveItem(GOOGLE_ACCESS_TOKEN_KEY);
+    clearStoredDriveToken();
+    try { sessionStorage.removeItem(OAUTH_STATE_KEY); } catch {}
     window.dispatchEvent(new CustomEvent('sonicview_auth_change', { detail: null }));
   } catch (err) {
     console.error('[Auth Security] Error during sign-out:', err);
@@ -640,7 +678,7 @@ export async function fetchUserGooglePlaylists(token = null) {
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     if (res.status === 401 || res.status === 403) {
-      localStorage.removeItem(GOOGLE_ACCESS_TOKEN_KEY);
+      secureRemoveItem(GOOGLE_ACCESS_TOKEN_KEY);
       throw new Error(err.error?.message || 'Google session expired or permission denied. Please reconnect.');
     }
     throw new Error(err.error?.message || `Failed to fetch Google Playlists (HTTP ${res.status})`);
@@ -737,19 +775,37 @@ export async function fetchGooglePlaylistTracks(playlistId, token = null) {
 
 const DRIVE_BACKUP_NAME = 'sonicview_backup_v2.json';
 const DRIVE_TOKEN_KEY = 'sonicview_drive_access_token';
+// On web browsers, keep short-lived Drive OAuth tokens strictly in memory (never plaintext localStorage)
+let _inMemoryDriveToken = null;
+
+function clearStoredDriveToken() {
+  _inMemoryDriveToken = null;
+  if (typeof window === 'undefined') return;
+  if (hasNativeSecureStore()) {
+    secureRemoveItem(DRIVE_TOKEN_KEY);
+  }
+  try { localStorage.removeItem(DRIVE_TOKEN_KEY); } catch {}
+}
 
 export function getStoredDriveToken() {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(DRIVE_TOKEN_KEY);
-    if (!raw) return null;
-    const obj = JSON.parse(raw);
-    if (obj?.expiresAt && Date.now() > obj.expiresAt) {
-      localStorage.removeItem(DRIVE_TOKEN_KEY);
+    let obj = _inMemoryDriveToken;
+    if (!obj && hasNativeSecureStore()) {
+      const raw = secureGetItem(DRIVE_TOKEN_KEY);
+      if (raw) obj = JSON.parse(raw);
+    } else if (!hasNativeSecureStore()) {
+      // Wipe any legacy plaintext Drive token on web
+      try { localStorage.removeItem(DRIVE_TOKEN_KEY); } catch {}
+    }
+    if (!obj) return null;
+    if (obj.expiresAt && Date.now() > obj.expiresAt) {
+      clearStoredDriveToken();
       return null;
     }
-    return obj?.token || null;
+    return obj.token || null;
   } catch {
+    clearStoredDriveToken();
     return null;
   }
 }
@@ -778,12 +834,15 @@ export function requestGoogleDriveBackupToken() {
         prompt: 'consent',
         callback: (resp) => {
           if (resp?.access_token) {
-            try {
-              localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify({
-                token: resp.access_token,
-                expiresAt: Date.now() + (Number(resp.expires_in) || 3500) * 1000
-              }));
-            } catch {}
+            const tokenEntry = {
+              token: resp.access_token,
+              expiresAt: Date.now() + (Number(resp.expires_in) || 3500) * 1000
+            };
+            _inMemoryDriveToken = tokenEntry;
+            if (hasNativeSecureStore()) {
+              secureSetItem(DRIVE_TOKEN_KEY, JSON.stringify(tokenEntry));
+            }
+            try { localStorage.removeItem(DRIVE_TOKEN_KEY); } catch {}
             resolve(resp.access_token);
           } else {
             reject(new Error(resp?.error || 'Google Drive authorization cancelled.'));
@@ -803,7 +862,7 @@ async function findDriveBackupFileId(accessToken) {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403) localStorage.removeItem(DRIVE_TOKEN_KEY);
+    if (res.status === 401 || res.status === 403) clearStoredDriveToken();
     throw new Error(`Google Drive query failed (HTTP ${res.status})`);
   }
   const data = await res.json();
@@ -834,7 +893,7 @@ export async function backupToGoogleDrive(payload) {
     body
   });
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403) localStorage.removeItem(DRIVE_TOKEN_KEY);
+    if (res.status === 401 || res.status === 403) clearStoredDriveToken();
     throw new Error(`Google Drive upload failed (HTTP ${res.status})`);
   }
   return await res.json();

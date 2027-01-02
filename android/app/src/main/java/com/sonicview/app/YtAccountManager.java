@@ -33,6 +33,8 @@ public final class YtAccountManager {
     private static final String PREFS_NAME = "sonicview_yt_account";
     private static final String KEY_COOKIE = "yt_cookie";
     private static final String KEY_PROFILE_JSON = "yt_profile_json";
+    private static final String SECURE_KEY_COOKIE = "sonicview_yt_cookie";
+    private static final String SECURE_KEY_PROFILE_JSON = "sonicview_yt_profile_json";
 
     private static final String MUSIC_ORIGIN = "https://music.youtube.com";
     private static final String INNERTUBE_BASE = "https://music.youtube.com/youtubei/v1";
@@ -110,15 +112,33 @@ public final class YtAccountManager {
     }
 
     public String getStoredCookie() {
+        String encrypted = SecurePrefs.getString(appContext, SECURE_KEY_COOKIE);
+        if (hasValidSapisid(encrypted)) return encrypted;
+        // Seamless one-time migration from legacy plaintext SharedPreferences
         SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String c = prefs.getString(KEY_COOKIE, "");
-        return hasValidSapisid(c) ? c : null;
+        String legacy = prefs.getString(KEY_COOKIE, "");
+        if (hasValidSapisid(legacy)) {
+            if (SecurePrefs.putString(appContext, SECURE_KEY_COOKIE, legacy)) {
+                prefs.edit().remove(KEY_COOKIE).apply();
+            }
+            return legacy;
+        }
+        return null;
     }
 
     public String getStoredProfileJson() {
         if (getStoredCookie() == null) return "";
+        String encrypted = SecurePrefs.getString(appContext, SECURE_KEY_PROFILE_JSON);
+        if (encrypted != null && !encrypted.isEmpty()) return encrypted;
         SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        return prefs.getString(KEY_PROFILE_JSON, "");
+        String legacy = prefs.getString(KEY_PROFILE_JSON, "");
+        if (legacy != null && !legacy.isEmpty()) {
+            if (SecurePrefs.putString(appContext, SECURE_KEY_PROFILE_JSON, legacy)) {
+                prefs.edit().remove(KEY_PROFILE_JSON).apply();
+            }
+            return legacy;
+        }
+        return "";
     }
 
     public boolean isSignedIn() {
@@ -126,6 +146,8 @@ public final class YtAccountManager {
     }
 
     public void signOut() {
+        SecurePrefs.remove(appContext, SECURE_KEY_COOKIE);
+        SecurePrefs.remove(appContext, SECURE_KEY_PROFILE_JSON);
         SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit().remove(KEY_COOKIE).remove(KEY_PROFILE_JSON).apply();
         try {
@@ -176,11 +198,18 @@ public final class YtAccountManager {
             profile.put("signedInAt", System.currentTimeMillis());
             profile.put("verified", true);
 
+            boolean savedCookie = SecurePrefs.putString(appContext, SECURE_KEY_COOKIE, cookieHeader);
+            boolean savedProfile = SecurePrefs.putString(appContext, SECURE_KEY_PROFILE_JSON, profile.toString());
             SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit()
-                .putString(KEY_COOKIE, cookieHeader)
-                .putString(KEY_PROFILE_JSON, profile.toString())
-                .apply();
+            if (savedCookie && savedProfile) {
+                // Remove any legacy plaintext copies immediately
+                prefs.edit().remove(KEY_COOKIE).remove(KEY_PROFILE_JSON).apply();
+            } else {
+                // Fail closed: never persist raw session cookies in plaintext
+                SecurePrefs.remove(appContext, SECURE_KEY_COOKIE);
+                SecurePrefs.remove(appContext, SECURE_KEY_PROFILE_JSON);
+                return null;
+            }
             return profile;
         } catch (Throwable ignored) {
             return null;
