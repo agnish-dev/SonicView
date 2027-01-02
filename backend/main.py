@@ -21,19 +21,39 @@ import urllib.parse
 import json
 import ipaddress
 import socket
+import uuid
+import time as _time
+try:
+    from security import (
+        SlidingWindowRateLimiter,
+        cleanup_tempfile,
+        client_ip_from_request,
+        load_cookies_tempfile,
+        log_event,
+        raise_safe_internal_error,
+        sanitize_request_id,
+        validate_query_param,
+    )
+except ImportError:
+    from backend.security import (
+        SlidingWindowRateLimiter,
+        cleanup_tempfile,
+        client_ip_from_request,
+        load_cookies_tempfile,
+        log_event,
+        raise_safe_internal_error,
+        sanitize_request_id,
+        validate_query_param,
+    )
 
 load_dotenv()
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
-# Securely load YouTube cookies from base64 environment variable (for Render deployment)
-youtube_cookies_b64 = os.getenv("YOUTUBE_COOKIES_BASE64")
-if youtube_cookies_b64:
-    try:
-        with open("cookies.txt", "w", encoding="utf-8") as f:
-            f.write(base64.b64decode(youtube_cookies_b64).decode("utf-8"))
-        print("Successfully loaded YouTube cookies from environment variables.")
-    except Exception as e:
-        print(f"Failed to load YouTube cookies: {e}")
+# Securely load YouTube cookies into a private 0600 temp file (never cwd)
+_COOKIES_TEMP_PATH = load_cookies_tempfile(os.getenv("YOUTUBE_COOKIES_BASE64"))
+_COOKIES_FILE_PATH = _COOKIES_TEMP_PATH
+if not _COOKIES_FILE_PATH and os.path.exists("cookies.txt"):
+    _COOKIES_FILE_PATH = "cookies.txt"
 
 # Ensure yt-dlp can find ffmpeg for download_ranges
 ffmpeg_path = imageio_ffmpeg.get_ffmpeg_exe()
@@ -41,6 +61,66 @@ ffmpeg_dir = os.path.dirname(ffmpeg_path)
 os.environ["PATH"] += os.pathsep + ffmpeg_dir
 
 app = FastAPI()
+
+_RATE_LIMITER = SlidingWindowRateLimiter(max_clients=5000)
+_RATE_LIMIT_API = int(os.getenv("RATE_LIMIT_API_PER_MIN", "120"))
+_RATE_LIMIT_STREAM = int(os.getenv("RATE_LIMIT_STREAM_PER_MIN", "30"))
+_RATE_LIMIT_PROXY = int(os.getenv("RATE_LIMIT_PROXY_PER_MIN", "60"))
+
+
+@app.middleware("http")
+async def security_and_observability_middleware(request: Request, call_next):
+    req_id = sanitize_request_id(request.headers.get("x-request-id"))
+    request.state.request_id = req_id
+    path = request.url.path
+    start = _time.monotonic()
+
+    # Enforce per-IP sliding-window rate limits (skip lightweight health check & preflight)
+    if path != "/healthz" and request.method != "OPTIONS" and path.startswith("/api/"):
+        ip = client_ip_from_request(request)
+        if path == "/api/stream":
+            bucket, limit = f"stream:{ip}", _RATE_LIMIT_STREAM
+        elif path == "/api/proxy_stream":
+            bucket, limit = f"proxy:{ip}", _RATE_LIMIT_PROXY
+        else:
+            bucket, limit = f"api:{ip}", _RATE_LIMIT_API
+        allowed, retry_after = _RATE_LIMITER.allow(bucket, limit, 60.0)
+        if not allowed:
+            from fastapi.responses import JSONResponse
+            log_event("warning", "rate_limited", path=path, request_id=req_id, retry_after=retry_after)
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded. Please retry shortly."},
+                headers={
+                    "Retry-After": str(retry_after),
+                    "X-Request-ID": req_id,
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if path != "/healthz":
+        elapsed_ms = round((_time.monotonic() - start) * 1000, 1)
+        log_event(
+            "info",
+            "http_request",
+            method=request.method,
+            path=path,
+            status=response.status_code,
+            latency_ms=elapsed_ms,
+            request_id=req_id,
+        )
+    return response
+
+
+@app.get("/healthz")
+async def healthz():
+    """Lightweight liveness probe with zero upstream calls."""
+    return {"status": "ok"}
 
 _DEFAULT_ALLOWED_ORIGINS = [
     "https://sonic-view-gray.vercel.app",
@@ -214,7 +294,7 @@ async def fetch_acoustic_graph_candidates(title: str, artist: str, limit: int = 
                                         seen.add(key)
                                         candidates.append((t, a))
                 except Exception as e:
-                    print(f"Collaborative node traverse error: {e}")
+                    log_event("warning", "graph_node_traverse_error", error_type=type(e).__name__)
                     
                     # 3. If neighbor count < 12, expand via related artist cluster
             if len(candidates) < 12 and cluster_url:
@@ -234,10 +314,10 @@ async def fetch_acoustic_graph_candidates(title: str, artist: str, limit: int = 
                                         seen.add(key)
                                         candidates.append(("", sim_a))
                 except Exception as e:
-                    print(f"Cluster expansion error: {e}")
+                    log_event("warning", "cluster_expansion_error", error_type=type(e).__name__)
                     
     except Exception as e:
-        print(f"Graph candidate retrieval error: {e}")
+        log_event("warning", "graph_candidate_error", error_type=type(e).__name__)
         
     return candidates[:limit]
 
@@ -254,7 +334,7 @@ async def get_ytmusic_radio_tracks(seed_id: str, limit: int = 25):
                     break
         return tracks
     except Exception as e:
-        print(f"YTMusic Radio error: {e}")
+        log_event("warning", "ytmusic_radio_error", error_type=type(e).__name__)
         return []
 
 def parse_views(v) -> int:
@@ -490,6 +570,8 @@ async def _shutdown_http_pools():
     _YT_ASYNC_CLIENT = None
     _SHARED_HTTP_CLIENT = None
     _STREAM_PROXY_CLIENT = None
+    if _COOKIES_TEMP_PATH:
+        cleanup_tempfile(_COOKIES_TEMP_PATH)
 
 
 async def _yt_suggest_async(q_clean: str) -> list:
@@ -691,14 +773,14 @@ def rank_track(item: dict, query: str, expanded_query: str = "", yt_index: int =
 
 @app.get("/api/suggest")
 async def search_suggest(q: str):
-    q_clean = (q or "").strip()
+    q_clean = validate_query_param(q, "q", max_len=100)
     if not q_clean:
         return []
     return await _yt_suggest_async(q_clean)
 
 @app.get("/api/search")
 async def search(q: str):
-    q_clean = (q or "").strip()
+    q_clean = validate_query_param(q, "q", max_len=120)
     if not q_clean:
         return []
     q_lower = q_clean.lower()
@@ -807,7 +889,9 @@ YTMUSIC_OFFICIAL_CHARTS = {
 
 @app.get("/api/regional-top")
 async def regional_top(language: str):
-    lang_key = language.lower().strip()
+    lang_key = validate_query_param(language, "language", max_len=40).lower()
+    if not lang_key:
+        raise HTTPException(status_code=400, detail="Missing language parameter.")
     cached = _REGIONAL_CACHE.get(lang_key)
     if cached is not None:
         return cached
@@ -831,7 +915,7 @@ async def regional_top(language: str):
                         _REGIONAL_CACHE.set(lang_key, res)
                         return res
             except Exception as e:
-                print(f"Official chart fetch failed for {language}: {e}")
+                log_event("warning", "official_chart_fetch_failed", language=lang_key, error_type=type(e).__name__)
 
         # 2. General/Language Search on YouTube Music Catalog
         search_query = f"Top {language} Songs"
@@ -860,8 +944,7 @@ async def regional_top(language: str):
     try:
         return await _coalesce_inflight(_INFLIGHT_REGIONAL, lang_key, _load_regional)
     except Exception as e:
-        print(f"Regional Top Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise_safe_internal_error("regional_top", e)
 
 def extract_playlist_id(query_or_url: str) -> str:
     query_or_url = query_or_url.strip()
@@ -878,8 +961,11 @@ async def get_playlist_endpoint(id: str, limit: int = 100):
     Fetches tracks from a YouTube Music or YouTube playlist / album.
     Accepts full playlist URL (e.g. https://music.youtube.com/playlist?list=...) or playlist ID (e.g. PL...) or album browse ID.
     """
-    playlist_id = extract_playlist_id(id)
-    if not playlist_id:
+    raw_id = validate_query_param(id, "id", max_len=256)
+    if limit < 1 or limit > 200:
+        raise HTTPException(status_code=400, detail="Parameter 'limit' must be between 1 and 200.")
+    playlist_id = extract_playlist_id(raw_id)
+    if not playlist_id or len(playlist_id) > 128:
         raise HTTPException(status_code=400, detail="Missing or invalid playlist ID")
 
     cache_key = f"{playlist_id}:{limit}"
@@ -915,7 +1001,7 @@ async def get_playlist_endpoint(id: str, limit: int = 100):
                 _PLAYLIST_CACHE.set(cache_key, payload)
                 return payload
         except Exception as e:
-            print(f"ytmusic.get_playlist failed for {playlist_id}: {e}")
+            log_event("warning", "ytmusic_get_playlist_failed", error_type=type(e).__name__)
 
         # 2. Try ytmusic.get_album if it might be an album / browse ID (e.g. OLAK5uy...)
         if playlist_id.startswith("OLAK") or playlist_id.startswith("MPRE"):
@@ -941,7 +1027,7 @@ async def get_playlist_endpoint(id: str, limit: int = 100):
                     _PLAYLIST_CACHE.set(cache_key, payload)
                     return payload
             except Exception as e:
-                print(f"ytmusic.get_album failed for {playlist_id}: {e}")
+                log_event("warning", "ytmusic_get_album_failed", error_type=type(e).__name__)
 
         # 3. Fallback to yt-dlp flat extraction
         try:
@@ -952,8 +1038,8 @@ async def get_playlist_endpoint(id: str, limit: int = 100):
                     'skip_download': True,
                     'ignoreerrors': True
                 }
-                if os.path.exists('cookies.txt'):
-                    ydl_opts['cookiefile'] = 'cookies.txt'
+                if _COOKIES_FILE_PATH and os.path.exists(_COOKIES_FILE_PATH):
+                    ydl_opts['cookiefile'] = _COOKIES_FILE_PATH
                 target_url = id if id.startswith("http") else f"https://www.youtube.com/playlist?list={playlist_id}"
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(target_url, download=False)
@@ -995,7 +1081,7 @@ async def get_playlist_endpoint(id: str, limit: int = 100):
                 _PLAYLIST_CACHE.set(cache_key, result)
                 return result
         except Exception as e:
-            print(f"yt-dlp playlist extraction failed for {playlist_id}: {e}")
+            log_event("warning", "ytdlp_playlist_failed", error_type=type(e).__name__)
 
         raise HTTPException(status_code=404, detail=f"Could not load playlist for '{playlist_id}'. Please check if the playlist is public or unlisted.")
 
@@ -1017,8 +1103,8 @@ _YDL_OPTS = {
     'youtube_include_dash_manifest': False,
     'youtube_include_hls_manifest': False,
 }
-if os.path.exists('cookies.txt'):
-    _YDL_OPTS['cookiefile'] = 'cookies.txt'
+if _COOKIES_FILE_PATH and os.path.exists(_COOKIES_FILE_PATH):
+    _YDL_OPTS['cookiefile'] = _COOKIES_FILE_PATH
 
 _GLOBAL_YDL = yt_dlp.YoutubeDL(_YDL_OPTS)
 
@@ -1085,6 +1171,14 @@ async def proxy_stream(request: Request, url: str):
 
 @app.get("/api/stream")
 async def get_stream(video_id: str, title: Optional[str] = None, artist: Optional[str] = None, quality: str = "high"):
+    clean_vid = validate_query_param(video_id, "video_id", max_len=64)
+    if not re.match(r"^(?:[A-Za-z0-9_-]{10,12}|jiosaavn:[A-Za-z0-9_-]{1,40})$", clean_vid):
+        raise HTTPException(status_code=400, detail="Invalid video_id format.")
+    title = validate_query_param(title, "title", max_len=120) if title else None
+    artist = validate_query_param(artist, "artist", max_len=120) if artist else None
+    if quality not in {"low", "standard", "normal", "good", "high", "lossless"}:
+        raise HTTPException(status_code=400, detail="Invalid quality value.")
+    video_id = clean_vid
     try:
         now = time.time()
         # 0. Check in-memory stream cache (valid for 2 hours)
@@ -1109,7 +1203,7 @@ async def get_stream(video_id: str, title: Optional[str] = None, artist: Optiona
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise_safe_internal_error("get_stream", e)
 
 
 async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, artist: Optional[str] = None, quality: str = "high"):
@@ -1154,13 +1248,13 @@ async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, a
                             v_formats_any.sort(key=lambda x: x.get('height', 0), reverse=True)
                             video_url = v_formats_any[0].get('url')
         except Exception as e:
-            print(f"yt-dlp direct failed: {e}")
+            log_event("warning", "ytdlp_direct_failed", error_type=type(e).__name__)
 
         # Search fallback: if direct video extraction failed or video unavailable, search by title and artist!
         if not stream_url and (title or artist):
             try:
                 search_query = f"ytsearch1:{title or ''} {artist or ''} audio".strip()
-                print(f"Fallback searching yt-dlp with query: {search_query}")
+                log_event("info", "ytdlp_search_fallback")
                 async with _get_ydl_semaphore():
                     search_info = await asyncio.to_thread(
                         _GLOBAL_YDL.extract_info,
@@ -1180,7 +1274,7 @@ async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, a
                             url = info['formats'][-1]['url']
                     stream_url = url
             except Exception as se:
-                print(f"ytsearch fallback failed: {se}")
+                log_event("warning", "ytsearch_fallback_failed", error_type=type(se).__name__)
 
         if not stream_url:
             raise Exception("Failed to extract stream URL from all sources.")
@@ -1210,7 +1304,7 @@ async def _resolve_stream_uncached(video_id: str, title: Optional[str] = None, a
             "skip_segments": skip_segments
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise_safe_internal_error("resolve_stream_uncached", e)
 
 import re
 
@@ -1228,7 +1322,10 @@ def is_same_song_title(t1: str, t2: str) -> bool:
 
 @app.get("/api/recommend")
 async def get_recommendations(seed: str, target_year: int = None, title: str = "Unknown", artist: str = "Unknown", dna: str = "Unknown"):
-    clean_seed = seed.strip() if seed else ""
+    clean_seed = validate_query_param(seed, "seed", max_len=64)
+    title = validate_query_param(title, "title", max_len=120) or "Unknown"
+    artist = validate_query_param(artist, "artist", max_len=120) or "Unknown"
+    dna = validate_query_param(dna, "dna", max_len=120) or "Unknown"
     rec_key = f"{clean_seed}:{target_year or ''}:{title.strip().lower()}:{artist.strip().lower()}:{dna.strip().lower()}"
     cached = _RECOMMEND_CACHE.get(rec_key)
     if cached is not None:
@@ -1264,7 +1361,7 @@ async def get_recommendations(seed: str, target_year: int = None, title: str = "
                         seen_ids.add(vid)
                         tracks.append(item)
             except Exception as e:
-                print(f"Direct radio tracks error: {e}")
+                log_event("warning", "direct_radio_error", error_type=type(e).__name__)
 
         # 2. Secondary Source: Resolve track if title & artist are provided
         if len(tracks) < 15 and title and title != "Unknown":
@@ -1296,7 +1393,7 @@ async def get_recommendations(seed: str, target_year: int = None, title: str = "
                             if len(tracks) >= 35:
                                 break
             except Exception as e:
-                print(f"Radio candidate expansion error: {e}")
+                log_event("warning", "radio_candidate_expansion_error", error_type=type(e).__name__)
 
         # 3. Latent Acoustic & Collaborative Graph
         if len(tracks) < 10 and title and title != "Unknown":
@@ -1341,7 +1438,7 @@ async def get_recommendations(seed: str, target_year: int = None, title: str = "
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise_safe_internal_error("recommend", e)
 
 if __name__ == "__main__":
     import uvicorn

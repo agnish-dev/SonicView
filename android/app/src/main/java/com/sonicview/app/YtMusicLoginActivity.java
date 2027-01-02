@@ -3,11 +3,15 @@ package com.sonicview.app;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -19,6 +23,7 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import org.json.JSONObject;
 
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -80,13 +85,38 @@ public class YtMusicLoginActivity extends AppCompatActivity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(false);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
+        // Required by Google's multi-domain SSO handshake (accounts.google.com -> music.youtube.com)
         cm.setAcceptThirdPartyCookies(webView, true);
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request == null || !request.isForMainFrame()) {
+                    return false;
+                }
+                Uri uri = request.getUrl();
+                return uri == null || !isTrustedAuthUrl(uri.toString());
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return !isTrustedAuthUrl(url);
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                if (handler != null) handler.cancel();
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
@@ -102,11 +132,44 @@ public class YtMusicLoginActivity extends AppCompatActivity {
         webView.loadUrl(LOGIN_URL);
     }
 
-    private void checkAndCompleteLogin(String url) {
-        if (completed.get() || url == null) return;
-        if (!url.startsWith(YTM_URL) && !url.startsWith("https://www.youtube.com")) {
-            return;
+    static boolean isTrustedAuthUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            return "accounts.google.com".equals(host)
+                || host.matches("^accounts\\.google(\\.[a-z]{2,3}){1,2}$")
+                || host.matches("^consent\\.google(\\.[a-z]{2,3}){1,2}$")
+                || host.matches("^myaccount\\.google(\\.[a-z]{2,3}){1,2}$")
+                || "accounts.youtube.com".equals(host)
+                || "consent.youtube.com".equals(host)
+                || "music.youtube.com".equals(host)
+                || "www.youtube.com".equals(host)
+                || "m.youtube.com".equals(host)
+                || "www.google.com".equals(host)
+                || "ssl.gstatic.com".equals(host)
+                || "www.gstatic.com".equals(host)
+                || "fonts.googleapis.com".equals(host);
+        } catch (Exception e) {
+            return false;
         }
+    }
+
+    static boolean isYouTubeMusicHost(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            return "music.youtube.com".equals(host) || "www.youtube.com".equals(host);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void checkAndCompleteLogin(String url) {
+        if (completed.get() || !isYouTubeMusicHost(url)) return;
         CookieManager cm = CookieManager.getInstance();
         String cookies = cm.getCookie(YTM_URL);
         if (!YtAccountManager.hasValidSapisid(cookies)) {
@@ -144,6 +207,8 @@ public class YtMusicLoginActivity extends AppCompatActivity {
     protected void onDestroy() {
         if (webView != null) {
             try {
+                webView.clearCache(true);
+                webView.clearHistory();
                 webView.loadUrl("about:blank");
                 webView.destroy();
             } catch (Throwable ignored) {}

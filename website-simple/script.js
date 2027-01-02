@@ -89,24 +89,36 @@ const tabsWrap = document.getElementById('previewTabs');
 function renderScreen(key) {
   const data = SCREENS[key];
   if (!data || !phoneScreen) return;
-  phoneScreen.innerHTML = `
-    <div class="mock-banner">
-      <div class="eyebrow" style="margin-bottom:4px;">${data.eyebrow}</div>
-      <div class="mock-title">${data.title}</div>
-      <div class="mock-sub" style="margin-top:4px;color:#e2e8f0;">${data.desc}</div>
-    </div>
-    <div class="mock-list">
-      ${data.rows
-        .map(
-          ([left, right]) => `
-        <div class="mock-row">
-          <span>${left}</span>
-          <span>${right}</span>
-        </div>`
-        )
-        .join('')}
-    </div>
-  `;
+  phoneScreen.replaceChildren();
+
+  const banner = document.createElement('div');
+  banner.className = 'mock-banner';
+  const eyebrow = document.createElement('div');
+  eyebrow.className = 'eyebrow';
+  eyebrow.style.marginBottom = '4px';
+  eyebrow.textContent = data.eyebrow;
+  const title = document.createElement('div');
+  title.className = 'mock-title';
+  title.textContent = data.title;
+  const sub = document.createElement('div');
+  sub.className = 'mock-sub';
+  sub.style.marginTop = '4px';
+  sub.textContent = data.desc;
+  banner.append(eyebrow, title, sub);
+
+  const list = document.createElement('div');
+  list.className = 'mock-list';
+  for (const [left, right] of data.rows) {
+    const row = document.createElement('div');
+    row.className = 'mock-row';
+    const lSpan = document.createElement('span');
+    lSpan.textContent = left;
+    const rSpan = document.createElement('span');
+    rSpan.textContent = right;
+    row.append(lSpan, rSpan);
+    list.appendChild(row);
+  }
+  phoneScreen.append(banner, list);
 }
 
 if (tabsWrap) {

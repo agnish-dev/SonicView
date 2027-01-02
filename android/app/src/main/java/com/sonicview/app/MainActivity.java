@@ -26,8 +26,6 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
@@ -50,12 +48,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
 import java.security.MessageDigest;
-import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -1515,91 +1508,26 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean saveSecureItem(String key, String value) {
             if (!isAllowedSecureKey(key) || value == null) return false;
-            try {
-                SecretKey secretKey = getOrCreateSecureKey();
-                if (secretKey == null) return false;
-                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, secretKey);
-                byte[] iv = cipher.getIV();
-                byte[] ct = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
-                String payload = Base64.encodeToString(iv, Base64.NO_WRAP)
-                    + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
-                SharedPreferences sp = getSharedPreferences("sonicview_secure_auth", Context.MODE_PRIVATE);
-                sp.edit().putString(key, payload).apply();
-                return true;
-            } catch (Throwable t) {
-                return false;
-            }
+            return SecurePrefs.putString(MainActivity.this, key, value);
         }
 
         @JavascriptInterface
         public String getSecureItem(String key) {
             if (!isAllowedSecureKey(key)) return "";
-            try {
-                SharedPreferences sp = getSharedPreferences("sonicview_secure_auth", Context.MODE_PRIVATE);
-                String payload = sp.getString(key, "");
-                if (payload == null || payload.isEmpty()) return "";
-                int sep = payload.indexOf(':');
-                if (sep <= 0 || sep >= payload.length() - 1) {
-                    sp.edit().remove(key).apply();
-                    return "";
-                }
-                byte[] iv = Base64.decode(payload.substring(0, sep), Base64.NO_WRAP);
-                byte[] ct = Base64.decode(payload.substring(sep + 1), Base64.NO_WRAP);
-                SecretKey secretKey = getOrCreateSecureKey();
-                if (secretKey == null) return "";
-                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(128, iv));
-                byte[] pt = cipher.doFinal(ct);
-                return new String(pt, StandardCharsets.UTF_8);
-            } catch (Throwable t) {
-                try {
-                    getSharedPreferences("sonicview_secure_auth", Context.MODE_PRIVATE)
-                        .edit().remove(key).apply();
-                } catch (Throwable ignored) {}
-                return "";
-            }
+            return SecurePrefs.getString(MainActivity.this, key);
         }
 
         @JavascriptInterface
         public void removeSecureItem(String key) {
             if (!isAllowedSecureKey(key)) return;
-            try {
-                getSharedPreferences("sonicview_secure_auth", Context.MODE_PRIVATE)
-                    .edit().remove(key).apply();
-            } catch (Throwable ignored) {}
+            SecurePrefs.remove(MainActivity.this, key);
         }
 
         private boolean isAllowedSecureKey(String key) {
             return "sonicview_google_access_token".equals(key)
                 || "sonicview_user_session".equals(key)
-                || "sonicview_google_client_id".equals(key);
-        }
-
-        private synchronized SecretKey getOrCreateSecureKey() {
-            try {
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                if (ks.containsAlias("sonicview_auth_aes_key")) {
-                    KeyStore.Entry entry = ks.getEntry("sonicview_auth_aes_key", null);
-                    if (entry instanceof KeyStore.SecretKeyEntry) {
-                        return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
-                    }
-                }
-                KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-                KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
-                    "sonicview_auth_aes_key",
-                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build();
-                kg.init(spec);
-                return kg.generateKey();
-            } catch (Throwable t) {
-                return null;
-            }
+                || "sonicview_google_client_id".equals(key)
+                || "sonicview_drive_access_token".equals(key);
         }
 
         @JavascriptInterface
