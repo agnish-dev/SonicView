@@ -3,8 +3,45 @@ import { nativeHttpFetch } from './nativeBridge.js';
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/agnish-dev/SonicView/releases/latest';
 const RAW_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/agnish-dev/SonicView/main/public/update.json';
 const UPDATE_CACHE_KEY = 'sonicview_update_cache';
+const ROLLOUT_BUCKET_KEY = 'sonicview_rollout_bucket';
 const UPDATE_CACHE_TTL_MS = 30 * 60 * 1000;
 export const FALLBACK_APP_VERSION = '1.2.1';
+
+export function getOrCreateRolloutBucket() {
+  try {
+    const raw = localStorage.getItem(ROLLOUT_BUCKET_KEY);
+    if (raw !== null && raw !== '') {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 99) {
+        return parsed;
+      }
+    }
+    let bucket;
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      bucket = buf[0] % 100;
+    } else {
+      bucket = Math.floor(Math.random() * 100);
+    }
+    localStorage.setItem(ROLLOUT_BUCKET_KEY, String(bucket));
+    return bucket;
+  } catch {
+    return 0;
+  }
+}
+
+export function isInRollout(rolloutPercent, bucket = getOrCreateRolloutBucket()) {
+  if (rolloutPercent === undefined || rolloutPercent === null || rolloutPercent === '') {
+    return true;
+  }
+  const pct = Number(rolloutPercent);
+  if (!Number.isFinite(pct)) return true;
+  const clamped = Math.max(0, Math.min(100, pct));
+  if (clamped >= 100) return true;
+  if (clamped <= 0) return false;
+  return Number(bucket) < clamped;
+}
 
 export function extractSemver(raw) {
   if (!raw) return null;
@@ -89,13 +126,21 @@ async function fetchManifestUpdate(manifestUrl, currentVersion) {
   const apkUrl = String(data.apkUrl || '').trim();
   const latestVersion = extractSemver(data.versionName || data.version || '');
   if (!apkUrl.startsWith('https://') || !latestVersion) return null;
-  const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+  const isNewer = compareSemver(latestVersion, currentVersion) > 0;
+  const rawRollout = data.rolloutPercent;
+  const rolloutPercent = (rawRollout !== undefined && rawRollout !== null && rawRollout !== '' && Number.isFinite(Number(rawRollout)))
+    ? Math.max(0, Math.min(100, Number(rawRollout)))
+    : 100;
+  const eligibleByRollout = isInRollout(rolloutPercent);
+  const hasUpdate = isNewer && eligibleByRollout;
   const rawSize = data.apkSizeMb != null ? String(data.apkSizeMb).trim() : '';
   const apkSizeMb = rawSize ? (/mb$/i.test(rawSize) ? rawSize : `${rawSize} MB`) : null;
   return {
     hasUpdate,
     currentVersion,
     latestVersion,
+    rolloutPercent,
+    eligibleByRollout,
     releaseName: String(data.releaseName || `SonicView v${latestVersion}`),
     apkUrl,
     apkSizeMb,

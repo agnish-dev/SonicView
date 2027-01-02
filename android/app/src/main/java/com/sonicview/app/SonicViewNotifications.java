@@ -322,8 +322,26 @@ public final class SonicViewNotifications {
                 }
             }
             JSONObject manifest = new JSONObject(baos.toString(StandardCharsets.UTF_8.name()));
-            String latest = manifest.optString("version", "").trim();
+            String latest = manifest.optString("versionName", "").trim();
+            if (latest.isEmpty()) {
+                latest = manifest.optString("version", "").trim();
+            }
             if (latest.isEmpty()) return;
+
+            // Respect optional staged rollout percentage (defaults to 100% if omitted)
+            if (manifest.has("rolloutPercent") && !manifest.isNull("rolloutPercent")) {
+                double pct = manifest.optDouble("rolloutPercent", 100.0);
+                if (!Double.isNaN(pct) && pct < 100.0) {
+                    if (pct <= 0.0) return;
+                    SharedPreferences sp = prefs(ctx);
+                    int bucket = sp.getInt("rollout_bucket", -1);
+                    if (bucket < 0 || bucket > 99) {
+                        bucket = new java.security.SecureRandom().nextInt(100);
+                        sp.edit().putInt("rollout_bucket", bucket).apply();
+                    }
+                    if (bucket >= pct) return;
+                }
+            }
 
             PackageInfo pkg = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             String installed = pkg.versionName != null ? pkg.versionName : "1.2.1";

@@ -1,3 +1,8 @@
+import {
+  parseYtmSearchResponse,
+  parseYtmNextResponse,
+} from '../src/utils/ytmShared.js';
+
 const INNERTUBE_API_BASE = 'https://music.youtube.com/youtubei/v1';
 
 const BROWSER_CONTEXT = {
@@ -16,15 +21,6 @@ const YTM_HEADERS = {
   'Referer': 'https://music.youtube.com/'
 };
 
-function findBestThumbnail(thumbs) {
-  if (!Array.isArray(thumbs) || thumbs.length === 0) return '';
-  let best = thumbs[thumbs.length - 1]?.url || '';
-  if (best.includes('googleusercontent.com') && best.includes('=')) {
-    best = best.split('=')[0] + '=w544-h544-l90-rj';
-  }
-  return best;
-}
-
 const _YTM_CACHE = new Map();
 const _YTM_INFLIGHT = new Map();
 const YTM_CACHE_MAX = 300;
@@ -33,6 +29,8 @@ const YTM_CACHE_TTL_MS = 5 * 60 * 1000;
 async function _withYtmCache(cacheKey, loader) {
   const cached = _YTM_CACHE.get(cacheKey);
   if (cached && (Date.now() - cached.ts) < YTM_CACHE_TTL_MS) {
+    _YTM_CACHE.delete(cacheKey);
+    _YTM_CACHE.set(cacheKey, cached);
     return cached.data;
   }
   if (_YTM_INFLIGHT.has(cacheKey)) {
@@ -76,60 +74,7 @@ async function _fetchYtmSearchSongs(query) {
   });
   if (!res.ok) return [];
   const data = await res.json();
-
-  const songs = [];
-  const seen = new Set();
-  const stack = [data];
-
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (!node || typeof node !== 'object') continue;
-
-    if (node.musicResponsiveListItemRenderer) {
-      const r = node.musicResponsiveListItemRenderer;
-      const videoId =
-        r.playlistItemData?.videoId ||
-        r.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
-
-      if (videoId && !seen.has(videoId)) {
-        const flexCols = r.flexColumns || [];
-        const titleRuns = flexCols[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
-        const subRuns = flexCols[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
-
-        const title = titleRuns.map((x) => x.text).join('').trim();
-        const subParts = subRuns.map((x) => x.text).filter((t) => t && t !== ' • ' && t !== ' & ' && t !== ', ');
-        const durationMatch = subParts.find((p) => /^\d+:\d{2}$/.test(p.trim()));
-        const yearMatch = subParts.find((p) => /^(19|20)\d{2}$/.test(p.trim()));
-        const artist = subParts.filter((p) => p !== durationMatch && p !== yearMatch && p !== 'Song' && p !== 'Video').slice(0, 2).join(', ') || 'Unknown Artist';
-        const thumbs = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
-        const art = findBestThumbnail(thumbs) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-
-        if (title) {
-          seen.add(videoId);
-          songs.push({
-            id: videoId,
-            title,
-            artist,
-            art,
-            duration: durationMatch || '',
-            year: yearMatch || ''
-          });
-        }
-      }
-    }
-
-    if (Array.isArray(node)) {
-      for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
-    } else {
-      for (const key of Object.keys(node)) {
-        if (typeof node[key] === 'object' && node[key] !== null) {
-          stack.push(node[key]);
-        }
-      }
-    }
-  }
-
-  return songs.slice(0, 35);
+  return parseYtmSearchResponse(data, 35);
 }
 
 export async function recommendYtmSongs(seedVideoId) {
@@ -152,45 +97,5 @@ async function _fetchYtmRecommendSongs(seedVideoId) {
   });
   if (!res.ok) return [];
   const data = await res.json();
-
-  const tracks = [];
-  const seen = new Set([seedVideoId]);
-  const stack = [data];
-
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (!node || typeof node !== 'object') continue;
-
-    if (node.playlistPanelVideoRenderer) {
-      const v = node.playlistPanelVideoRenderer;
-      const vid = v.videoId;
-      if (vid && !seen.has(vid)) {
-        const title = (v.title?.runs || []).map((r) => r.text).join('').trim();
-        const artist = (v.longBylineText?.runs || v.shortBylineText?.runs || [])
-          .map((r) => r.text)
-          .filter((t) => t && t !== ' • ')
-          .slice(0, 1)
-          .join('')
-          .trim() || 'Unknown Artist';
-        const duration = (v.lengthText?.runs || []).map((r) => r.text).join('').trim();
-        const art = findBestThumbnail(v.thumbnail?.thumbnails) || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
-        if (title) {
-          seen.add(vid);
-          tracks.push({ id: vid, title, artist, art, duration });
-        }
-      }
-    }
-
-    if (Array.isArray(node)) {
-      for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
-    } else {
-      for (const key of Object.keys(node)) {
-        if (typeof node[key] === 'object' && node[key] !== null) {
-          stack.push(node[key]);
-        }
-      }
-    }
-  }
-
-  return tracks.slice(0, 40);
+  return parseYtmNextResponse(data, seedVideoId, 40);
 }

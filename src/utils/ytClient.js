@@ -1,6 +1,7 @@
 // src/utils/ytClient.js
 // Standalone direct client for YouTube Music InnerTube API (Zero Server Needed)
 import { nativeHttpFetch } from './nativeBridge.js';
+import { parseDurationSeconds } from './ytmShared.js';
 import { isPodcastOrNonMusic, isPodcastBrowseId, filterMusicOnly } from './nonMusicFilter.js';
 import { initDB } from './db.js';
 
@@ -94,14 +95,34 @@ function getCachedDirectStream(videoId, quality) {
   return hit.url;
 }
 
+export function lruGetCache(map, key, ttlMs) {
+  if (!map || !map.has(key)) return null;
+  const entry = map.get(key);
+  if (!entry || (ttlMs > 0 && Date.now() - entry.ts >= ttlMs)) {
+    map.delete(key);
+    return null;
+  }
+  // Refresh recency so frequently reused searches/radios are never evicted
+  map.delete(key);
+  map.set(key, entry);
+  return entry;
+}
+
+export function lruSetCache(map, key, entry, maxSize) {
+  if (!map) return;
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, entry);
+}
+
 function setCachedDirectStream(videoId, quality, url) {
   if (!videoId || !url) return;
   const key = `${videoId}:${quality}`;
-  if (_directStreamCache.size >= 250) {
-    const oldestKey = _directStreamCache.keys().next().value;
-    if (oldestKey) _directStreamCache.delete(oldestKey);
-  }
-  _directStreamCache.set(key, { url, ts: Date.now() });
+  lruSetCache(_directStreamCache, key, { url, ts: Date.now() }, 250);
 }
 
 export function clearCachedDirectStream(videoId, quality) {
@@ -647,8 +668,8 @@ export async function searchYouTubeMusic(query, options = {}) {
   const callerSignal = options?.signal;
 
   // Check bounded 15-min cache first
-  const cached = _searchCache.get(qClean);
-  if (cached && (Date.now() - cached.ts < 15 * 60 * 1000)) {
+  const cached = lruGetCache(_searchCache, qClean, 15 * 60 * 1000);
+  if (cached) {
     return cached.data;
   }
 
@@ -842,9 +863,8 @@ export async function searchYouTubeMusic(query, options = {}) {
       }
 
       if (callerSignal?.aborted) return [];
-      if (_searchCache.size >= 200) _searchCache.clear();
       if (songs.length > 0) {
-        _searchCache.set(qClean, { ts: Date.now(), data: songs });
+        lruSetCache(_searchCache, qClean, { ts: Date.now(), data: songs }, 200);
         _schedulePersistCache('yt_cache_search', _searchCache, 80);
       }
       return songs;
@@ -871,9 +891,8 @@ export async function searchYouTubeMusic(query, options = {}) {
           return !isForbiddenResult(t, a, qClean);
         });
         if (cleanData.length > 0) cleanData[0].isTopHit = true;
-        if (_searchCache.size >= 200) _searchCache.clear();
         if (cleanData.length > 0) {
-          _searchCache.set(qClean, { ts: Date.now(), data: cleanData });
+          lruSetCache(_searchCache, qClean, { ts: Date.now(), data: cleanData }, 200);
           _schedulePersistCache('yt_cache_search', _searchCache, 80);
         }
         return cleanData;
@@ -1025,8 +1044,8 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
   if (!videoId) return [];
   const fastMode = Boolean(options?.fastMode);
 
-  const cached = _radioCache.get(videoId);
-  if (cached && (Date.now() - cached.ts < 15 * 60 * 1000)) {
+  const cached = lruGetCache(_radioCache, videoId, 15 * 60 * 1000);
+  if (cached) {
     return cached.data;
   }
   const inflightKey = fastMode ? `${videoId}:fast` : videoId;
@@ -1144,8 +1163,7 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
           // Return RDAMVM tracks immediately (~450ms for live search) and enrich full cache passively
           mergeRelatedTab().then(() => {
             if (songs.length > 0) {
-              if (_radioCache.size >= 120) _radioCache.clear();
-              _radioCache.set(videoId, { ts: Date.now(), data: [...songs] });
+              lruSetCache(_radioCache, videoId, { ts: Date.now(), data: [...songs] }, 120);
               _schedulePersistCache('yt_cache_radio', _radioCache, 60);
             }
           }).catch(() => {});
@@ -1155,8 +1173,7 @@ export async function fetchRadioRecommendationsClient(videoId, title = '', artis
         }
 
         if (songs.length > 0) {
-          if (_radioCache.size >= 120) _radioCache.clear();
-          _radioCache.set(videoId, { ts: Date.now(), data: songs });
+          lruSetCache(_radioCache, videoId, { ts: Date.now(), data: songs }, 120);
           _schedulePersistCache('yt_cache_radio', _radioCache, 60);
           return songs;
         }
@@ -1201,8 +1218,8 @@ export async function fetchSearchSuggestionsClient(query, options = {}) {
   const trimmed = query.trim();
   const key = trimmed.toLowerCase();
   const callerSignal = options?.signal;
-  const cached = _suggestCache.get(key);
-  if (cached && (Date.now() - cached.ts < 15 * 60 * 1000)) {
+  const cached = lruGetCache(_suggestCache, key, 15 * 60 * 1000);
+  if (cached) {
     return cached.data;
   }
 
@@ -1221,8 +1238,7 @@ export async function fetchSearchSuggestionsClient(query, options = {}) {
       if (res.ok) {
         const sugs = await res.json();
         if (Array.isArray(sugs) && sugs.length > 0) {
-          if (_suggestCache.size >= 200) _suggestCache.clear();
-          _suggestCache.set(key, { ts: Date.now(), data: sugs });
+          lruSetCache(_suggestCache, key, { ts: Date.now(), data: sugs }, 200);
           _schedulePersistCache('yt_cache_suggest', _suggestCache, 100);
           return sugs;
         }
@@ -1242,8 +1258,7 @@ export async function fetchSearchSuggestionsClient(query, options = {}) {
       const data = await res.json();
       const sugs = Array.isArray(data[1]) ? data[1].slice(0, 8) : [];
       if (sugs.length > 0) {
-        if (_suggestCache.size >= 200) _suggestCache.clear();
-        _suggestCache.set(key, { ts: Date.now(), data: sugs });
+        lruSetCache(_suggestCache, key, { ts: Date.now(), data: sugs }, 200);
         _schedulePersistCache('yt_cache_suggest', _suggestCache, 100);
       }
       return sugs;
@@ -2111,14 +2126,7 @@ export async function fetchPlaylistClient(playlistIdOrUrl, apiBase = '') {
 const _musicVideosCache = new Map();
 const MUSIC_VIDEOS_CACHE_TTL_MS = 30 * 60 * 1000;
 
-function parseDurationSeconds(durText) {
-  if (!durText || typeof durText !== 'string') return 0;
-  const parts = durText.trim().split(':').map((p) => parseInt(p, 10));
-  if (parts.some((n) => Number.isNaN(n))) return 0;
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  return 0;
-}
+// Reuses shared parseDurationSeconds from ./ytmShared.js
 
 function parseViewCount(text) {
   if (!text || typeof text !== 'string') return 0;
